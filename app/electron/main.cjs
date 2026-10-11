@@ -1,7 +1,8 @@
 // Electron main process. The APP owns the core: it starts core on launch and stops it on quit,
-// so the Telegram bot only answers while the APP is open.
+// so the Telegram bot only answers while the APP is running. Closing the window only hides it to the
+// tray (like WeChat); "退出" in the tray menu really quits.
 
-const { app, BrowserWindow, ipcMain, nativeTheme, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -16,6 +17,8 @@ const SCREENSHOT = process.env.PRINCIPAL_SCREENSHOT; // dev aid: save a PNG of t
 let core = null;      // child process we own
 let coreInfo = null;  // { port, token, attached }
 let win = null;
+let tray = null;
+let quitting = false; // true once a real quit started; until then the window close button just hides
 
 function readCoreInfo() {
   return JSON.parse(fs.readFileSync(CORE_INFO, "utf8"));
@@ -77,13 +80,16 @@ function stopCore() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 1180, minHeight: 720,
+    width: 1440, height: 900, minWidth: 1000, minHeight: 640,
     title: "Principal",
     icon: path.join(__dirname, "..", "build", "icon.png"),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0D0F12" : "#F6F5F2",
     autoHideMenuBar: true,
     show: !SCREENSHOT,
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
+  });
+  win.on("close", (e) => {
+    if (!quitting && tray) { e.preventDefault(); win.hide(); }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
   if (DEV_URL) win.loadURL(DEV_URL);
@@ -92,6 +98,23 @@ function createWindow() {
   if (SCREENSHOT) {
     win.webContents.once("did-finish-load", () => {
       setTimeout(async () => {
+        // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919" drags from x1 to x2 (at y=400) before capturing
+        const drags = (process.env.PRINCIPAL_SCREENSHOT_DRAG || "").split(",").filter(Boolean);
+        if (drags.length) { // a hidden window swallows its first click; spend it on an empty spot
+          win.webContents.sendInputEvent({ type: "mouseDown", x: 600, y: 760, button: "left", clickCount: 1 });
+          win.webContents.sendInputEvent({ type: "mouseUp", x: 600, y: 760, button: "left", clickCount: 1 });
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        for (const pair of drags) {
+          const [x1, x2] = pair.split(":").map(Number);
+          const ev = (type, x) => win.webContents.sendInputEvent({
+            type, x, y: 400, button: "left", clickCount: 1, modifiers: type === "mouseMove" ? ["leftButtonDown"] : [],
+          });
+          ev("mouseDown", x1);
+          for (let i = 1; i <= 10; i++) { ev("mouseMove", x1 + ((x2 - x1) * i) / 10); await new Promise((r) => setTimeout(r, 20)); }
+          ev("mouseUp", x2);
+          await new Promise((r) => setTimeout(r, 200));
+        }
         const img = await win.webContents.capturePage();
         fs.writeFileSync(SCREENSHOT, img.toPNG());
         app.quit();
@@ -100,12 +123,31 @@ function createWindow() {
   }
 }
 
+function showWindow() {
+  if (!win || win.isDestroyed()) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "..", "build", "tray.png")));
+  tray.setToolTip("Principal");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "显示 Principal", click: showWindow },
+    { type: "separator" },
+    { label: "退出", click: () => app.quit() },
+  ]));
+  // Left click toggles the window where the desktop reports clicks; right click always opens the menu.
+  tray.on("click", () => (win && win.isVisible() && win.isFocused() ? win.hide() : showWindow()));
+}
+
 ipcMain.handle("core-info", () => coreInfo);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on("second-instance", showWindow); // opening Principal again brings back the hidden window
 
   app.whenReady().then(async () => {
     if (process.env.PRINCIPAL_THEME) nativeTheme.themeSource = process.env.PRINCIPAL_THEME;
@@ -114,16 +156,18 @@ if (!app.requestSingleInstanceLock()) {
     } catch (e) {
       coreInfo = { error: String(e.message || e) };
     }
+    if (!SCREENSHOT) createTray();
     createWindow();
   });
 
   app.on("window-all-closed", () => app.quit());
 
-  let quitting = false;
+  let stopping = false;
   app.on("before-quit", (e) => {
-    if (quitting || !core) return;
-    e.preventDefault();
     quitting = true;
+    if (stopping || !core) return;
+    e.preventDefault();
+    stopping = true;
     stopCore().finally(() => app.quit());
   });
 }

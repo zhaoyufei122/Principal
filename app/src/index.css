@@ -75,3 +75,6 @@ select { appearance: auto; }
 .md th, .md td { border: 1px solid rgb(var(--line)); padding: 0.3em 0.6em; text-align: left; }
 .md th { background: rgb(var(--sunken)); font-weight: 600; }
 .md hr { border: 0; border-top: 1px solid rgb(var(--line)); margin: 0.9em 0; }
+
+/* while dragging a column divider */
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }

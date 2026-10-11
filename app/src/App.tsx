@@ -4,6 +4,7 @@ import { ChatPanel, type ChatHandle } from "./components/ChatPanel";
 import { HQ } from "./components/HQ";
 import { Sidebar } from "./components/Sidebar";
 import logo from "./assets/logo.png";
+import { Divider, usePanes } from "./panes";
 import { initialState, reducer } from "./store";
 import { useTheme } from "./theme";
 import type { CoreInfo } from "./types";
@@ -34,6 +35,7 @@ export default function App() {
   const [theme, setTheme] = useTheme();
   const chat = useRef<ChatHandle>(null);
   const lastAccountsRefresh = useRef(0);
+  const panes = usePanes();
 
   useEffect(() => { initApi().then(setInfo).catch((e) => setInfo({ error: String(e) })); }, []);
 
@@ -73,12 +75,18 @@ export default function App() {
   if ("error" in info) return <Splash error={info.error} />;
 
   return (
-    <div className="grid h-screen grid-cols-[272px_minmax(0,1fr)_420px] bg-bg text-ink">
-      <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={refreshAccounts} theme={theme} setTheme={setTheme} />
-      <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
-          telegram={s.telegram} live={s.live}
-          onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
-          onOpenChat={() => chat.current?.focus()} />
+    <div className="flex h-screen bg-bg text-ink">
+      <div style={{ width: panes.widths.left }} className="flex min-h-0 shrink-0 flex-col">
+        <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={refreshAccounts} theme={theme} setTheme={setTheme} />
+      </div>
+      <Divider onDrag={panes.dragLeft} onEnd={panes.commit} onReset={panes.resetLeft} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
+            telegram={s.telegram} live={s.live}
+            onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
+      </div>
+      <Divider onDrag={panes.dragRight} onEnd={panes.commit} onReset={panes.resetRight} />
+      <div style={{ width: panes.widths.right }} className="flex min-h-0 shrink-0 flex-col">
       <ChatPanel ref={chat} sessionKey={SECRETARY} title="秘书" session={s.sessions[SECRETARY]}
                  messages={s.messages[SECRETARY] ?? []} activity={s.activity[SECRETARY] ?? null}
                  approvals={s.approvals}
@@ -86,6 +94,7 @@ export default function App() {
                  onCancel={() => api.cancel(SECRETARY).catch(() => {})}
                  onPatch={(b) => api.patch(SECRETARY, b).catch(() => {})}
                  onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
+      </div>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import type { Approval, Msg, SessionInfo } from "../types";
 import { clock, modelName } from "../util";
-import { CheckIcon, FlaskIcon, PlusIcon, SendPlaneIcon, XIcon } from "./icons";
+import { CheckIcon, PlusIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 
 const WHO: Record<string, string> = { secretary: "秘书" };
@@ -41,7 +41,7 @@ function Pill({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   );
 }
 
-function SecretaryCard({ s, activity, last, onOpen }: { s?: SessionInfo; activity: string | null; last?: Msg; onOpen: () => void }) {
+function SecretaryCard({ s, activity, last }: { s?: SessionInfo; activity: string | null; last?: Msg }) {
   const working = s?.state === "working";
   return (
     <div className="rounded-2xl border border-line bg-panel p-5 shadow-card">
@@ -62,9 +62,6 @@ function SecretaryCard({ s, activity, last, onOpen }: { s?: SessionInfo; activit
               {working ? "工作中" : "空闲"}
             </span>
           </div>
-          <p className="mt-3 text-[13px] leading-6 text-ink2">
-            接你的话，汇报各处状态，把指示交给对应的人；需要你拍板的事，会第一时间报给你。
-          </p>
         </div>
       </div>
 
@@ -86,11 +83,6 @@ function SecretaryCard({ s, activity, last, onOpen }: { s?: SessionInfo; activit
         )}
       </div>
 
-      <div className="mt-4 flex justify-end">
-        <button onClick={onOpen} className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium text-accent hover:bg-accent-soft">
-          <SendPlaneIcon className="h-3.5 w-3.5" /> 和秘书说话
-        </button>
-      </div>
     </div>
   );
 }
@@ -103,7 +95,6 @@ export function HQ(props: {
   telegram: { enabled: boolean; connected: boolean };
   live: boolean;
   onDecide: (id: string, ok: boolean) => void;
-  onOpenChat: () => void;
 }) {
   const sec = props.sessions.secretary;
   const last = [...(props.messages.secretary ?? [])].reverse().find((m) => m.role === "assistant");
@@ -113,11 +104,10 @@ export function HQ(props: {
         <header className="flex items-end justify-between gap-4">
           <div>
             <h1 className="text-[22px] font-semibold tracking-tight">总部</h1>
-            <p className="mt-1 text-[13px] text-muted">你只管拍板，其余交给团队。</p>
           </div>
           <div className="flex gap-2">
             <Pill ok={props.telegram.connected}>{props.telegram.enabled ? (props.telegram.connected ? "Telegram 已连接" : "Telegram 连接中") : "Telegram 未启用"}</Pill>
-            <Pill ok={props.live}>{props.live ? "后台运行中" : "后台未连接"}</Pill>
+            {!props.live && <Pill ok={false}>后台未连接</Pill>}
           </div>
         </header>
 
@@ -133,7 +123,7 @@ export function HQ(props: {
         )}
 
         <section className="mt-6">
-          <SecretaryCard s={sec} activity={props.activity.secretary ?? null} last={last} onOpen={props.onOpenChat} />
+          <SecretaryCard s={sec} activity={props.activity.secretary ?? null} last={last} />
         </section>
 
         <section className="mt-8">
@@ -141,16 +131,10 @@ export function HQ(props: {
             <h2 className="text-[13px] font-semibold">实验室</h2>
             <span className="text-[11.5px] text-muted">v0.2 开放</span>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-3">
-            <div className="flex h-36 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line text-muted">
-              <span className="grid h-9 w-9 place-items-center rounded-full bg-sunken"><PlusIcon /></span>
+          <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
+            <div className="flex h-28 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line text-muted">
+              <PlusIcon />
               <span className="text-[12.5px]">新建实验室</span>
-            </div>
-            <div className="col-span-1 flex h-36 flex-col justify-center rounded-2xl bg-sunken/60 px-5 xl:col-span-2">
-              <div className="flex items-center gap-2 text-[13px] font-medium text-ink2"><FlaskIcon /> 实验室是什么</div>
-              <p className="mt-1.5 text-[12.5px] leading-6 text-muted">
-                一个实验室就是一个项目文件夹，由一位 PI 负责，下面可以有几位成员。岗位长期存在，模型可以随时换；秘书会把你的指示交给对应的 PI。
-              </p>
             </div>
           </div>
         </section>

@@ -101,12 +101,12 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const mine = p.approvals.filter((a) => a.info.session_key === p.sessionKey);
 
   return (
-    <section className="flex min-h-0 flex-col border-l border-line bg-panel">
+    <section className="flex min-h-0 flex-1 flex-col bg-panel">
       <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line px-4">
         <ProviderIcon provider={p.session?.provider ?? "claude"} />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-semibold">{p.title}</div>
-          <div className="text-[11px] text-muted">{working ? "工作中…" : "和 Telegram 是同一个会话"}</div>
+          {working && <div className="text-[11px] text-accent">工作中…</div>}
         </div>
         {p.session && (
           <div className="flex items-center gap-1.5">
@@ -144,7 +144,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
 
       <div className="shrink-0 border-t border-line p-3">
         <div className="flex items-end gap-2 rounded-2xl bg-sunken px-3 py-2 ring-1 ring-line focus-within:ring-accent">
-          <textarea ref={input} value={text} rows={1} placeholder={`给${p.title}发消息…`}
+          <textarea ref={input} value={text} rows={1} placeholder={working ? "这一轮结束后处理…" : `给${p.title}发消息（Shift+Enter 换行）`}
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
@@ -162,7 +162,6 @@ export const ChatPanel = forwardRef<ChatHandle, {
             </button>
           )}
         </div>
-        <div className="mt-1.5 px-1 text-[10.5px] text-muted">Enter 发送 · Shift+Enter 换行{working ? " · 现在发的消息会排在这一轮之后" : ""}</div>
       </div>
     </section>
   );
