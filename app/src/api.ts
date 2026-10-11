@@ -36,8 +36,8 @@ export const api = {
   state: () => req<any>("GET", "/api/state"),
   accounts: () => req<Account[]>("GET", "/api/accounts"),
   refreshAccounts: () => req<Account[]>("POST", "/api/accounts/refresh"),
-  history: (key: string, sessionId?: string) =>
-    req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=300${sessionId ? `&session_id=${sessionId}` : ""}`),
+  history: (key: string, sessionId?: string, limit = 300) =>
+    req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=${limit}${sessionId ? `&session_id=${sessionId}` : ""}`),
   send: (key: string, text: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text }),
   cancel: (key: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/cancel`),
   patch: (key: string, body: { model?: string; effort?: string }) =>

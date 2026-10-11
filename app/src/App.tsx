@@ -40,6 +40,11 @@ export default function App() {
   const [viewing, setViewing] = useState<string | null>(null); // an old session of the target
   const [oldMessages, setOldMessages] = useState<Msg[]>([]);
   const [adopting, setAdopting] = useState(false);
+  const [limit, setLimit] = useState(300); // history rows fetched
+  const [exchanges, setExchanges] = useState(10); // conversation rounds shown; "加载更早" adds 10
+  const [reloadTick, setReloadTick] = useState(0); // bump to refetch the shown conversation
+  const targetRef = useRef(target);
+  targetRef.current = target;
   const chat = useRef<ChatHandle>(null);
   const lastAccountsRefresh = useRef(0);
   const panes = usePanes();
@@ -70,6 +75,10 @@ export default function App() {
       (event) => {
         dispatch({ type: "event", event });
         if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
+        // a finished turn may have run tools: refetch so they show up folded in the history
+        if (event.type === "session_state" && event.state === "idle" && event.key === targetRef.current) {
+          setReloadTick((n) => n + 1);
+        }
         // quota moves after every turn; refresh at most once a minute
         if (event.type === "session_state" && event.state === "idle" && Date.now() - lastAccountsRefresh.current > 60_000) {
           refreshAccounts();
@@ -84,15 +93,16 @@ export default function App() {
 
   // history of the conversation shown on the right (current session, or an old one being read)
   const currentSession = s.sessions[target]?.session_id;
+  useEffect(() => { setLimit(300); setExchanges(10); }, [target, viewing]);
   useEffect(() => {
     if (!info || "error" in info) return;
     if (viewing) {
-      api.history(target, viewing).then(setOldMessages).catch(() => setOldMessages([]));
+      api.history(target, viewing, limit).then(setOldMessages).catch(() => setOldMessages([]));
     } else {
-      api.history(target, target === SECRETARY ? undefined : currentSession)
+      api.history(target, target === SECRETARY ? undefined : currentSession, limit)
         .then((rows) => dispatch({ type: "history", key: target, rows })).catch(() => {});
     }
-  }, [info, target, viewing, currentSession]);
+  }, [info, target, viewing, currentSession, limit, reloadTick]);
 
   // an open lab's feed and task board
   useEffect(() => {
@@ -126,6 +136,16 @@ export default function App() {
   const targetRole = targetLab ? target.split(":")[2] : null;
   const roleObj = s.labs.find((l) => l.id === targetLab)?.roles.find((r) => r.id === targetRole);
 
+  // only the last few rounds are on screen; everything else is one click away
+  // while a turn runs, the CLI file already holds part of it: show that part only once, in the live block
+  const turn = s.turns[target];
+  const raw = viewing ? oldMessages : s.messages[target] ?? [];
+  const started = turn?.started ?? (s.sessions[target]?.state === "working" ? s.sessions[target]?.turn_started : null);
+  const all = !viewing && started ? raw.filter((m) => m.role === "user" || m.ts < started - 1) : raw;
+  const userAt = all.flatMap((m, i) => (m.role === "user" ? [i] : []));
+  const cut = userAt.length > exchanges ? userAt[userAt.length - exchanges] : 0;
+  const shown = { rows: all.slice(cut), more: cut > 0 || all.length >= limit, enoughLoaded: userAt.length > exchanges + 10 || all.length < limit };
+
   return (
     <div className="flex h-screen bg-bg text-ink">
       <div style={{ width: panes.widths.left }} className="flex min-h-0 shrink-0 flex-col">
@@ -147,8 +167,9 @@ export default function App() {
       <Divider onDrag={panes.dragRight} onEnd={panes.commit} onReset={panes.resetRight} />
       <div style={{ width: panes.widths.right }} className="flex min-h-0 shrink-0 flex-col">
         <ChatPanel ref={chat} sessionKey={target} session={s.sessions[target]} catalog={s.catalog} targets={targets}
-                   messages={viewing ? oldMessages : s.messages[target] ?? []}
+                   messages={shown.rows}
                    activity={s.activity[target] ?? null} approvals={s.approvals} viewing={viewing}
+                   live={s.turns[target]?.steps}
                    onTarget={pickTarget} onView={setViewing}
                    onRotate={targetLab && targetRole ? () => {
                      if (confirm("开一个新会话？旧会话会保留，随时可以翻看；新会话会先读实验室的 .lab/ 记忆。")) {
@@ -156,6 +177,10 @@ export default function App() {
                      }
                    } : undefined}
                    onAdopt={targetLab && targetRole ? () => setAdopting(true) : undefined}
+                   onLoadMore={shown.more ? () => {
+                     setExchanges((n) => n + 10);
+                     if (!shown.enoughLoaded) setLimit((n) => n + 300);
+                   } : undefined}
                    onSend={async (t) => { await api.send(target, t); }}
                    onCancel={() => api.cancel(target).catch(() => {})}
                    onPatch={(b) => api.patch(target, b).catch(() => {})}

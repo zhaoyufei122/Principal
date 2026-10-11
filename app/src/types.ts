@@ -23,16 +23,19 @@ export type SessionInfo = {
   state: "idle" | "working";
   busy: boolean;
   past_sessions?: { id: string; ended: number }[];
+  turn_started?: number | null;
 };
 
 export type Msg = {
-  role: "user" | "assistant" | "error" | "cancelled" | "system";
+  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking";
   text: string;
   via?: string;
   label?: string | null;
   ts: number;
   turn_id?: string;
   duration_ms?: number;
+  detail?: { input?: string; output?: string; ok?: boolean }; // tool rows
+  pending?: boolean;                                          // a live tool step still running
 };
 
 export type Approval = {

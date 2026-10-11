@@ -13,7 +13,11 @@ export type State = {
   catalog: Catalog;
   labRows: Record<string, LabRow[]>;
   labTasks: Record<string, Task[]>;
+  turns: Record<string, Live>; // the turn in progress per session, built from streamed events
 };
+
+/** The running turn: thinking, text and tool steps in order, with stream block index -> step. */
+export type Live = { steps: Msg[]; idx: Record<number, number>; started?: number };
 
 export const initialState: State = {
   accounts: [],
@@ -28,6 +32,7 @@ export const initialState: State = {
   catalog: {},
   labRows: {},
   labTasks: {},
+  turns: {},
 };
 
 export type Action =
@@ -43,6 +48,104 @@ export type Action =
   | { type: "event"; event: any };
 
 const base = (p?: string) => (p ? p.split("/").pop() || p : "");
+
+/** One-line summary of a Claude tool call (same wording as core/history.py). */
+export function toolSummary(name: string, i: any): string {
+  i = i || {};
+  switch (name) {
+    case "Bash": return `运行：${i.description || i.command || ""}`;
+    case "Read": return `读取：${base(i.file_path)}`;
+    case "Write": case "Edit": case "MultiEdit": case "NotebookEdit": return `修改：${base(i.file_path || i.notebook_path)}`;
+    case "Grep": case "Glob": return `搜索：${i.pattern || ""}`;
+    case "WebSearch": return `搜索网页：${i.query || ""}`;
+    case "WebFetch": return `打开网页：${i.url || ""}`;
+    case "Task": case "Agent": return `派子任务：${i.description || ""}`;
+    default: return `使用 ${name}`;
+  }
+}
+
+function toolInput(name: string, i: any): string {
+  i = i || {};
+  if (name === "Bash") return i.command || "";
+  if (name === "Read") return i.file_path || "";
+  if (name === "Edit") return `${i.file_path || ""}\n--- 原文\n${i.old_string || ""}\n+++ 改为\n${i.new_string || ""}`;
+  if (name === "Write") return `${i.file_path || ""}\n${i.content || ""}`;
+  if (name === "Grep" || name === "Glob") return `${i.pattern || ""}  ${i.path || ""}`.trim();
+  return JSON.stringify(i, null, 1);
+}
+
+function outputText(c: any): string {
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map((x) => (x?.type === "image" ? "[图片]" : x?.text ?? "")).join("\n");
+  return "";
+}
+
+/** Fold one streamed agent event into the live turn (Claude stream-json with partial messages, or Codex --json). */
+function liveStep(live: Live | undefined, ev: any): Live {
+  const L: Live = live ? { ...live, steps: [...live.steps], idx: { ...live.idx } } : { steps: [], idx: {} };
+  const put = (i: number, patch: Partial<Msg>) => { L.steps[i] = { ...L.steps[i], ...patch }; };
+  const now = Date.now() / 1000;
+  if (ev?.type === "stream_event") {
+    const e = ev.event || {};
+    if (e.type === "message_start") L.idx = {};
+    if (e.type === "content_block_start") {
+      const b = e.content_block || {};
+      const role = b.type === "tool_use" ? "tool" : b.type === "thinking" ? "thinking" : b.type === "text" ? "assistant" : null;
+      if (role) {
+        L.steps.push({ role, text: role === "tool" ? `使用 ${b.name}` : "", ts: now, turn_id: b.id, pending: role === "tool",
+                       detail: role === "tool" ? { input: "" } : undefined, label: b.name });
+        L.idx[e.index] = L.steps.length - 1;
+      }
+    }
+    if (e.type === "content_block_delta" && L.idx[e.index] !== undefined) {
+      const i = L.idx[e.index], s = L.steps[i], d = e.delta || {};
+      if (d.type === "text_delta") put(i, { text: s.text + (d.text || "") });
+      if (d.type === "thinking_delta") put(i, { text: s.text + (d.thinking || "") });
+      if (d.type === "input_json_delta") put(i, { detail: { ...s.detail, input: (s.detail?.input || "") + (d.partial_json || "") } });
+    }
+    return L;
+  }
+  if (ev?.type === "assistant") { // the finished block: exact text, or the tool's full input
+    for (const b of ev.message?.content ?? []) {
+      if (b.type === "tool_use") {
+        const i = L.steps.findIndex((s) => s.role === "tool" && s.turn_id === b.id);
+        const patch = { text: toolSummary(b.name, b.input), detail: { input: toolInput(b.name, b.input) } };
+        if (i >= 0) put(i, patch); else L.steps.push({ role: "tool", ts: now, turn_id: b.id, pending: true, ...patch });
+      } else if (b.type === "text" || b.type === "thinking") {
+        const role = b.type === "text" ? "assistant" : "thinking";
+        const text = b.type === "text" ? b.text : b.thinking;
+        let i = -1;
+        for (let k = L.steps.length - 1; k >= 0; k--) if (L.steps[k].role === role) { i = k; break; }
+        if (i >= 0 && text.startsWith(L.steps[i].text.slice(0, 20))) put(i, { text }); else if (text?.trim()) L.steps.push({ role, text, ts: now });
+      }
+    }
+    return L;
+  }
+  if (ev?.type === "user") { // tool results come back on the next user message
+    for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
+      if (b.type !== "tool_result") continue;
+      const i = L.steps.findIndex((s) => s.role === "tool" && s.turn_id === b.tool_use_id);
+      if (i >= 0) put(i, { pending: false, detail: { ...L.steps[i].detail, output: outputText(b.content), ok: !b.is_error } });
+    }
+    return L;
+  }
+  // Codex --json
+  const item = ev?.item;
+  if (item && (ev.type === "item.started" || ev.type === "item.completed")) {
+    const i = L.steps.findIndex((s) => s.turn_id === item.id);
+    if (item.type === "command_execution") {
+      const patch: Partial<Msg> = { role: "tool", text: `运行：${item.command ?? ""}`, turn_id: item.id, ts: now,
+                                    detail: { input: item.command ?? "" }, pending: ev.type === "item.started" };
+      if (ev.type === "item.completed") patch.detail = { input: item.command ?? "", output: item.aggregated_output ?? "", ok: item.exit_code === 0 };
+      if (i >= 0) put(i, patch); else L.steps.push(patch as Msg);
+    } else if (item.type === "reasoning" && ev.type === "item.completed") {
+      L.steps.push({ role: "thinking", text: item.text ?? "", ts: now, turn_id: item.id });
+    } else if (item.type === "agent_message" && ev.type === "item.completed") {
+      L.steps.push({ role: "assistant", text: item.text ?? "", ts: now, turn_id: item.id });
+    }
+  }
+  return L;
+}
 
 /** One line describing what an agent is doing right now, from its raw stream event. */
 export function describe(ev: any): string | null {
@@ -97,8 +200,12 @@ export function reducer(s: State, a: Action): State {
       return { ...s, accounts: a.accounts };
     case "refreshing":
       return { ...s, refreshing: a.value };
-    case "history":
-      return { ...s, messages: { ...s.messages, [a.key]: a.rows } };
+    case "history": {
+      // the finished turn is now in the real history: drop its live copy
+      const turns = { ...s.turns };
+      if (s.sessions[a.key]?.state !== "working") delete turns[a.key];
+      return { ...s, turns, messages: { ...s.messages, [a.key]: a.rows } };
+    }
     case "live":
       return { ...s, live: a.value };
     case "labs":
@@ -117,6 +224,7 @@ export function reducer(s: State, a: Action): State {
 function onEvent(s: State, e: any): State {
   switch (e.type) {
     case "message": {
+      if (e.role === "assistant" && s.turns[e.key]?.steps.length) return s; // already on screen live; history reload brings it
       const row: Msg = { role: e.role, text: e.text, via: e.via, label: e.label, ts: e.ts, turn_id: e.turn_id };
       return { ...s, messages: { ...s.messages, [e.key]: [...(s.messages[e.key] ?? []), row] } };
     }
@@ -128,6 +236,7 @@ function onEvent(s: State, e: any): State {
         labs,
         sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state } } : s.sessions,
         activity: e.state === "idle" ? { ...s.activity, [e.key]: null } : s.activity,
+        turns: e.state === "working" ? { ...s.turns, [e.key]: { steps: [], idx: {}, started: e.started ?? e.ts } } : s.turns,
       };
     }
     case "labs":
@@ -138,7 +247,8 @@ function onEvent(s: State, e: any): State {
       return { ...s, labTasks: { ...s.labTasks, [e.lab]: e.tasks } };
     case "agent_event": {
       const line = describe(e.event) ?? describeCodex(e.event);
-      return line ? { ...s, activity: { ...s.activity, [e.key]: line } } : s;
+      const turns = { ...s.turns, [e.key]: liveStep(s.turns[e.key], e.event) };
+      return line ? { ...s, turns, activity: { ...s.activity, [e.key]: line } } : { ...s, turns };
     }
     case "approval":
       if (e.status === "pending") {

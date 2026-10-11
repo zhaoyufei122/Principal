@@ -13,6 +13,7 @@ from typing import Awaitable, Callable
 from core.agents.base import Adapter, TurnResult
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
+from core.history import native
 
 log = logging.getLogger("sessions")
 
@@ -58,6 +59,7 @@ class SessionManager:
         self.cancelled: set[str] = set()
         self.notes: dict[str, list[str]] = {}            # system notices prepended to the next turn
         self.running_chain: dict[str, tuple[str, ...]] = {}
+        self.turn_started: dict[str, float] = {}         # when the running turn began (APP de-duplicates live vs file)
         self.brief_for: Callable[[str], str | None] = lambda key: None  # role briefing for a fresh session
         self.on_turn: list[TurnHook] = []                 # called after every turn (relay, labs)
 
@@ -97,7 +99,7 @@ class SessionManager:
         self._new_session(spec)
         spec.update(session_id=session_id, started=True, brief_pending=True)
         self._save()
-        self._append(key, {"role": "system", "text": f"接续了本机已有的会话：{title or session_id}。之前的对话留在原来的 CLI 里，这里从现在开始记录。",
+        self._append(key, {"role": "system", "text": f"接续了本机已有的会话：{title or session_id}。上面是它之前的对话。",
                            "ts": time.time(), "session_id": session_id})
         self.bus.publish("session_updated", key=key, spec=spec)
         return spec
@@ -213,7 +215,11 @@ class SessionManager:
 
     def _set_state(self, key: str, state: str):
         self.state[key] = state
-        self.bus.publish("session_state", key=key, state=state)
+        if state == "working":
+            self.turn_started[key] = time.time()
+        else:
+            self.turn_started.pop(key, None)
+        self.bus.publish("session_state", key=key, state=state, started=self.turn_started.get(key))
 
     def cancel(self, key: str) -> bool:
         proc = self.procs.get(key)
@@ -235,7 +241,7 @@ class SessionManager:
         with open(TRANSCRIPTS / f"{_safe(key)}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def history(self, key: str, limit: int = 200, session_id: str | None = None) -> list[dict]:
+    def _own_rows(self, key: str, session_id: str | None) -> list[dict]:
         path = TRANSCRIPTS / f"{_safe(key)}.jsonl"
         if not path.exists():
             return []
@@ -244,4 +250,20 @@ class SessionManager:
             # Codex names a session only after its first turn: its first prompt row has the placeholder id.
             ids = {session_id, self.specs.get(key, {}).get("session_aliases", {}).get(session_id)}
             rows = [r for r in rows if r.get("session_id") in ids]
-        return rows[-limit:]
+        for r in rows:  # notices written before the APP could show adopted history
+            if r.get("role") == "system":
+                r["text"] = r["text"].replace("之前的对话留在原来的 CLI 里，这里从现在开始记录。", "上面是它之前的对话。")
+        return rows
+
+    def history(self, key: str, limit: int = 200, session_id: str | None = None) -> list[dict]:
+        """The CLI's own file is the full record (it includes everything before Principal adopted the
+        session). Principal's transcript adds what the CLI never saw: errors, stops, notices, queued messages."""
+        spec = self.specs.get(key, {})
+        sid = session_id or spec.get("session_id")
+        own = self._own_rows(key, sid if (session_id or key != "secretary") else None)
+        full = native(spec.get("provider", ""), spec.get("cwd", ""), sid) if spec else None
+        if full is None:
+            return own[-limit:]
+        last = full[-1]["ts"] if full else 0
+        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system") or r.get("ts", 0) > last + 1]
+        return sorted(full + extra, key=lambda r: r.get("ts", 0))[-limit:]

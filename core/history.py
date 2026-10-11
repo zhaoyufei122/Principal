@@ -1,0 +1,241 @@
+"""Read a session's full history from the CLI's own files, so adopted sessions show what came before.
+
+Claude Code: ~/.claude/projects/<folder>/<id>.jsonl      Codex: ~/.codex/sessions/**/rollout-*-<id>.jsonl
+
+Rows use the APP's message shape: {role: user|assistant|thinking|tool|system, text, via, label, ts};
+tool rows also carry detail: {input, output, ok} so the APP can unfold them like a terminal session. Prompts that
+Principal wrote carry its own tags ("[Telegram · 10-11 16:16]", "[来自 …]", the role briefing); those are
+turned back into sources. Files can be tens of MB, so each is parsed once and then only from where it grew.
+"""
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+
+TAG = re.compile(r"^\[(?P<tag>[^\]\n]+?) · (?P<when>\d\d-\d\d \d\d:\d\d)\]$")
+SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+
+_cache: dict[str, dict] = {}  # path -> {"offset", "rows", "tools": {call id -> tool row}}
+
+IN_MAX, OUT_MAX = 4000, 8000
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n] + f"\n…（还有 {len(text) - n} 字）"
+
+
+def _attach(state: dict, call_id: str, output, ok: bool = True):
+    """Put a tool's output on the tool row that started it (outputs arrive on a later line)."""
+    row = state["tools"].pop(call_id, None)
+    if row is None:
+        return
+    if isinstance(output, list):
+        output = "\n".join(x.get("text", "[图片]" if x.get("type") == "image" else "") for x in output if isinstance(x, dict))
+    row["detail"]["output"] = _clip(str(output or ""), OUT_MAX)
+    row["detail"]["ok"] = ok
+
+
+def _ts(v) -> float:
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def split_prompt(text: str, ts: float) -> list[dict]:
+    """One prompt Principal sent (possibly several queued messages) -> user rows with their real source."""
+    rows = []
+    if "[/岗位说明]" in text:
+        text = text.split("[/岗位说明]", 1)[1]
+    text = text.strip()
+    if text.startswith("[系统通知]"):
+        block, _, text = text.partition("\n\n")
+        rows.append({"role": "system", "text": "系统通知：" + "；".join(l[2:] for l in block.splitlines()[1:] if l.startswith("- ")),
+                     "ts": ts})
+    current, body = None, []
+
+    def flush():
+        if current is None and not "\n".join(body).strip():
+            return
+        tag = current or ""
+        msg = "\n".join(body).strip()
+        if not msg:
+            return
+        if tag in ("Telegram",):
+            via, label = "telegram", None
+        elif tag in ("APP",):
+            via, label = "app", None
+        elif tag.startswith("用户直接指示"):
+            via, label = "app", tag
+        elif tag:
+            via, label = "lab", tag
+        else:
+            via, label = "terminal", "终端"  # typed directly in the CLI before Principal took over
+        rows.append({"role": "user", "text": msg, "via": via, "label": label, "ts": ts})
+
+    for line in text.splitlines():
+        m = TAG.match(line.strip())
+        if m:
+            flush()
+            current, body = m.group("tag"), []
+        else:
+            body.append(line)
+    flush()
+    return rows
+
+
+# ---------------------------------------------------------------- Claude Code
+
+def _claude_input(block: dict) -> str:
+    name, i = block.get("name", ""), block.get("input") or {}
+    if name == "Bash":
+        return i.get("command", "")
+    if name == "Read":
+        return i.get("file_path", "") + (f"  (从第 {i['offset']} 行)" if i.get("offset") else "")
+    if name == "Edit":
+        return f"{i.get('file_path', '')}\n--- 原文\n{i.get('old_string', '')}\n+++ 改为\n{i.get('new_string', '')}"
+    if name == "Write":
+        return f"{i.get('file_path', '')}\n{i.get('content', '')}"
+    if name in ("Grep", "Glob"):
+        return f"{i.get('pattern', '')}  {i.get('path', '')}".strip()
+    return json.dumps(i, ensure_ascii=False, indent=1)
+
+
+def _claude_tool(block: dict) -> str:
+    name, i = block.get("name", ""), block.get("input") or {}
+    base = lambda p: Path(p).name if p else ""
+    if name == "Bash":
+        return f"运行：{i.get('description') or i.get('command', '')}"
+    if name == "Read":
+        return f"读取：{base(i.get('file_path'))}"
+    if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return f"修改：{base(i.get('file_path') or i.get('notebook_path'))}"
+    if name in ("Grep", "Glob"):
+        return f"搜索：{i.get('pattern', '')}"
+    if name == "WebSearch":
+        return f"搜索网页：{i.get('query', '')}"
+    if name == "WebFetch":
+        return f"打开网页：{i.get('url', '')}"
+    if name in ("Task", "Agent"):
+        return f"派子任务：{i.get('description', '')}"
+    return f"使用 {name}"
+
+
+def _claude_rows(line: str, state: dict) -> list[dict]:
+    d = json.loads(line)
+    t = d.get("type")
+    if t not in ("user", "assistant") or d.get("isSidechain"):
+        return []
+    ts = _ts(d.get("timestamp"))
+    content = (d.get("message") or {}).get("content")
+    if t == "user" and isinstance(content, list):
+        for x in content:
+            if x.get("type") == "tool_result":
+                _attach(state, x.get("tool_use_id"), x.get("content"), not x.get("is_error"))
+    if t == "user":
+        if d.get("isCompactSummary"):
+            return [{"role": "system", "text": "（之前的对话在这里被压缩过，之后从摘要继续）", "ts": ts}]
+        if d.get("isMeta"):
+            return []
+        text = content if isinstance(content, str) else "\n".join(
+            x.get("text", "") for x in content or [] if x.get("type") == "text")
+        text = SYSTEM_REMINDER.sub("", text).strip()
+        if not text:
+            return []
+        if text.startswith("[Request interrupted"):
+            return [{"role": "system", "text": "（这一轮被中断了）", "ts": ts}]
+        if text.startswith("<"):  # slash-command wrappers, local command output
+            m = re.search(r"<command-name>(.*?)</command-name>", text)
+            return [{"role": "system", "text": f"终端命令 {m.group(1)}", "ts": ts}] if m else []
+        return split_prompt(text, ts)
+    rows = []
+    for block in content or []:
+        if block.get("type") == "text" and block.get("text", "").strip():
+            rows.append({"role": "assistant", "text": block["text"], "ts": ts})
+        elif block.get("type") == "thinking" and block.get("thinking", "").strip():
+            rows.append({"role": "thinking", "text": block["thinking"], "ts": ts})
+        elif block.get("type") == "tool_use":
+            row = {"role": "tool", "text": _claude_tool(block), "ts": ts,
+                   "detail": {"input": _clip(_claude_input(block), IN_MAX)}}
+            state["tools"][block.get("id")] = row
+            rows.append(row)
+    return rows
+
+
+# ---------------------------------------------------------------- Codex
+
+def _codex_rows(line: str, state: dict) -> list[dict]:
+    d = json.loads(line)
+    ts = _ts(d.get("timestamp"))
+    if d.get("type") == "compacted":
+        return [{"role": "system", "text": "（之前的对话在这里被压缩过，之后从摘要继续）", "ts": ts}]
+    p = d.get("payload") or {}
+    if d.get("type") != "response_item":
+        return []
+    kind = p.get("type")
+    if kind == "message" and p.get("role") in ("user", "assistant"):
+        text = "\n".join(c.get("text", "") for c in p.get("content") or []
+                         if c.get("type") in ("input_text", "output_text", "text")).strip()
+        if not text or (p["role"] == "user" and text.startswith("<")):  # injected context blocks
+            return []
+        return split_prompt(text, ts) if p["role"] == "user" else [{"role": "assistant", "text": text, "ts": ts}]
+    if kind == "reasoning":
+        text = "\n".join(x.get("text", "") for x in p.get("summary") or []).strip()
+        return [{"role": "thinking", "text": text, "ts": ts}]  # often encrypted: then only the step shows
+    if kind in ("custom_tool_call", "function_call", "local_shell_call"):
+        src = p.get("input") or p.get("arguments") or ""
+        name = p.get("name", "")
+        if name == "wait":
+            return []
+        m = re.search(r'cmd["\']?\s*:\s*"((?:[^"\\]|\\.)*)"', src)
+        cmd = json.loads('"' + m.group(1) + '"') if m else None  # the command is a JS string literal inside the call
+        row = {"role": "tool", "text": f"运行：{cmd[:200]}" if cmd else f"使用 {name}", "ts": ts,
+               "detail": {"input": _clip(cmd or src, IN_MAX)}}
+        state["tools"][p.get("call_id")] = row
+        return [row]
+    if kind in ("custom_tool_call_output", "function_call_output"):
+        _attach(state, p.get("call_id"), p.get("output"))
+    return []
+
+
+# ---------------------------------------------------------------- entry points
+
+def _parse(path: Path, to_rows) -> list[dict]:
+    key = str(path)
+    st = path.stat()
+    c = _cache.get(key)
+    if c is None or st.st_size < c["offset"]:  # new file, or rewritten
+        c = _cache[key] = {"offset": 0, "rows": [], "tools": {}}
+    if st.st_size > c["offset"]:
+        with path.open("rb") as f:
+            f.seek(c["offset"])
+            chunk = f.read()
+        end = chunk.rfind(b"\n") + 1  # leave a half-written last line for next time
+        for raw in chunk[:end].splitlines():
+            try:
+                c["rows"].extend(to_rows(raw.decode("utf-8", errors="replace"), c))
+            except (json.JSONDecodeError, AttributeError, TypeError):
+                continue
+        c["offset"] += end
+    return c["rows"]
+
+
+def claude_file(cwd: str, session_id: str) -> Path:
+    return Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{session_id}.jsonl"
+
+
+def codex_file(session_id: str) -> Path | None:
+    hits = sorted((Path.home() / ".codex/sessions").glob(f"*/*/*/rollout-*{session_id}.jsonl"))
+    return hits[-1] if hits else None
+
+
+def native(provider: str, cwd: str, session_id: str) -> list[dict] | None:
+    """Full history from the CLI's files, or None when this session has no file yet."""
+    if provider == "claude":
+        f = claude_file(cwd, session_id)
+        return _parse(f, _claude_rows) if f.exists() else None
+    if provider == "codex":
+        f = codex_file(session_id)
+        return _parse(f, _codex_rows) if f else None
+    return None

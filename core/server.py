@@ -125,7 +125,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     async def state():
         return {
             "telegram": {"enabled": ctx.relay is not None, "connected": bool(ctx.relay and ctx.relay.connected)},
-            "sessions": {k: {**v, "state": ctx.sessions.state.get(k, "idle"), "busy": ctx.sessions.busy(k)}
+            "sessions": {k: {**v, "state": ctx.sessions.state.get(k, "idle"), "busy": ctx.sessions.busy(k),
+                             "turn_started": ctx.sessions.turn_started.get(k)}
                          for k, v in ctx.sessions.specs.items()},
             "approvals": ctx.approvals.listing(),
         }

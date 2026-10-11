@@ -49,16 +49,20 @@ export function Button({ kind = "plain", ...p }: { kind?: "plain" | "primary" | 
 export type Brain = { provider: string; model: string; effort: string };
 
 /** Provider + model + effort pickers. Changing provider picks that provider's first model. */
-export function BrainPicker({ catalog, value, onChange, lockProvider = false }: {
-  catalog: Catalog; value: Brain; onChange: (b: Brain) => void; lockProvider?: boolean;
+export function BrainPicker({ catalog, value, onChange, lockProvider = false, compact = false }: {
+  catalog: Catalog; value: Brain; onChange: (b: Brain) => void; lockProvider?: boolean; compact?: boolean;
 }) {
+  // compact: borderless chips that sit inside the chat input, like the desktop apps' model picker
+  const cls = compact
+    ? "cursor-pointer rounded-md bg-transparent px-1.5 py-0.5 text-[11.5px] text-ink2 outline-none hover:bg-panel"
+    : selectCls;
   const prov = catalog[value.provider];
   const model = prov?.models.find((m) => m.id === value.model);
   const efforts = model?.efforts?.length ? model.efforts : prov?.efforts ?? [];
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className={`flex flex-wrap items-center ${compact ? "gap-0.5" : "gap-1.5"}`}>
       {!lockProvider && (
-        <select className={selectCls} value={value.provider} title="厂商"
+        <select className={cls} value={value.provider} title="厂商"
                 onChange={(e) => {
                   const p = catalog[e.target.value];
                   const m = p?.models[0];
@@ -68,11 +72,11 @@ export function BrainPicker({ catalog, value, onChange, lockProvider = false }: 
           {Object.entries(catalog).map(([id, p]) => <option key={id} value={id}>{p.name}</option>)}
         </select>
       )}
-      <select className={selectCls} value={value.model} title="模型" onChange={(e) => onChange({ ...value, model: e.target.value })}>
+      <select className={cls} value={value.model} title="模型" onChange={(e) => onChange({ ...value, model: e.target.value })}>
         {prov?.models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
         {!model && <option value={value.model}>{value.model}</option>}
       </select>
-      <select className={selectCls} value={value.effort} title="effort" onChange={(e) => onChange({ ...value, effort: e.target.value })}>
+      <select className={cls} value={value.effort} title="effort" onChange={(e) => onChange({ ...value, effort: e.target.value })}>
         {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
         {!efforts.includes(value.effort) && <option value={value.effort}>{value.effort}</option>}
       </select>

@@ -28,21 +28,27 @@ def hook_settings() -> str:
 
 
 def _first_user_text(path: Path) -> str:
+    """Claude Code's own AI title if it wrote one early on, else the first real prompt."""
+    first = None
     try:
         with path.open(encoding="utf-8") as f:
             for i, line in enumerate(f):
-                if i > 200:
+                if i > 400:
                     break
                 d = json.loads(line)
+                if d.get("type") == "ai-title" and d.get("aiTitle"):
+                    return d["aiTitle"][:80]
+                if first:
+                    continue
                 if d.get("type") != "user":
                     continue
                 c = (d.get("message") or {}).get("content")
                 text = c if isinstance(c, str) else next((x.get("text") for x in c or [] if x.get("type") == "text"), None)
                 if text and not text.startswith("<") and (title := session_title(text)):  # skip wrappers
-                    return title
+                    first = title
     except (OSError, json.JSONDecodeError):
         pass
-    return "（无标题）"
+    return first or "（无标题）"
 
 
 class ClaudeAdapter(Adapter):
@@ -58,7 +64,7 @@ class ClaudeAdapter(Adapter):
 
     def build_cmd(self, spec: dict) -> list[str]:
         read_only = spec.get("permission") == "read"
-        cmd = [self.exe, "-p", "--output-format", "stream-json", "--verbose",
+        cmd = [self.exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--model", spec["model"], "--effort", spec["effort"],
                "--permission-mode", "plan" if read_only else "acceptEdits",
                "--allowedTools", READ_TOOLS if read_only else WRITE_TOOLS,

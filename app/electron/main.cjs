@@ -41,7 +41,9 @@ function startCore() {
     let settled = false;
     const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
 
-    core = spawn(PYTHON, ["-m", "core.main", "--exit-with-parent"], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+    const args = ["-m", "core.main", "--exit-with-parent"];
+    if (process.env.PRINCIPAL_NO_TELEGRAM) args.push("--no-telegram"); // dev aid: a second instance must not poll the bot
+    core = spawn(PYTHON, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
     core.stdout.on("data", (buf) => {
       if (/LAB_CORE_READY port=\d+/.test(buf.toString())) {
         const info = readCoreInfo();
@@ -116,6 +118,15 @@ function createWindow() {
           for (let i = 1; i <= 10; i++) { ev("mouseMove", x1 + ((x2 - x1) * i) / 10); await new Promise((r) => setTimeout(r, 20)); }
           ev("mouseUp", x2);
           await new Promise((r) => setTimeout(r, 200));
+        }
+        // dev aid: PRINCIPAL_SCREENSHOT_SCROLL="1200,400,-1500" scrolls at x,y by deltaY before capturing
+        if (process.env.PRINCIPAL_SCREENSHOT_SCROLL) {
+          const [x, y, dy] = process.env.PRINCIPAL_SCREENSHOT_SCROLL.split(",").map(Number);
+          for (let i = 0; i < 10; i++) {
+            win.webContents.sendInputEvent({ type: "mouseWheel", x, y, deltaX: 0, deltaY: dy / 10 });
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          await new Promise((r) => setTimeout(r, 300));
         }
         const img = await win.webContents.capturePage();
         fs.writeFileSync(SCREENSHOT, img.toPNG());
