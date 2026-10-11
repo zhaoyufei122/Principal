@@ -1,0 +1,173 @@
+"""Lab Supervisor core. Started by the APP and stopped with it; never runs as a standalone daemon.
+
+    python -m core.main [--port N] [--no-telegram] [--exit-with-parent]
+"""
+
+import argparse
+import asyncio
+import contextlib
+import fcntl
+import logging
+import logging.handlers
+import os
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+from urllib.parse import urlparse
+
+import uvicorn
+
+from core.accounts import Accounts
+from core.agents.claude import ClaudeAdapter
+from core.approvals import Approvals
+from core.bus import EventBus
+from core.config import CORE_INFO, DATA, DEFAULT_SECRETARY, ROOT, SECRETARY_DIR, load_config, write_json
+from core.relay import SECRETARY, TelegramRelay
+from core.server import Ctx, create_app
+from core.sessions import SessionManager
+from core.telegram import Telegram, http_proxy_from_env
+
+log = logging.getLogger("core")
+
+
+def setup_logging():
+    (DATA / "logs").mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    fh = logging.handlers.RotatingFileHandler(DATA / "logs/core.log", maxBytes=5_000_000, backupCount=3)
+    sh = logging.StreamHandler(sys.stderr)
+    for h in (fh, sh):
+        h.setFormatter(fmt)
+    logging.basicConfig(level=logging.INFO, handlers=[fh, sh])
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+def single_instance_lock():
+    DATA.mkdir(parents=True, exist_ok=True)
+    fd = open(DATA / "core.lock", "w")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("另一个 Lab Supervisor core 已在运行。")
+    return fd
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Server(uvicorn.Server):
+    """uvicorn re-raises SIGTERM after serve() returns, which kills the process before our cleanup runs.
+    Signals are handled in amain instead."""
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+
+def apply_network(cfg: dict):
+    """A desktop launch does not inherit the terminal's proxy variables, so config.json is the source of
+    truth. Agent CLIs inherit these too (in China they cannot reach their APIs without the proxy)."""
+    net = cfg.get("network", {})
+    proxy = net.get("proxy")
+    if proxy:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            os.environ[k] = proxy
+        for k in ("NO_PROXY", "no_proxy"):
+            os.environ[k] = "localhost,127.0.0.1,::1"
+    ensure_proxy(http_proxy_from_env(), net.get("proxy_start_cmd", ""))
+
+
+def ensure_proxy(proxy: str | None, start_cmd: str):
+    """In China Telegram needs the local clash proxy; start it (clashon -s) if it is not listening."""
+    if not proxy or not start_cmd:
+        return
+    u = urlparse(proxy)
+    if u.hostname not in ("127.0.0.1", "localhost"):
+        return
+    try:
+        socket.create_connection((u.hostname, u.port or 80), timeout=2).close()
+        return
+    except OSError:
+        pass
+    log.info("proxy %s is down, running: %s", proxy, start_cmd)
+    try:
+        subprocess.run(["bash", "-ic", start_cmd], timeout=30, capture_output=True)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("could not start proxy: %s", e)
+
+
+async def watch_parent(server: uvicorn.Server):
+    parent = os.getppid()
+    while not server.should_exit:
+        if os.getppid() != parent:  # the APP died without stopping us
+            log.info("parent process gone, shutting down")
+            server.should_exit = True
+        await asyncio.sleep(2)
+
+
+async def amain(args):
+    cfg = load_config()
+    apply_network(cfg)
+    bus = EventBus()
+    sessions = SessionManager(bus, {"claude": ClaudeAdapter()})
+    sec = {**DEFAULT_SECRETARY, **cfg.get("secretary", {})}
+    SECRETARY_DIR.mkdir(exist_ok=True)
+    sessions.ensure(SECRETARY, label="秘书", provider=sec["provider"], model=sec["model"], effort=sec["effort"],
+                    cwd=str(SECRETARY_DIR), permission="write", add_dirs=[str(ROOT)])
+
+    approvals = Approvals(bus)
+    accounts = Accounts(bus, cfg)
+    relay, tg = None, None
+    if not args.no_telegram:
+        tcfg = cfg["telegram"]
+        tg = Telegram(tcfg["bot_token"])
+        relay = TelegramRelay(tg, int(tcfg["admin_chat_id"]), sessions, approvals, bus)
+        approvals.notifier = relay
+
+    token = secrets.token_urlsafe(24)
+    port = args.port or free_port()
+    write_json(CORE_INFO, {"port": port, "token": token, "pid": os.getpid()})
+    os.chmod(CORE_INFO, 0o600)
+    print(f"LAB_CORE_READY port={port}", flush=True)  # the APP waits for this line
+    log.info("core listening on 127.0.0.1:%s (telegram %s)", port, "on" if relay else "off")
+
+    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts)),
+                                           host="127.0.0.1", port=port, log_level="warning",
+                                   timeout_graceful_shutdown=3))
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        loop.add_signal_handler(sig, lambda: setattr(server, "should_exit", True))
+    side = [asyncio.create_task(accounts.run_forever())]
+    if relay:
+        side.append(asyncio.create_task(relay.run_forever()))
+    if args.exit_with_parent:
+        side.append(asyncio.create_task(watch_parent(server)))
+    try:
+        await server.serve()
+    finally:
+        for t in side:
+            t.cancel()
+        await sessions.shutdown()
+        if tg:
+            await tg.close()
+        CORE_INFO.unlink(missing_ok=True)
+        log.info("core stopped")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--no-telegram", action="store_true", help="UI-only mode, bot stays silent")
+    ap.add_argument("--exit-with-parent", action="store_true")
+    args = ap.parse_args()
+    setup_logging()
+    _lock = single_instance_lock()
+    asyncio.run(amain(args))
+
+
+if __name__ == "__main__":
+    main()

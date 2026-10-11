@@ -1,0 +1,23 @@
+# 密钥与本机配置
+config.json
+
+# 运行数据
+data/
+logs/
+legacy/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 前端
+node_modules/
+app/dist/
+app/out/
+
+# 第三方品牌素材原包（商标归各公司；界面用的副本在 app/src/assets/providers）
+AI_Product_Logos_*/
+
+# 秘书替你记的备忘，属于个人数据
+secretary/notes.md
