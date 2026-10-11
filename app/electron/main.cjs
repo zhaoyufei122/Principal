@@ -16,6 +16,7 @@ const SCREENSHOT = process.env.PRINCIPAL_SCREENSHOT; // dev aid: save a PNG of t
 
 let core = null;      // child process we own
 let coreInfo = null;  // { port, token, attached }
+let coreReady = null; // promise of coreInfo: the window opens at once and plays the startup animation meanwhile
 let win = null;
 let tray = null;
 let quitting = false; // true once a real quit started; until then the window close button just hides
@@ -87,9 +88,11 @@ function createWindow() {
     icon: path.join(__dirname, "..", "build", "icon.png"),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0D0F12" : "#F6F5F2",
     autoHideMenuBar: true,
-    show: !SCREENSHOT,
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false },
+    show: false, // shown on ready-to-show, so there is no blank flash before the startup animation
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false,
+                      backgroundThrottling: !SCREENSHOT }, // screenshots of a hidden window still need real-time animation
   });
+  if (!SCREENSHOT) win.once("ready-to-show", () => win.show());
   win.on("close", (e) => {
     if (!quitting && tray) { e.preventDefault(); win.hide(); }
   });
@@ -155,7 +158,7 @@ function createTray() {
   tray.on("click", () => (win && win.isVisible() && win.isFocused() ? win.hide() : showWindow()));
 }
 
-ipcMain.handle("core-info", () => coreInfo);
+ipcMain.handle("core-info", () => coreReady);
 ipcMain.handle("pick-folder", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择项目文件夹", defaultPath: path.join(app.getPath("home"), "Desktop"),
                                                properties: ["openDirectory"] });
@@ -169,11 +172,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     if (process.env.PRINCIPAL_THEME) nativeTheme.themeSource = process.env.PRINCIPAL_THEME;
-    try {
-      coreInfo = await startCore();
-    } catch (e) {
-      coreInfo = { error: String(e.message || e) };
-    }
+    coreReady = startCore()
+      .then((info) => (coreInfo = info))
+      .catch((e) => (coreInfo = { error: String(e.message || e) }));
     if (!SCREENSHOT) createTray();
     createWindow();
   });

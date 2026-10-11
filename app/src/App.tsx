@@ -5,7 +5,7 @@ import { HQ } from "./components/HQ";
 import { AdoptModal, LabView } from "./components/Labs";
 import { SwitchModal, type Brain } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
-import logo from "./assets/logo.png";
+import { Splash } from "./components/Splash";
 import { Divider, usePanes } from "./panes";
 import { initialState, reducer } from "./store";
 import { useTheme } from "./theme";
@@ -13,24 +13,6 @@ import type { CoreInfo, Msg } from "./types";
 
 const SECRETARY = "secretary";
 const labOfKey = (key: string) => (key.startsWith("lab:") ? key.split(":")[1] : null);
-
-function Splash({ error }: { error?: string }) {
-  return (
-    <div className="grid h-screen place-items-center bg-bg text-ink">
-      <div className="flex max-w-xl flex-col items-center gap-4 px-6 text-center">
-        <img src={logo} className={`h-16 w-16 ${error ? "" : "animate-pulse"}`} alt="" />
-        {error ? (
-          <>
-            <div className="text-[15px] font-semibold">后台没能启动</div>
-            <pre className="max-h-72 w-full overflow-auto rounded-xl bg-sunken p-3 text-left font-mono text-[11.5px] text-ink2">{error}</pre>
-          </>
-        ) : (
-          <div className="text-[13px] text-muted">正在启动…</div>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export default function App() {
   const [info, setInfo] = useState<CoreInfo | null>(null);
@@ -52,6 +34,17 @@ export default function App() {
   const panes = usePanes();
 
   useEffect(() => { initApi().then(setInfo).catch((e) => setInfo({ error: String(e) })); }, []);
+
+  // the startup animation plays at least once through, then fades out over the app
+  const [minDone, setMinDone] = useState(false);
+  const [splashGone, setSplashGone] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setMinDone(true), 1700); return () => clearTimeout(t); }, []);
+  const ready = minDone && !!info && !("error" in info);
+  useEffect(() => {
+    if (!ready) return;
+    const t = setTimeout(() => setSplashGone(true), 360);
+    return () => clearTimeout(t);
+  }, [ready]);
 
   const refreshAccounts = useCallback(async () => {
     lastAccountsRefresh.current = Date.now();
@@ -131,8 +124,7 @@ export default function App() {
     if (lab) setView(lab);
   };
 
-  if (!info) return <Splash />;
-  if ("error" in info) return <Splash error={info.error} />;
+  const coreError = info && "error" in info ? info.error : undefined;
 
   const lab = s.labs.find((l) => l.id === view);
   const targetLab = labOfKey(target);
@@ -149,7 +141,10 @@ export default function App() {
   const cut = userAt.length > exchanges ? userAt[userAt.length - exchanges] : 0;
   const shown = { rows: all.slice(cut), more: cut > 0 || all.length >= limit, enoughLoaded: userAt.length > exchanges + 10 || all.length < limit };
 
+  // one Splash element throughout (same position in the tree), so it fades out instead of restarting
   return (
+    <>
+    {ready && (
     <div className="flex h-screen bg-bg text-ink">
       <div style={{ width: panes.widths.left }} className="flex min-h-0 shrink-0 flex-col">
         <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={refreshAccounts} theme={theme} setTheme={setTheme} />
@@ -204,5 +199,8 @@ export default function App() {
                      }} />
       )}
     </div>
+    )}
+    {!splashGone && <Splash leaving={ready} error={coreError} />}
+    </>
   );
 }
