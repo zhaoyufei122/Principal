@@ -1,8 +1,12 @@
-import type { Account, CoreInfo, Msg } from "./types";
+import type { Account, Catalog, CoreInfo, Lab, LabRow, Msg, Role, Task } from "./types";
 
 declare global {
   interface Window {
-    principal: { coreInfo: () => Promise<CoreInfo>; onCoreExit: (cb: (code: number) => void) => void };
+    principal: {
+      coreInfo: () => Promise<CoreInfo>;
+      onCoreExit: (cb: (code: number) => void) => void;
+      pickFolder: () => Promise<string | null>;
+    };
   }
 }
 
@@ -32,13 +36,35 @@ export const api = {
   state: () => req<any>("GET", "/api/state"),
   accounts: () => req<Account[]>("GET", "/api/accounts"),
   refreshAccounts: () => req<Account[]>("POST", "/api/accounts/refresh"),
-  history: (key: string) => req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=300`),
+  history: (key: string, sessionId?: string) =>
+    req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=300${sessionId ? `&session_id=${sessionId}` : ""}`),
   send: (key: string, text: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text }),
   cancel: (key: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/cancel`),
   patch: (key: string, body: { model?: string; effort?: string }) =>
     req("PATCH", `/api/sessions/${encodeURIComponent(key)}`, body),
   decide: (id: string, ok: boolean) => req("POST", `/api/approval/${id}`, { ok }),
+  providers: () => req<Catalog>("GET", "/api/providers"),
+  labs: () => req<Lab[]>("GET", "/api/labs"),
+  createLab: (body: { name: string; mode: "new" | "import"; path?: string; template: string; pi: { provider: string; model: string; effort: string } }) =>
+    req<Lab>("POST", "/api/labs", body),
+  removeLab: (id: string) => req("DELETE", `/api/labs/${id}`),
+  addRole: (lab: string, body: { title: string; kind: string; duty: string; provider: string; model: string; effort: string }) =>
+    req<Role>("POST", `/api/labs/${lab}/roles`, body),
+  removeRole: (lab: string, role: string) => req("DELETE", `/api/labs/${lab}/roles/${role}`),
+  rotate: (lab: string, role: string) => req("POST", `/api/labs/${lab}/roles/${role}/rotate`),
+  labTranscript: (lab: string) => req<LabRow[]>("GET", `/api/labs/${lab}/transcript?limit=300`),
+  labTasks: (lab: string) => req<Task[]>("GET", `/api/labs/${lab}/tasks`),
+  candidates: (lab: string, role: string) =>
+    req<{ id: string; title: string; updated: number; in_use: boolean }[]>("GET", `/api/labs/${lab}/roles/${role}/candidates`),
+  adopt: (lab: string, role: string, session_id: string, title: string) =>
+    req("POST", `/api/labs/${lab}/roles/${role}/adopt`, { session_id, title }),
 };
+
+/** Error text from core (FastAPI puts it in "detail"). */
+export function errorText(e: unknown): string {
+  const m = String((e as Error)?.message ?? e).match(/\{"detail":"(.*)"\}$/);
+  return m ? JSON.parse(`"${m[1]}"`) : String((e as Error)?.message ?? e);
+}
 
 /** Live events from core; reconnects on its own. onOpen fires on every (re)connect so callers can resync. */
 export function connectEvents(onEvent: (e: any) => void, onOpen: () => void, onClose: () => void) {

@@ -1,4 +1,4 @@
-import type { Account, Approval, Msg, SessionInfo } from "./types";
+import type { Account, Approval, Catalog, Lab, LabRow, Msg, SessionInfo, Task } from "./types";
 
 export type State = {
   accounts: Account[];
@@ -9,6 +9,10 @@ export type State = {
   messages: Record<string, Msg[]>;
   activity: Record<string, string | null>;
   live: boolean;
+  labs: Lab[];
+  catalog: Catalog;
+  labRows: Record<string, LabRow[]>;
+  labTasks: Record<string, Task[]>;
 };
 
 export const initialState: State = {
@@ -20,6 +24,10 @@ export const initialState: State = {
   messages: {},
   activity: {},
   live: false,
+  labs: [],
+  catalog: {},
+  labRows: {},
+  labTasks: {},
 };
 
 export type Action =
@@ -28,6 +36,10 @@ export type Action =
   | { type: "refreshing"; value: boolean }
   | { type: "history"; key: string; rows: Msg[] }
   | { type: "live"; value: boolean }
+  | { type: "labs"; labs: Lab[] }
+  | { type: "catalog"; catalog: Catalog }
+  | { type: "labRows"; lab: string; rows: LabRow[] }
+  | { type: "labTasks"; lab: string; tasks: Task[] }
   | { type: "event"; event: any };
 
 const base = (p?: string) => (p ? p.split("/").pop() || p : "");
@@ -57,6 +69,21 @@ export function describe(ev: any): string | null {
   return null;
 }
 
+/** Same, for Codex's event stream. */
+export function describeCodex(ev: any): string | null {
+  const item = ev?.item;
+  if (ev?.type === "turn.started") return "准备中…";
+  if (!item) return null;
+  switch (item.type) {
+    case "reasoning": return "思考中…";
+    case "command_execution": return `运行：${item.command ?? ""}`;
+    case "file_change": return "修改文件";
+    case "web_search": return `搜索网页：${item.query ?? ""}`;
+    case "agent_message": return "整理回复…";
+    default: return null;
+  }
+}
+
 export function reducer(s: State, a: Action): State {
   switch (a.type) {
     case "state":
@@ -74,6 +101,14 @@ export function reducer(s: State, a: Action): State {
       return { ...s, messages: { ...s.messages, [a.key]: a.rows } };
     case "live":
       return { ...s, live: a.value };
+    case "labs":
+      return { ...s, labs: a.labs };
+    case "catalog":
+      return { ...s, catalog: a.catalog };
+    case "labRows":
+      return { ...s, labRows: { ...s.labRows, [a.lab]: a.rows } };
+    case "labTasks":
+      return { ...s, labTasks: { ...s.labTasks, [a.lab]: a.tasks } };
     case "event":
       return onEvent(s, a.event);
   }
@@ -87,15 +122,22 @@ function onEvent(s: State, e: any): State {
     }
     case "session_state": {
       const cur = s.sessions[e.key];
-      if (!cur) return s;
+      const labs = s.labs.map((l) => ({ ...l, roles: l.roles.map((r) => (r.key === e.key ? { ...r, state: e.state } : r)) }));
       return {
         ...s,
-        sessions: { ...s.sessions, [e.key]: { ...cur, state: e.state } },
+        labs,
+        sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state } } : s.sessions,
         activity: e.state === "idle" ? { ...s.activity, [e.key]: null } : s.activity,
       };
     }
+    case "labs":
+      return { ...s, labs: e.labs };
+    case "lab_event":
+      return { ...s, labRows: { ...s.labRows, [e.lab]: [...(s.labRows[e.lab] ?? []), e.row] } };
+    case "lab_tasks":
+      return { ...s, labTasks: { ...s.labTasks, [e.lab]: e.tasks } };
     case "agent_event": {
-      const line = describe(e.event);
+      const line = describe(e.event) ?? describeCodex(e.event);
       return line ? { ...s, activity: { ...s.activity, [e.key]: line } } : s;
     }
     case "approval":

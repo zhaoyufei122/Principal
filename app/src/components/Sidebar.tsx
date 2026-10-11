@@ -50,9 +50,9 @@ function AccountCard({ a }: { a: Account }) {
         <ProviderIcon provider={a.provider} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[13.5px] font-medium">{a.name}</span>
+            <span className="shrink-0 text-[13.5px] font-medium">{a.name}</span>
             {a.plan && (
-              <span className="shrink-0 rounded-md bg-panel px-1.5 py-px text-[10.5px] font-medium text-ink2 ring-1 ring-line">
+              <span className="truncate rounded-md bg-panel px-1.5 py-px text-[10.5px] font-medium text-ink2 ring-1 ring-line">
                 {a.plan}
               </span>
             )}

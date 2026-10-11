@@ -47,8 +47,23 @@ async def spawn(cmd: list[str], cwd: str, env: dict, stdin_text: str | None = No
     return proc
 
 
+def session_title(text: str) -> str | None:
+    """A readable title from a session's first prompt, skipping Principal's own briefing and source tags."""
+    if "[/岗位说明]" in text:
+        text = text.split("[/岗位说明]", 1)[1]
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith(("[", "<", "- ")):
+            return line[:80]
+    return None
+
+
 class Adapter:
     provider = ""
+
+    def list_sessions(self, cwd: str, limit: int = 30) -> list[dict]:
+        """Existing sessions of this CLI in a folder, newest first: [{id, title, updated}]."""
+        return []
 
     async def run_turn(self, spec: dict, prompt: str, on_event, on_proc) -> TurnResult:
         """spec: provider/model/effort/cwd/session_id/permission/add_dirs.

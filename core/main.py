@@ -21,9 +21,11 @@ import uvicorn
 
 from core.accounts import Accounts
 from core.agents.claude import ClaudeAdapter
+from core.agents.codex import CodexAdapter
 from core.approvals import Approvals
 from core.bus import EventBus
 from core.config import CORE_INFO, DATA, DEFAULT_SECRETARY, ROOT, SECRETARY_DIR, load_config, write_json
+from core.labs import Labs
 from core.relay import SECRETARY, TelegramRelay
 from core.server import Ctx, create_app
 from core.sessions import SessionManager
@@ -113,12 +115,13 @@ async def amain(args):
     cfg = load_config()
     apply_network(cfg)
     bus = EventBus()
-    sessions = SessionManager(bus, {"claude": ClaudeAdapter()})
+    sessions = SessionManager(bus, {"claude": ClaudeAdapter(), "codex": CodexAdapter()})
     sec = {**DEFAULT_SECRETARY, **cfg.get("secretary", {})}
     SECRETARY_DIR.mkdir(exist_ok=True)
     sessions.ensure(SECRETARY, label="秘书", provider=sec["provider"], model=sec["model"], effort=sec["effort"],
                     cwd=str(SECRETARY_DIR), permission="write", add_dirs=[str(ROOT)])
 
+    labs = Labs(sessions, bus, cfg)
     approvals = Approvals(bus)
     accounts = Accounts(bus, cfg)
     relay, tg = None, None
@@ -135,7 +138,7 @@ async def amain(args):
     print(f"LAB_CORE_READY port={port}", flush=True)  # the APP waits for this line
     log.info("core listening on 127.0.0.1:%s (telegram %s)", port, "on" if relay else "off")
 
-    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts)),
+    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()

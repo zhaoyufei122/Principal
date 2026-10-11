@@ -1,16 +1,16 @@
-import type { Approval, Msg, SessionInfo } from "../types";
+import { useState } from "react";
+import type { Approval, Catalog, Lab, Msg, SessionInfo } from "../types";
 import { clock, modelName } from "../util";
 import { CheckIcon, PlusIcon, XIcon } from "./icons";
+import { CreateLabModal, LabCard } from "./Labs";
 import { ProviderIcon } from "./Sidebar";
 
-const WHO: Record<string, string> = { secretary: "秘书" };
-
-export function ApprovalCard({ a, onDecide, compact = false }: { a: Approval; onDecide: (ok: boolean) => void; compact?: boolean }) {
+export function ApprovalCard({ a, who, onDecide, compact = false }: { a: Approval; who: string; onDecide: (ok: boolean) => void; compact?: boolean }) {
   return (
     <div className="rounded-xl border border-human/40 bg-human-soft px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <div className="text-[13px]">
-          <span className="font-semibold">{WHO[a.info.session_key] ?? a.info.session_key}</span>
+          <span className="font-semibold">{who}</span>
           <span className="text-ink2"> 请求执行 · {a.info.label}</span>
         </div>
         <span className="text-[11px] text-muted">{clock(a.ts)}</span>
@@ -94,8 +94,12 @@ export function HQ(props: {
   approvals: Approval[];
   telegram: { enabled: boolean; connected: boolean };
   live: boolean;
+  labs: Lab[];
+  catalog: Catalog;
   onDecide: (id: string, ok: boolean) => void;
+  onOpenLab: (id: string) => void;
 }) {
+  const [creating, setCreating] = useState(false);
   const sec = props.sessions.secretary;
   const last = [...(props.messages.secretary ?? [])].reverse().find((m) => m.role === "assistant");
   return (
@@ -117,7 +121,10 @@ export function HQ(props: {
               <span className="h-2 w-2 rounded-full bg-human" /> 待你批准 · {props.approvals.length}
             </h2>
             <div className="space-y-2">
-              {props.approvals.map((a) => <ApprovalCard key={a.id} a={a} onDecide={(ok) => props.onDecide(a.id, ok)} />)}
+              {props.approvals.map((a) => (
+                <ApprovalCard key={a.id} a={a} who={props.sessions[a.info.session_key]?.label ?? a.info.session_key}
+                              onDecide={(ok) => props.onDecide(a.id, ok)} />
+              ))}
             </div>
           </section>
         )}
@@ -127,16 +134,17 @@ export function HQ(props: {
         </section>
 
         <section className="mt-8">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[13px] font-semibold">实验室</h2>
-            <span className="text-[11.5px] text-muted">v0.2 开放</span>
-          </div>
-          <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
-            <div className="flex h-28 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line text-muted">
+          <h2 className="text-[13px] font-semibold">实验室</h2>
+          <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
+            {props.labs.map((l) => <LabCard key={l.id} lab={l} catalog={props.catalog} onOpen={() => props.onOpenLab(l.id)} />)}
+            <button onClick={() => setCreating(true)}
+                    className="flex h-32 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line text-muted hover:border-accent/40 hover:text-ink">
               <PlusIcon />
               <span className="text-[12.5px]">新建实验室</span>
-            </div>
+            </button>
           </div>
+          {creating && <CreateLabModal catalog={props.catalog} onClose={() => setCreating(false)}
+                                       onCreated={(l) => { setCreating(false); props.onOpenLab(l.id); }} />}
         </section>
       </div>
     </main>

@@ -1,12 +1,14 @@
 """Persistent agent sessions: one queue per session, one turn at a time."""
 
 import asyncio
+import inspect
 import json
 import logging
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable
 
 from core.agents.base import Adapter, TurnResult
 from core.bus import EventBus
@@ -26,12 +28,17 @@ class Item:
     text: str
     via: str                  # telegram | app | lab
     label: str | None = None  # e.g. "DOA · PI 上报" for via=lab
+    chain: tuple[str, ...] = ()  # sessions waiting (lab ask) on this turn, to refuse ask-back deadlocks
+    telegram: bool = False    # deliver this turn's reply to Telegram even though it did not come from there
     ts: float = field(default_factory=time.time)
     future: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
     def as_prompt(self) -> str:
         tag = self.label or VIA_LABEL.get(self.via, self.via)
         return f"[{tag} · {time.strftime('%m-%d %H:%M', time.localtime(self.ts))}]\n{self.text}"
+
+
+TurnHook = Callable[[str, list[Item], TurnResult], Awaitable[None] | None]
 
 
 def _safe(key: str) -> str:
@@ -49,6 +56,10 @@ class SessionManager:
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.state: dict[str, str] = {}
         self.cancelled: set[str] = set()
+        self.notes: dict[str, list[str]] = {}            # system notices prepended to the next turn
+        self.running_chain: dict[str, tuple[str, ...]] = {}
+        self.brief_for: Callable[[str], str | None] = lambda key: None  # role briefing for a fresh session
+        self.on_turn: list[TurnHook] = []                 # called after every turn (relay, labs)
 
     # ---- specs ----
     def _save(self):
@@ -56,31 +67,68 @@ class SessionManager:
 
     def ensure(self, key: str, **defaults) -> dict:
         if key not in self.specs:
-            self.specs[key] = {"key": key, "session_id": str(uuid.uuid4()), "created": time.time(), **defaults}
+            self.specs[key] = {"key": key, "session_id": str(uuid.uuid4()), "started": False,
+                               "created": time.time(), **defaults}
             self._save()
         return self.specs[key]
 
     def update(self, key: str, **changes) -> dict:
         spec = self.specs[key]
-        if "provider" in changes and changes["provider"] != spec.get("provider"):
-            # A session cannot move between vendors; start a fresh one.
-            spec["previous_session_id"] = spec["session_id"]
-            spec["session_id"] = str(uuid.uuid4())
+        if "provider" in changes and changes["provider"] and changes["provider"] != spec.get("provider"):
+            self._new_session(spec)  # a session cannot move between vendors
         spec.update({k: v for k, v in changes.items() if v is not None})
         self._save()
         self.bus.publish("session_updated", key=key, spec=spec)
         return spec
 
+    def rotate(self, key: str) -> dict:
+        """Start a fresh session for the same role (context full, new phase). The old one stays readable."""
+        spec = self.specs[key]
+        self._new_session(spec)
+        self._save()
+        self.bus.publish("session_updated", key=key, spec=spec)
+        return spec
+
+    def adopt(self, key: str, session_id: str, title: str = "") -> dict:
+        """Continue an existing CLI session in this role (it keeps its own context); brief it on the next turn."""
+        spec = self.specs[key]
+        if session_id == spec["session_id"]:
+            return spec
+        self._new_session(spec)
+        spec.update(session_id=session_id, started=True, brief_pending=True)
+        self._save()
+        self._append(key, {"role": "system", "text": f"接续了本机已有的会话：{title or session_id}。之前的对话留在原来的 CLI 里，这里从现在开始记录。",
+                           "ts": time.time(), "session_id": session_id})
+        self.bus.publish("session_updated", key=key, spec=spec)
+        return spec
+
+    @staticmethod
+    def _new_session(spec: dict):
+        spec.setdefault("past_sessions", []).append({"id": spec["session_id"], "ended": time.time()})
+        spec["session_id"] = str(uuid.uuid4())
+        spec["started"] = False
+
+    def remove(self, key: str):
+        self.cancel(key)
+        self.specs.pop(key, None)
+        self._save()
+
     def busy(self, key: str) -> bool:
         return self.state.get(key) == "working" or bool(self.queues.get(key))
 
+    def add_note(self, key: str, text: str):
+        self.notes.setdefault(key, []).append(text)
+
     # ---- turns ----
-    def submit(self, key: str, text: str, via: str, label: str | None = None) -> asyncio.Future:
+    def submit(self, key: str, text: str, via: str, label: str | None = None, *, priority: bool = False,
+               chain: tuple[str, ...] = (), telegram: bool = False) -> asyncio.Future:
         if key not in self.specs:
             raise KeyError(key)
-        item = Item(text, via, label)
-        self.queues.setdefault(key, []).append(item)
-        self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts})
+        item = Item(text, via, label, chain=chain, telegram=telegram)
+        q = self.queues.setdefault(key, [])
+        q.insert(0, item) if priority else q.append(item)  # your direct instructions jump the queue
+        self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts,
+                           "session_id": self.specs[key]["session_id"]})
         self.bus.publish("message", key=key, role="user", text=text, via=via, label=label)
         if key not in self.workers or self.workers[key].done():
             self.wake[key] = asyncio.Event()
@@ -99,19 +147,38 @@ class SessionManager:
             for it in batch:
                 if not it.future.done():
                     it.future.set_result(result)
+            for hook in list(self.on_turn):
+                try:
+                    r = hook(key, batch, result)
+                    if inspect.isawaitable(r):
+                        await r
+                except Exception:
+                    log.exception("turn hook failed for %s", key)
+
+    def _prompt(self, key: str, spec: dict, batch: list[Item]) -> str:
+        parts = []
+        if (not spec.get("started") or spec.get("brief_pending")) and (brief := self.brief_for(key)):
+            parts.append(brief)
+        if notes := self.notes.pop(key, None):
+            parts.append("[系统通知]\n" + "\n".join(f"- {n}" for n in notes))
+        parts += [it.as_prompt() for it in batch]
+        return "\n\n".join(parts)
 
     async def _run(self, key: str, batch: list[Item]) -> TurnResult:
         spec = self.specs[key]
         adapter = self.adapters.get(spec["provider"])
         turn_id = uuid.uuid4().hex[:12]
+        chain = tuple(dict.fromkeys(k for it in batch for k in it.chain))
+        self.running_chain[key] = chain
         self._set_state(key, "working")
-        prompt = "\n\n".join(it.as_prompt() for it in batch)
+        prompt = self._prompt(key, spec, batch)
+        session_at_start = spec["session_id"]
         try:
             if adapter is None:
                 result = TurnResult(False, "", error=f"暂不支持的厂商：{spec['provider']}")
             else:
                 result = await adapter.run_turn(
-                    spec, prompt,
+                    {**spec, "call_chain": chain + (key,)}, prompt,
                     on_event=lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev),
                     on_proc=lambda p: self.procs.__setitem__(key, p))
         except Exception as e:  # never let one bad turn kill the worker
@@ -119,15 +186,25 @@ class SessionManager:
             result = TurnResult(False, "", error=f"{type(e).__name__}: {e}")
         finally:
             self.procs.pop(key, None)
+            self.running_chain.pop(key, None)
             self._set_state(key, "idle")
         if key in self.cancelled:
             self.cancelled.discard(key)
             result = TurnResult(False, "", spec["session_id"], error="你叫停了这一轮。", extra={"cancelled": True})
+        elif result.ok and spec["session_id"] == session_at_start:
+            # Some CLIs (Codex) only name the session after its first turn.
+            if result.session_id and result.session_id != spec["session_id"]:
+                spec.setdefault("session_aliases", {})[result.session_id] = spec["session_id"]
+                spec["session_id"] = result.session_id
+            spec["started"] = True
+            spec.pop("brief_pending", None)
+            self._save()
         result.extra["turn_id"] = turn_id
         role, text = ("assistant", result.text) if result.ok else (
             ("cancelled" if result.extra.get("cancelled") else "error"), result.error)
-        self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id, **{
-            k: v for k, v in result.extra.items() if k in ("cost_usd", "duration_ms")}})
+        self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id,
+                           "session_id": spec["session_id"],
+                           **{k: v for k, v in result.extra.items() if k in ("cost_usd", "duration_ms")}})
         self.bus.publish("message", key=key, role=role, text=text, turn_id=turn_id)
         if result.usage:
             write_json(USAGE_DIR / f"{spec['provider']}.json", {"ts": time.time(), "info": result.usage})
@@ -158,9 +235,13 @@ class SessionManager:
         with open(TRANSCRIPTS / f"{_safe(key)}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def history(self, key: str, limit: int = 200) -> list[dict]:
+    def history(self, key: str, limit: int = 200, session_id: str | None = None) -> list[dict]:
         path = TRANSCRIPTS / f"{_safe(key)}.jsonl"
         if not path.exists():
             return []
-        rows = path.read_text(encoding="utf-8").splitlines()[-limit:]
-        return [json.loads(r) for r in rows if r.strip()]
+        rows = [json.loads(r) for r in path.read_text(encoding="utf-8").splitlines() if r.strip()]
+        if session_id:
+            # Codex names a session only after its first turn: its first prompt row has the placeholder id.
+            ids = {session_id, self.specs.get(key, {}).get("session_aliases", {}).get(session_id)}
+            rows = [r for r in rows if r.get("session_id") in ids]
+        return rows[-limit:]

@@ -2,7 +2,7 @@
 // so the Telegram bot only answers while the APP is running. Closing the window only hides it to the
 // tray (like WeChat); "退出" in the tray menu really quits.
 
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -10,7 +10,7 @@ const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const PYTHON = path.join(ROOT, ".venv/bin/python");
-const CORE_INFO = path.join(ROOT, "data/core.json");
+const CORE_INFO = path.join(process.env.LAB_SUPERVISOR_DATA || path.join(ROOT, "data"), "core.json"); // same rule as core
 const DEV_URL = process.env.PRINCIPAL_DEV_URL;
 const SCREENSHOT = process.env.PRINCIPAL_SCREENSHOT; // dev aid: save a PNG of the window and quit
 
@@ -98,7 +98,7 @@ function createWindow() {
   if (SCREENSHOT) {
     win.webContents.once("did-finish-load", () => {
       setTimeout(async () => {
-        // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919" drags from x1 to x2 (at y=400) before capturing
+        // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919@300" drags x1 -> x2 at y (default 400); x:x clicks
         const drags = (process.env.PRINCIPAL_SCREENSHOT_DRAG || "").split(",").filter(Boolean);
         if (drags.length) { // a hidden window swallows its first click; spend it on an empty spot
           win.webContents.sendInputEvent({ type: "mouseDown", x: 600, y: 760, button: "left", clickCount: 1 });
@@ -106,9 +106,11 @@ function createWindow() {
           await new Promise((r) => setTimeout(r, 200));
         }
         for (const pair of drags) {
-          const [x1, x2] = pair.split(":").map(Number);
+          const [xs, ys] = pair.split("@");
+          const [x1, x2] = xs.split(":").map(Number);
+          const y = Number(ys || 400);
           const ev = (type, x) => win.webContents.sendInputEvent({
-            type, x, y: 400, button: "left", clickCount: 1, modifiers: type === "mouseMove" ? ["leftButtonDown"] : [],
+            type, x, y, button: "left", clickCount: 1, modifiers: type === "mouseMove" ? ["leftButtonDown"] : [],
           });
           ev("mouseDown", x1);
           for (let i = 1; i <= 10; i++) { ev("mouseMove", x1 + ((x2 - x1) * i) / 10); await new Promise((r) => setTimeout(r, 20)); }
@@ -143,6 +145,11 @@ function createTray() {
 }
 
 ipcMain.handle("core-info", () => coreInfo);
+ipcMain.handle("pick-folder", async () => {
+  const r = await dialog.showOpenDialog(win, { title: "选择项目文件夹", defaultPath: path.join(app.getPath("home"), "Desktop"),
+                                               properties: ["openDirectory"] });
+  return r.canceled ? null : r.filePaths[0];
+});
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();

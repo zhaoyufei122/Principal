@@ -16,18 +16,14 @@ SECRETARY = "secretary"
 INBOX = DATA / "inbox"
 
 
-def who(session_key: str) -> str:
-    return "秘书" if session_key == SECRETARY else session_key
-
-
 class TelegramRelay:
     def __init__(self, tg: Telegram, admin_id: int, sessions: SessionManager, approvals: Approvals, bus: EventBus):
         self.tg, self.admin, self.sessions, self.approvals, self.bus = tg, admin_id, sessions, approvals, bus
         self.offset = None
         self.connected = False
         self._waiting = 0            # Telegram messages whose reply has not been sent yet
-        self._sent_turns: set[str] = set()
         self._approval_msgs: dict[str, int] = {}
+        sessions.on_turn.append(self._on_turn)
 
     async def run_forever(self):
         """Keep the relay alive: an unexpected bug is logged and the loop restarts instead of dying silently."""
@@ -81,8 +77,7 @@ class TelegramRelay:
         if not text.strip():
             return
         self._waiting += 1
-        fut = self.sessions.submit(SECRETARY, text, via="telegram")
-        asyncio.create_task(self._deliver(fut))
+        self.sessions.submit(SECRETARY, text, via="telegram")
 
     async def _save_attachments(self, msg: dict) -> list[str]:
         stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -101,15 +96,14 @@ class TelegramRelay:
                 log.warning("download failed: %s", e)
         return saved
 
-    async def _deliver(self, fut):
-        try:
-            result = await fut
-        finally:
-            self._waiting -= 1
-        turn = result.extra.get("turn_id")
-        if turn in self._sent_turns:  # several queued messages were answered in one turn
+    async def _on_turn(self, key, batch, result):
+        """After each secretary turn: answer on Telegram if the turn came from there (or from a lab report)."""
+        if key != SECRETARY:
             return
-        self._sent_turns.add(turn)
+        from_tg = sum(it.via == "telegram" for it in batch)
+        self._waiting -= from_tg
+        if not (from_tg or any(it.telegram for it in batch)):
+            return
         if result.ok:
             if result.text.strip():
                 await self.send_text(result.text)
@@ -134,7 +128,9 @@ class TelegramRelay:
 
     # ---- approvals ----
     async def on_approval_request(self, aid: str, info: dict):
-        text = (f"⚠️ **需要你确认**\n{who(info.get('session_key', ''))}想执行（{info.get('label', '危险操作')}）：\n"
+        key = info.get("session_key", "")
+        who = "秘书" if key == SECRETARY else self.sessions.specs.get(key, {}).get("label", key)
+        text = (f"⚠️ **需要你确认**\n{who} 想执行（{info.get('label', '危险操作')}）：\n"
                 f"```\n{info.get('command', '')[:1500]}\n```")
         markup = {"inline_keyboard": [[{"text": "✅ 确认", "callback_data": f"ap:{aid}:y"},
                                        {"text": "❌ 拒绝", "callback_data": f"ap:{aid}:n"}]]}

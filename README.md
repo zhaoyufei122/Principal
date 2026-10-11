@@ -31,9 +31,18 @@ cp config.example.json config.json
 
 `config.json` 含密钥，已在 `.gitignore` 中，不要提交。
 
+## 实验室
+
+在总部点"新建实验室"：新建一个文件夹，或者导入已有项目（比如 `smolvla_realsense`）。每个实验室有一位 PI，可以加复核（只读）和执行岗位，由 Claude 或 Codex 担任，模型和 effort 随时可换。
+
+- 点任何岗位，右栏就切到它的对话。你在这里说的话是**最高优先级指示**，PI 也会收到通知。
+- "接续…"：让岗位接着你在终端里开过的 Claude Code / Codex 会话干，原来的上下文都在。
+- 岗位之间用 `lab` 命令沟通（`bin/lab --help`），每次往来都在"动态"里，派出去的任务在"任务"里。
+- 实验室的长期记忆在项目里的 `.lab/` 文件夹（决策记录、任务板、笔记、动态）。
+
 ## 危险操作
 
-秘书执行删除、`sudo`、`git push`、结束进程、启动训练这类命令前，会在 Telegram 和 APP 里同时请你确认。规则在 `core/hooks/guard_rules.json`。
+秘书和实验室里的 Claude 岗位执行删除、`sudo`、`git push`、结束进程、启动训练这类命令前，会在 Telegram 和 APP 里同时请你确认（Codex 岗位靠沙箱限制）。规则在 `core/hooks/guard_rules.json`。
 
 ## 开发
 

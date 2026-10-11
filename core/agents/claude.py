@@ -5,7 +5,7 @@ import re
 import shutil
 from pathlib import Path
 
-from core.agents.base import Adapter, TurnResult, clean_env, spawn
+from core.agents.base import Adapter, TurnResult, clean_env, session_title, spawn
 from core.config import BIN_DIR, DATA, ROOT
 
 WRITE_TOOLS = "Bash,Read,Glob,Grep,WebFetch,WebSearch"
@@ -27,11 +27,34 @@ def hook_settings() -> str:
     return str(path)
 
 
+def _first_user_text(path: Path) -> str:
+    try:
+        with path.open(encoding="utf-8") as f:
+            for i, line in enumerate(f):
+                if i > 200:
+                    break
+                d = json.loads(line)
+                if d.get("type") != "user":
+                    continue
+                c = (d.get("message") or {}).get("content")
+                text = c if isinstance(c, str) else next((x.get("text") for x in c or [] if x.get("type") == "text"), None)
+                if text and not text.startswith("<") and (title := session_title(text)):  # skip wrappers
+                    return title
+    except (OSError, json.JSONDecodeError):
+        pass
+    return "（无标题）"
+
+
 class ClaudeAdapter(Adapter):
     provider = "claude"
 
     def __init__(self):
         self.exe = shutil.which("claude") or str(Path.home() / ".local/bin/claude")
+
+    def list_sessions(self, cwd: str, limit: int = 30) -> list[dict]:
+        folder = session_file(cwd, "x").parent
+        files = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)[:limit]
+        return [{"id": f.stem, "title": _first_user_text(f), "updated": f.stat().st_mtime} for f in files]
 
     def build_cmd(self, spec: dict) -> list[str]:
         read_only = spec.get("permission") == "read"
@@ -50,7 +73,7 @@ class ClaudeAdapter(Adapter):
         return cmd
 
     async def run_turn(self, spec, prompt, on_event, on_proc) -> TurnResult:
-        env = clean_env({"LAB_SESSION_KEY": spec["key"],
+        env = clean_env({"LAB_SESSION_KEY": spec["key"], "LAB_CALL_CHAIN": ",".join(spec.get("call_chain", ())),
                          "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}"})
         proc = await spawn(self.build_cmd(spec), spec["cwd"], env, stdin_text=prompt)
         on_proc(proc)

@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, connectEvents, initApi } from "./api";
-import { ChatPanel, type ChatHandle } from "./components/ChatPanel";
+import { ChatPanel, type ChatHandle, type Target } from "./components/ChatPanel";
 import { HQ } from "./components/HQ";
+import { AdoptModal, LabView } from "./components/Labs";
 import { Sidebar } from "./components/Sidebar";
 import logo from "./assets/logo.png";
 import { Divider, usePanes } from "./panes";
 import { initialState, reducer } from "./store";
 import { useTheme } from "./theme";
-import type { CoreInfo } from "./types";
+import type { CoreInfo, Msg } from "./types";
 
 const SECRETARY = "secretary";
+const labOfKey = (key: string) => (key.startsWith("lab:") ? key.split(":")[1] : null);
 
 function Splash({ error }: { error?: string }) {
   return (
@@ -33,6 +35,11 @@ export default function App() {
   const [info, setInfo] = useState<CoreInfo | null>(null);
   const [s, dispatch] = useReducer(reducer, initialState);
   const [theme, setTheme] = useTheme();
+  const [view, setView] = useState<string>("hq");         // "hq" or a lab id
+  const [target, setTarget] = useState<string>(SECRETARY); // whose conversation the right column shows
+  const [viewing, setViewing] = useState<string | null>(null); // an old session of the target
+  const [oldMessages, setOldMessages] = useState<Msg[]>([]);
+  const [adopting, setAdopting] = useState(false);
   const chat = useRef<ChatHandle>(null);
   const lastAccountsRefresh = useRef(0);
   const panes = usePanes();
@@ -47,18 +54,22 @@ export default function App() {
     finally { dispatch({ type: "refreshing", value: false }); }
   }, []);
 
+  const syncState = useCallback(() => api.state().then((data) => dispatch({ type: "state", data })).catch(() => {}), []);
+
   useEffect(() => {
     if (!info || "error" in info) return;
     const resync = async () => {
       try {
-        dispatch({ type: "state", data: await api.state() });
-        dispatch({ type: "history", key: SECRETARY, rows: await api.history(SECRETARY) });
+        await syncState();
+        dispatch({ type: "labs", labs: await api.labs() });
+        dispatch({ type: "catalog", catalog: await api.providers() });
         dispatch({ type: "accounts", accounts: await api.accounts() });
       } catch { /* core restarting; the socket will retry */ }
     };
     const stop = connectEvents(
       (event) => {
         dispatch({ type: "event", event });
+        if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
         // quota moves after every turn; refresh at most once a minute
         if (event.type === "session_state" && event.state === "idle" && Date.now() - lastAccountsRefresh.current > 60_000) {
           refreshAccounts();
@@ -67,12 +78,53 @@ export default function App() {
       () => { dispatch({ type: "live", value: true }); resync(); },
       () => dispatch({ type: "live", value: false }),
     );
-    const poll = setInterval(() => api.state().then((data) => dispatch({ type: "state", data })).catch(() => {}), 15_000);
+    const poll = setInterval(syncState, 15_000);
     return () => { stop(); clearInterval(poll); };
-  }, [info, refreshAccounts]);
+  }, [info, refreshAccounts, syncState]);
+
+  // history of the conversation shown on the right (current session, or an old one being read)
+  const currentSession = s.sessions[target]?.session_id;
+  useEffect(() => {
+    if (!info || "error" in info) return;
+    if (viewing) {
+      api.history(target, viewing).then(setOldMessages).catch(() => setOldMessages([]));
+    } else {
+      api.history(target, target === SECRETARY ? undefined : currentSession)
+        .then((rows) => dispatch({ type: "history", key: target, rows })).catch(() => {});
+    }
+  }, [info, target, viewing, currentSession]);
+
+  // an open lab's feed and task board
+  useEffect(() => {
+    if (!info || "error" in info || view === "hq") return;
+    api.labTranscript(view).then((rows) => dispatch({ type: "labRows", lab: view, rows })).catch(() => {});
+    api.labTasks(view).then((tasks) => dispatch({ type: "labTasks", lab: view, tasks })).catch(() => {});
+  }, [info, view]);
+
+  // a lab that was removed elsewhere
+  useEffect(() => {
+    if (view !== "hq" && s.labs.length && !s.labs.some((l) => l.id === view)) setView("hq");
+  }, [s.labs, view]);
+
+  const targets: Target[] = useMemo(() => [
+    { key: SECRETARY, label: "秘书", group: "总部" },
+    ...s.labs.flatMap((l) => l.roles.map((r) => ({ key: r.key, label: `${l.name} · ${r.title}`, group: l.name }))),
+  ], [s.labs]);
+
+  const pickTarget = (key: string) => {
+    setTarget(key);
+    setViewing(null);
+    const lab = labOfKey(key);
+    if (lab) setView(lab);
+  };
 
   if (!info) return <Splash />;
   if ("error" in info) return <Splash error={info.error} />;
+
+  const lab = s.labs.find((l) => l.id === view);
+  const targetLab = labOfKey(target);
+  const targetRole = targetLab ? target.split(":")[2] : null;
+  const roleObj = s.labs.find((l) => l.id === targetLab)?.roles.find((r) => r.id === targetRole);
 
   return (
     <div className="flex h-screen bg-bg text-ink">
@@ -81,20 +133,35 @@ export default function App() {
       </div>
       <Divider onDrag={panes.dragLeft} onEnd={panes.commit} onReset={panes.resetLeft} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
-            telegram={s.telegram} live={s.live}
-            onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
+        {lab ? (
+          <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity}
+                   rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []}
+                   onBack={() => setView("hq")} onSelect={pickTarget} />
+        ) : (
+          <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
+              telegram={s.telegram} live={s.live} labs={s.labs} catalog={s.catalog}
+              onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
+              onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }} />
+        )}
       </div>
       <Divider onDrag={panes.dragRight} onEnd={panes.commit} onReset={panes.resetRight} />
       <div style={{ width: panes.widths.right }} className="flex min-h-0 shrink-0 flex-col">
-      <ChatPanel ref={chat} sessionKey={SECRETARY} title="秘书" session={s.sessions[SECRETARY]}
-                 messages={s.messages[SECRETARY] ?? []} activity={s.activity[SECRETARY] ?? null}
-                 approvals={s.approvals}
-                 onSend={async (t) => { await api.send(SECRETARY, t); }}
-                 onCancel={() => api.cancel(SECRETARY).catch(() => {})}
-                 onPatch={(b) => api.patch(SECRETARY, b).catch(() => {})}
-                 onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
+        <ChatPanel ref={chat} sessionKey={target} session={s.sessions[target]} catalog={s.catalog} targets={targets}
+                   messages={viewing ? oldMessages : s.messages[target] ?? []}
+                   activity={s.activity[target] ?? null} approvals={s.approvals} viewing={viewing}
+                   onTarget={pickTarget} onView={setViewing}
+                   onRotate={targetLab && targetRole ? () => {
+                     if (confirm("开一个新会话？旧会话会保留，随时可以翻看；新会话会先读实验室的 .lab/ 记忆。")) {
+                       api.rotate(targetLab, targetRole).catch(() => {});
+                     }
+                   } : undefined}
+                   onAdopt={targetLab && targetRole ? () => setAdopting(true) : undefined}
+                   onSend={async (t) => { await api.send(target, t); }}
+                   onCancel={() => api.cancel(target).catch(() => {})}
+                   onPatch={(b) => api.patch(target, b).catch(() => {})}
+                   onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
       </div>
+      {adopting && targetLab && roleObj && <AdoptModal lab={targetLab} role={roleObj} onClose={() => setAdopting(false)} />}
     </div>
   );
 }

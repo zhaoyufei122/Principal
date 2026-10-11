@@ -1,7 +1,8 @@
 # Principal 设计文档
 
-> 状态：v0.3（2026-10-11）。APP 名字定为 **Principal**（原 Lab Supervisor），品牌见 [BRAND.md](BRAND.md)。
-> **v0.1 已完成**（M0–M2）：Telegram 透明中继、持续的秘书会话、危险操作确认、员工额度、桌面 APP。下一步是 M3 实验室。
+> 状态：v0.4（2026-10-11）。APP 名字定为 **Principal**（原 Lab Supervisor），品牌见 [BRAND.md](BRAND.md)。
+> **v0.1**（M0–M2）：Telegram 透明中继、持续的秘书会话、危险操作确认、员工额度、桌面 APP、托盘、可拖动三栏。
+> **v0.2**（M3）：实验室、PI 和岗位（Claude、Codex）、`lab` 协作命令、任务板与动态、介入模式、会话轮换、接续本机已有会话。
 
 ---
 
@@ -73,7 +74,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | 厂商 | 一轮对话的命令（示意） | 会话历史存在哪 |
 |---|---|---|
 | Claude Code | `claude -p --resume <ID> --model <M> --effort <E> --output-format stream-json`（首轮用 `--session-id <uuid>` 指定 ID） | `~/.claude/projects/<目录名>/<ID>.jsonl` |
-| Codex | `codex exec resume <ID> -m <M> -c model_reasoning_effort=<E> --json` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
+| Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 | Gemini（agy） | `agy -p --conversation <ID> --model <M> --effort <E> --output-format stream-json` | agy 自己管理（实现时确认位置） |
 | API 类（DeepSeek 等） | 直接调 HTTP 接口，历史由本 APP 自己保存 | `data/api_sessions/<ID>.jsonl` |
@@ -169,17 +170,29 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 
 **手动成员（后续再做）**：沿用 DOA 里 `BudyWork/` 的做法。发给手动成员的内容写成文件，放进 `.lab/manual/<成员>/outbox/`，APP 提醒你转交；你把对方的回复放进 `inbox/`，再在 APP 里点"已收到"，PI 就会读到。等测试清楚怎么直接和 Dot 交流后再定。
 
-### 5.3 agent 之间怎么沟通：`lab` 命令
+### 5.3 agent 之间怎么沟通：`lab` 命令（v0.2 已实现）
 
-Lab 里每个 agent 都能用同一个命令行工具 `bin/lab`，所有消息都写进 `transcript.jsonl`：
+Lab 里每个 Claude 岗位都能用 `bin/lab`，所有往来都写进 `.lab/transcript.jsonl`，APP 的"动态"里能看到：
 
 | 命令 | 作用 |
 |---|---|
-| `lab ask <成员> "<内容>"` | 把内容作为一轮对话发进该成员的会话，等它回复后返回结果（同步）。成员那边看到的是"[来自 PI] …"。 |
-| `lab assign <成员> "<任务>"` | 在任务板上建一个任务，并通知该成员开工。 |
-| `lab report "<内容>"` | 上报给秘书，再由秘书转告你。用于请示。 |
-| `lab status` | 查看任务板和各成员状态。 |
-| `lab send-photo / send-file <路径>` | 发到你的 Telegram（仅秘书可用，或经秘书转发）。 |
+| `lab ask <成员> "<内容>"` | 发进对方会话（对方看到"[来自 实验室 · PI]"），等它回复。最多等 9 分钟（agent 的 shell 工具 10 分钟超时），超时给回执号 |
+| `lab result <回执号>` | 取回超时的回复 |
+| `lab assign <成员> "<任务>"` | 记到任务板，交给对方，不等待；对方做完，结果作为新消息交回给派任务的人 |
+| `lab tell <成员> "<内容>"` | 留言，不等回复（秘书转达你的答复时用） |
+| `lab report "<内容>"` | 上报给秘书，秘书的回复发到你的 Telegram |
+| `lab note "<决定>"` | 记一条决定到 `.lab/decisions.md` |
+| `lab status` | 成员、状态、进行中的任务（秘书看到所有实验室） |
+
+秘书写成 `<实验室>/<成员>`，比如 `lab ask smolvla/pi "…"`。
+
+**防止互相等待**：A 在等 B 时，B 不能反过来 `lab ask` A，不管是直接的还是绕一圈的，都会被拒绝并提示改用 `lab tell`。转问最多 5 层。
+
+**Codex 岗位**在沙箱里运行，没有 `lab` 命令：它们只回答，回答会自动交回给提问的人。只读岗位用只读沙箱，执行岗位只能写实验室文件夹。
+
+**岗位说明**：每个新会话（以及接续来的已有会话）第一轮开头会附上岗位说明：身份、职责、成员列表、`.lab/` 记忆在哪、怎么沟通、什么时候必须请示。加人或移人时，PI 下一轮开头会收到系统通知，不额外消耗一轮。
+
+**接续已有会话**：岗位可以接着你在这个文件夹里用 Claude Code 或 Codex 开过的会话干（比如 SmolVLA 原来的 Opus 会话和 Astra 6 复核会话），原来的上下文都在。接续后不要在终端里同时用同一个会话。
 
 PI 的说明里写清楚**什么时候必须请示你**：
 - 改变研究方向或范围
@@ -268,7 +281,9 @@ Lab_Supervisor/
 │   ├── relay.py          # Telegram 透明中继
 │   ├── telegram.py       # Telegram 接口、Markdown 转换
 │   ├── sessions.py       # 持续会话：一个会话一个队列，一次一轮
-│   ├── agents/           # 各厂商适配器（v0.1：claude）
+│   ├── agents/           # 各厂商适配器：claude、codex
+│   ├── labs.py           # 实验室、岗位、lab 命令、任务板、防死锁
+│   ├── providers.py      # 各厂商可选的模型和 effort
 │   ├── approvals.py      # 危险操作确认
 │   ├── accounts.py       # 员工与额度
 │   ├── server.py         # 本机 HTTP + WebSocket 接口
@@ -302,8 +317,8 @@ Lab_Supervisor/
 | ✅ M0 清理 | `.gitignore`、token 移出 README、删除 agy 的关键词逻辑和守护进程、第一次提交 | 仓库里没有密钥 |
 | ✅ M1 核心中继 | core + Telegram 透明中继 + 秘书会话（先做 Claude 适配器）+ 丢弃离线消息 + "正在输入" + 发照片 + 危险操作确认 | 不开 APP 窗口，单独跑 core：手机发消息，收到秘书真正的 AI 回复，上下文能延续 |
 | ✅ M2 APP 外壳 | Electron 窗口；左栏员工和额度；右栏和秘书对话（与 Telegram 同一会话）；秘书的模型和 effort 可选 | 关窗后 bot 不再应答 |
-| M3 实验室（v0.2） | 新建或导入 Lab、PI、添加岗位、层级视图、切换会话看历史、`lab` 命令、任务板、上报给秘书、介入模式 | 能复现"Opus 主导 + Astra 6 复核"的流程 |
-| M4 扩展 | Codex、Kimi、agy 适配器；API 类成员；会话轮换；Dot 等手动成员；界面打磨 | 能复现 DOA 的分工流程 |
+| ✅ M3 实验室（v0.2） | 新建或导入 Lab、PI、添加岗位、层级视图、切换会话看历史、`lab` 命令、任务板、上报给秘书、介入模式 | 能复现"Opus 主导 + Astra 6 复核"的流程 |
+| M4 扩展 | Kimi、agy（Gemini）适配器；API 类成员；接续会话时导入原有历史；Dot 等手动成员；会话快满时提醒轮换；界面打磨 | 能复现 DOA 的分工流程 |
 
 ---
 

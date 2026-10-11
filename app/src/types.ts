@@ -22,10 +22,11 @@ export type SessionInfo = {
   session_id: string;
   state: "idle" | "working";
   busy: boolean;
+  past_sessions?: { id: string; ended: number }[];
 };
 
 export type Msg = {
-  role: "user" | "assistant" | "error" | "cancelled";
+  role: "user" | "assistant" | "error" | "cancelled" | "system";
   text: string;
   via?: string;
   label?: string | null;
@@ -41,3 +42,46 @@ export type Approval = {
 };
 
 export type CoreInfo = { port: number; token: string; attached: boolean } | { error: string };
+
+export type ModelInfo = { id: string; name: string; efforts?: string[] };
+export type ProviderInfo = { name: string; icon: string; models: ModelInfo[]; efforts: string[] };
+export type Catalog = Record<string, ProviderInfo>;
+
+export type RoleKind = "pi" | "worker" | "reviewer";
+export type Role = {
+  id: string;
+  title: string;
+  kind: RoleKind;
+  duty: string;
+  provider: string;
+  model: string;
+  effort: string;
+  key: string;
+  state: "idle" | "working";
+  session_id: string;
+  past_sessions: { id: string; ended: number }[];
+};
+
+export type Lab = { id: string; name: string; path: string; created: number; roles: Role[]; open_tasks: number };
+
+export type LabRow = {
+  ts: number;
+  kind: "system" | "user" | "ask" | "reply" | "assign" | "task_done" | "tell" | "report" | "note";
+  from?: string;
+  to?: string;
+  task?: number;
+  ok?: boolean;
+  text: string;
+};
+
+export type Task = {
+  id: number;
+  title: string;
+  detail: string;
+  owner: string;
+  by_label: string;
+  status: "todo" | "doing" | "done" | "failed" | "cancelled";
+  created: number;
+  finished?: number;
+  result: string | null;
+};

@@ -1,9 +1,21 @@
 #!/usr/bin/env python3
 """Lab Supervisor command for agents (talks to the running core over 127.0.0.1).
 
-  lab send "<文字>"                  发一条消息到用户的 Telegram
-  lab send-photo <路径> ["说明"]      发一张图片
-  lab send-file  <路径> ["说明"]      发一个文件
+实验室协作
+  lab status                       查看实验室成员和进行中的任务（秘书看到所有实验室）
+  lab ask <成员> "<内容>"           问一句并等对方回复（最多约 9 分钟，超时给回执号）
+  lab result <回执号>               取回超时的回复
+  lab assign <成员> "<任务>"        派任务，不等待；对方做完，结果会作为新消息交回给你
+  lab tell <成员> "<内容>"          留言，不等回复（比如转达用户的答复）
+  lab report "<内容>"               向秘书上报，秘书转告用户（PI 请示用这个）
+  lab note "<决定>"                 记一条重要决定到 .lab/decisions.md
+
+  <成员> 在实验室内写成员代号（如 pi、reviewer）；秘书写成 <实验室>/<成员>（如 smolvla/pi）。
+
+发到用户的 Telegram
+  lab send "<文字>"
+  lab send-photo <路径> ["说明"]
+  lab send-file  <路径> ["说明"]
 """
 
 import json
@@ -15,10 +27,11 @@ from pathlib import Path
 
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # core is local: never proxy
 CORE_INFO = Path(os.environ.get("LAB_SUPERVISOR_DATA", Path(__file__).resolve().parent.parent / "data")) / "core.json"
-LATER = {"ask", "assign", "report", "status"}
+CALLER = os.environ.get("LAB_SESSION_KEY", "")
+CHAIN = [k for k in os.environ.get("LAB_CALL_CHAIN", "").split(",") if k]
 
 
-def post(path: str, payload: dict) -> dict:
+def post(path: str, payload: dict, timeout: float = 60) -> dict:
     try:
         info = json.loads(CORE_INFO.read_text())
     except FileNotFoundError:
@@ -27,10 +40,22 @@ def post(path: str, payload: dict) -> dict:
         f"http://127.0.0.1:{info['port']}{path}", data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "X-Lab-Token": info["token"]})
     try:
-        with _LOCAL.open(req, timeout=180) as r:
+        with _LOCAL.open(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         sys.exit(f"失败：{json.loads(e.read() or b'{}').get('detail', e.code)}")
+
+
+def lab(cmd: str, timeout: float = 60, **fields) -> None:
+    if not CALLER:
+        sys.exit("lab 命令只能在 Principal 里的 agent 会话中使用。")
+    res = post(f"/api/lab/{cmd}", {"caller": CALLER, "chain": CHAIN, **fields}, timeout)
+    print(res.get("text", "完成"))
+
+
+def need(args: list[str], n: int, usage: str) -> None:
+    if len(args) < n:
+        sys.exit(f"用法：{usage}")
 
 
 def main(argv: list[str]):
@@ -38,17 +63,30 @@ def main(argv: list[str]):
         print(__doc__.strip())
         return
     cmd, args = argv[0], argv[1:]
-    if cmd == "send" and args:
+    if cmd in ("status", "labs"):
+        lab("status")
+    elif cmd == "ask":
+        need(args, 2, 'lab ask <成员> "<内容>"')
+        lab("ask", timeout=600, target=args[0], text=" ".join(args[1:]))
+    elif cmd == "result":
+        need(args, 1, "lab result <回执号>")
+        lab("result", timeout=600, ticket=args[0])
+    elif cmd in ("assign", "tell"):
+        need(args, 2, f'lab {cmd} <成员> "<内容>"')
+        lab(cmd, target=args[0], text=" ".join(args[1:]))
+    elif cmd in ("report", "note"):
+        need(args, 1, f'lab {cmd} "<内容>"')
+        lab(cmd, text=" ".join(args))
+    elif cmd == "send" and args:
         post("/api/telegram/send", {"kind": "text", "text": " ".join(args)})
+        print("已发送")
     elif cmd in ("send-photo", "send-file") and args:
         path = str(Path(args[0]).expanduser().resolve())
         post("/api/telegram/send", {"kind": "photo" if cmd == "send-photo" else "file",
-                                    "path": path, "caption": " ".join(args[1:])})
-    elif cmd in LATER:
-        sys.exit(f"`lab {cmd}` 属于 Lab 功能，还没有开放。")
+                                    "path": path, "caption": " ".join(args[1:])}, timeout=180)
+        print("已发送")
     else:
         sys.exit(__doc__.strip())
-    print("已发送")
 
 
 if __name__ == "__main__":
