@@ -43,6 +43,9 @@ export const api = {
   patch: (key: string, body: { model?: string; effort?: string }) =>
     req("PATCH", `/api/sessions/${encodeURIComponent(key)}`, body),
   decide: (id: string, ok: boolean) => req("POST", `/api/approval/${id}`, { ok }),
+  switchVendor: (key: string, body: { provider: string; model: string; effort: string; handoff: boolean }) =>
+    req<{ ok: boolean; handoff: boolean }>("POST", `/api/sessions/${encodeURIComponent(key)}/switch`, body),
+  labOrder: (ids: string[]) => req("POST", "/api/labs/order", { ids }),
   providers: () => req<Catalog>("GET", "/api/providers"),
   labs: () => req<Lab[]>("GET", "/api/labs"),
   createLab: (body: { name: string; mode: "new" | "import"; path?: string; template: string; pi: { provider: string; model: string; effort: string } }) =>

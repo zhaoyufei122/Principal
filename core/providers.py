@@ -1,8 +1,15 @@
 """Which vendors can fill a role, with their models and effort levels (for the APP's pickers)."""
 
+import re
+import shutil
+import subprocess
+import time
 from pathlib import Path
 
-from core.config import read_json
+from core.config import DATA, read_json, write_json
+
+AGY_CACHE = DATA / "agy_models.json"
+EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra"]
 
 CLAUDE_MODELS = [
     {"id": "claude-opus-5-5", "name": "Opus 5.5"},
@@ -24,14 +31,46 @@ def _codex_models() -> list[dict]:
     return out or [{"id": "gpt-6-astra", "name": "GPT-6-Astra", "efforts": ["low", "medium", "high", "xhigh", "max"]}]
 
 
+def refresh_agy_models(max_age: float = 86400) -> None:
+    """`agy models` takes a few seconds, so its list is cached and refreshed at most daily (core start)."""
+    cached = read_json(AGY_CACHE, None)
+    if cached and time.time() - cached.get("ts", 0) < max_age or not shutil.which("agy"):
+        return
+    try:
+        out = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    rows = [l.split("\t", 1) for l in out.splitlines() if "\t" in l]
+    if rows:
+        write_json(AGY_CACHE, {"ts": time.time(), "models": [{"id": i.strip(), "name": n.strip()} for i, n in rows]})
+
+
+def _agy_models() -> list[dict]:
+    """agy names a model per effort (gemini-3.8-flash-high): group them into one model with its efforts."""
+    fams: dict[str, dict] = {}
+    for m in read_json(AGY_CACHE, {}).get("models", []):
+        mm = re.fullmatch(r"(.+)-(" + "|".join(EFFORT_ORDER) + ")", m["id"])
+        fam, eff = (mm.group(1), mm.group(2)) if mm else (m["id"], "medium")
+        name = re.sub(r"\s*\([^)]*\)$", "", m["name"])
+        f = fams.setdefault(fam, {"id": fam, "name": name, "efforts": []})
+        f["efforts"].append(eff)
+    for f in fams.values():
+        f["efforts"].sort(key=EFFORT_ORDER.index)
+    return list(fams.values())
+
+
 def catalog() -> dict:
     codex = _codex_models()
-    return {
+    agy = _agy_models()
+    out = {
         "claude": {"name": "Claude", "icon": "claude", "models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS},
         "codex": {"name": "ChatGPT · Codex", "icon": "openai", "models": codex,
-                  "efforts": sorted({e for m in codex for e in m["efforts"]},
-                                    key=["low", "medium", "high", "xhigh", "max", "ultra"].index)},
+                  "efforts": sorted({e for m in codex for e in m["efforts"]}, key=EFFORT_ORDER.index)},
     }
+    if agy:
+        out["agy"] = {"name": "Gemini · Antigravity", "icon": "gemini", "models": agy,
+                      "efforts": sorted({e for m in agy for e in m["efforts"]}, key=EFFORT_ORDER.index)}
+    return out
 
 
 def model_name(provider: str, model: str) -> str:

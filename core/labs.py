@@ -156,6 +156,13 @@ class Labs:
         self.log(lab, {"kind": "system", "text": f"实验室创建（{'导入' if mode == 'import' else '新建'}：{folder}）"})
         return lab
 
+    def reorder(self, ids: list[str]):
+        """Order of the lab cards on HQ (drag and drop); unknown ids are ignored, missing ones keep their place."""
+        ordered = [i for i in ids if i in self.labs] + [i for i in self.labs if i not in ids]
+        self.labs = {i: self.labs[i] for i in ordered}
+        write_json(REGISTRY, {"labs": [{"id": l["id"], "path": l["path"]} for l in self.labs.values()]})
+        self.bus.publish("labs", labs=self.listing())
+
     def remove(self, lab_id: str):
         """Unregister only: the folder and its .lab/ memory stay on disk."""
         lab = self.get(lab_id)
@@ -250,7 +257,7 @@ class Labs:
             members,
             "长期记忆在 .lab/ 里：decisions.md（决策记录）、tasks.json（任务板）、notes.md（项目笔记）。新会话开工前先读这几个文件。",
         ]
-        if role["provider"] == "claude":
+        if role["provider"] in ("claude", "agy"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
                          '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。')
         else:

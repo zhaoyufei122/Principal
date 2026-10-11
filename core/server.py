@@ -83,6 +83,22 @@ class RolePatch(BaseModel):
     effort: str | None = None
 
 
+class SwitchIn(BaseModel):
+    provider: str
+    model: str
+    effort: str
+    handoff: bool = True       # let the current one write a summary for its successor first
+
+
+class OrderIn(BaseModel):
+    ids: list[str]
+
+
+HANDOFF = ("你马上要被换成另一个模型（{to}），接下来由它接替你的工作，它看不到我们之前的对话。"
+           "请写一份交接摘要，不超过 15 条：用户是谁、在做哪些事、还没完成的待办、和用户的约定与偏好、需要注意的风险。"
+           "只输出摘要本身。")
+
+
 class AdoptIn(BaseModel):
     session_id: str
     title: str = ""
@@ -188,6 +204,24 @@ def create_app(ctx: Ctx) -> FastAPI:
             return ctx.sessions.specs[key]
         return ctx.sessions.update(key, **body.model_dump())
 
+    @app.post("/api/sessions/{key}/switch", dependencies=[Depends(auth)])
+    async def switch(key: str, body: SwitchIn):
+        """Change vendor (a new session, since context cannot move between CLIs), optionally with a handoff."""
+        spec = session_or_404(key)
+        old = f"{spec.get('provider')} · {spec.get('model')}"
+        summary = None
+        if body.handoff and spec.get("started") and body.provider != spec.get("provider"):
+            r = await ctx.sessions.submit(key, HANDOFF.format(to=f"{body.provider} · {body.model}"), via="app",
+                                          label="系统 · 交接")
+            summary = r.text if r.ok else None
+        if parsed := parse_key(key):
+            ctx.labs.update_role(*parsed, provider=body.provider, model=body.model, effort=body.effort)
+        else:
+            ctx.sessions.update(key, provider=body.provider, model=body.model, effort=body.effort)
+        if summary:
+            ctx.sessions.add_note(key, f"你接替了上一任（{old}）。它留给你的交接摘要：\n{summary}")
+        return {"ok": True, "handoff": bool(summary)}
+
     @app.get("/api/sessions/{key}/history", dependencies=[Depends(auth)])
     async def history(key: str, limit: int = 200, session_id: str | None = None):
         session_or_404(key)
@@ -206,6 +240,11 @@ def create_app(ctx: Ctx) -> FastAPI:
     async def lab_create(body: LabIn):
         lab = ctx.labs.create(body.name, body.mode, body.path, body.template, body.pi)
         return next(l for l in ctx.labs.listing() if l["id"] == lab["id"])
+
+    @app.post("/api/labs/order", dependencies=[Depends(auth)])
+    async def lab_order(body: OrderIn):
+        ctx.labs.reorder(body.ids)
+        return {"ok": True}
 
     @app.delete("/api/labs/{lab_id}", dependencies=[Depends(auth)])
     async def lab_remove(lab_id: str):

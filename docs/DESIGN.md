@@ -3,6 +3,7 @@
 > 状态：v0.4（2026-10-11）。APP 名字定为 **Principal**（原 Lab Supervisor），品牌见 [BRAND.md](BRAND.md)。
 > **v0.1**（M0–M2）：Telegram 透明中继、持续的秘书会话、危险操作确认、员工额度、桌面 APP、托盘、可拖动三栏。
 > **v0.2**（M3）：实验室、PI 和岗位（Claude、Codex）、`lab` 协作命令、任务板与动态、介入模式、会话轮换、接续本机已有会话。
+> **v0.3**：完整历史（含思考和操作）与实时流式显示；Gemini（agy）可以担任秘书、PI 和任何岗位；换厂商时可写交接摘要；实验室卡片拖动排序。
 
 ---
 
@@ -76,7 +77,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | Claude Code | `claude -p --resume <ID> --model <M> --effort <E> --output-format stream-json`（首轮用 `--session-id <uuid>` 指定 ID） | `~/.claude/projects/<目录名>/<ID>.jsonl` |
 | Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
-| Gemini（agy） | `agy -p --conversation <ID> --model <M> --effort <E> --output-format stream-json` | agy 自己管理（实现时确认位置） |
+| Gemini（agy） | `agy --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=<消息>`；会话 ID 在第一个 `init` 事件里 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
 | API 类（DeepSeek 等） | 直接调 HTTP 接口，历史由本 APP 自己保存 | `data/api_sessions/<ID>.jsonl` |
 
 这个模式在 `smolvla_realsense/.claude_tools/codex_ask.sh`（Opus 调用 Astra 6）和 `kimi_ask.sh` 里已经用过，可靠。
@@ -84,7 +85,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 规则：
 - 同一个会话**一次只跑一轮**。忙的时候新消息排队，按顺序处理。
 - 换模型或 effort：同一个会话继续用，下一轮带新参数即可。
-- 换厂商（比如秘书从 Claude 换成 Codex）：只能开新会话。可选让旧秘书先写一份交接摘要，作为新会话的第一条消息。
+- 换厂商（比如秘书从 Claude 换成 Gemini）：只能开新会话。默认先让旧的一位写交接摘要（`POST /api/sessions/{key}/switch`），作为系统通知交给新的一位；旧会话的历史保留可查。
 - 不要在终端里同时打开同一个会话，否则两边会打架。APP 里要提示这一点。
 
 ---
@@ -115,7 +116,11 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
   - core 向 Telegram 发一条"⚠️ 秘书想执行：xxx，回复 确认 / 拒绝"。
   - 你的这条"确认/拒绝"由中继截下，不转给秘书。
   - 超时未答按拒绝处理。
-- 实现方式：Claude 用 PreToolUse hook 强制执行；Codex 和 Kimi 先用沙箱/只读模式兜底，确认流程实现时逐家核对。
+- 实现方式：
+  - **Claude**：PreToolUse hook（`core/hooks/guard.py`）。
+  - **agy**：后台模式下既不能请示也不执行 hooks.json（已实测：项目级、全局都不生效），所以用**命令门卫**：`data/gate/` 里放 `rm`、`sudo`、`git`、`kill` 等同名链接，指向 `core/hooks/gate.py`，并放在 agent 的 PATH 最前面。规则和 Claude 共用 `guard_rules.json`。
+  - **Codex**：只读岗位用只读沙箱，执行岗位只能写实验室文件夹。
+  - 两种拦截都只挡常见命令，挡不住 agent 自己写脚本去删文件。
 
 ---
 

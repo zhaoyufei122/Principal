@@ -3,6 +3,7 @@ import { api, connectEvents, initApi } from "./api";
 import { ChatPanel, type ChatHandle, type Target } from "./components/ChatPanel";
 import { HQ } from "./components/HQ";
 import { AdoptModal, LabView } from "./components/Labs";
+import { SwitchModal, type Brain } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import logo from "./assets/logo.png";
 import { Divider, usePanes } from "./panes";
@@ -40,6 +41,7 @@ export default function App() {
   const [viewing, setViewing] = useState<string | null>(null); // an old session of the target
   const [oldMessages, setOldMessages] = useState<Msg[]>([]);
   const [adopting, setAdopting] = useState(false);
+  const [switching, setSwitching] = useState<Brain | null>(null);
   const [limit, setLimit] = useState(300); // history rows fetched
   const [exchanges, setExchanges] = useState(10); // conversation rounds shown; "加载更早" adds 10
   const [reloadTick, setReloadTick] = useState(0); // bump to refetch the shown conversation
@@ -75,6 +77,7 @@ export default function App() {
       (event) => {
         dispatch({ type: "event", event });
         if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
+        if (event.type === "catalog") api.providers().then((catalog) => dispatch({ type: "catalog", catalog })).catch(() => {});
         // a finished turn may have run tools: refetch so they show up folded in the history
         if (event.type === "session_state" && event.state === "idle" && event.key === targetRef.current) {
           setReloadTick((n) => n + 1);
@@ -159,9 +162,11 @@ export default function App() {
                    onBack={() => setView("hq")} onSelect={pickTarget} />
         ) : (
           <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
-              telegram={s.telegram} live={s.live} labs={s.labs} catalog={s.catalog}
+              telegram={s.telegram} live={s.live} labs={s.labs} catalog={s.catalog} target={target}
               onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
-              onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }} />
+              onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }}
+              onSelect={pickTarget}
+              onReorder={(ids) => dispatch({ type: "labs", labs: ids.map((id) => s.labs.find((l) => l.id === id)!).filter(Boolean) })} />
         )}
       </div>
       <Divider onDrag={panes.dragRight} onEnd={panes.commit} onReset={panes.resetRight} />
@@ -184,9 +189,20 @@ export default function App() {
                    onSend={async (t) => { await api.send(target, t); }}
                    onCancel={() => api.cancel(target).catch(() => {})}
                    onPatch={(b) => api.patch(target, b).catch(() => {})}
+                   onSwitch={setSwitching}
                    onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
       </div>
       {adopting && targetLab && roleObj && <AdoptModal lab={targetLab} role={roleObj} onClose={() => setAdopting(false)} />}
+      {switching && s.sessions[target] && (
+        <SwitchModal who={target === SECRETARY ? "秘书" : roleObj?.title ?? "这个岗位"} catalog={s.catalog} to={switching}
+                     from={{ provider: s.sessions[target].provider, model: s.sessions[target].model, effort: s.sessions[target].effort }}
+                     onClose={() => setSwitching(null)}
+                     onConfirm={async (handoff) => {
+                       await api.switchVendor(target, { ...switching, handoff }).catch(() => {});
+                       setSwitching(null);
+                       syncState();
+                     }} />
+      )}
     </div>
   );
 }

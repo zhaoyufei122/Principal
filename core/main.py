@@ -20,12 +20,14 @@ from urllib.parse import urlparse
 import uvicorn
 
 from core.accounts import Accounts
+from core.agents.agy import GATE_DIR, AgyAdapter
 from core.agents.claude import ClaudeAdapter
 from core.agents.codex import CodexAdapter
 from core.approvals import Approvals
 from core.bus import EventBus
 from core.config import CORE_INFO, DATA, DEFAULT_SECRETARY, ROOT, SECRETARY_DIR, load_config, write_json
 from core.labs import Labs
+from core.providers import refresh_agy_models
 from core.relay import SECRETARY, TelegramRelay
 from core.server import Ctx, create_app
 from core.sessions import SessionManager
@@ -102,6 +104,30 @@ def ensure_proxy(proxy: str | None, start_cmd: str):
         log.warning("could not start proxy: %s", e)
 
 
+GATED = ["rm", "rmdir", "shred", "unlink", "trash-put", "find", "sudo", "su", "pkexec", "doas", "kill", "pkill",
+         "killall", "xkill", "shutdown", "reboot", "poweroff", "halt", "systemctl", "dd", "mkfs", "fdisk", "parted",
+         "wipefs", "mkswap", "chown", "chmod", "git", "pip", "pip3", "conda", "apt", "apt-get", "snap", "dpkg",
+         "crontab", "torchrun", "accelerate", "deepspeed", "lerobot-train"]
+
+
+def setup_gate():
+    """data/gate/<cmd> -> core/hooks/gate.py; agents without a pre-tool hook get this directory first on PATH."""
+    GATE_DIR.mkdir(parents=True, exist_ok=True)
+    script = ROOT / "core/hooks/gate.py"
+    for name in GATED:
+        link = GATE_DIR / name
+        if not link.is_symlink() or os.readlink(link) != str(script):
+            link.unlink(missing_ok=True)
+            link.symlink_to(script)
+
+
+def setup_secretary_files():
+    """agy reads AGENTS.md where Claude Code reads CLAUDE.md: keep one text for both."""
+    agents = SECRETARY_DIR / "AGENTS.md"
+    if not agents.exists():
+        agents.symlink_to("CLAUDE.md")
+
+
 async def watch_parent(server: uvicorn.Server):
     parent = os.getppid()
     while not server.should_exit:
@@ -115,9 +141,11 @@ async def amain(args):
     cfg = load_config()
     apply_network(cfg)
     bus = EventBus()
-    sessions = SessionManager(bus, {"claude": ClaudeAdapter(), "codex": CodexAdapter()})
+    setup_gate()
+    sessions = SessionManager(bus, {"claude": ClaudeAdapter(), "codex": CodexAdapter(), "agy": AgyAdapter()})
     sec = {**DEFAULT_SECRETARY, **cfg.get("secretary", {})}
     SECRETARY_DIR.mkdir(exist_ok=True)
+    setup_secretary_files()
     sessions.ensure(SECRETARY, label="秘书", provider=sec["provider"], model=sec["model"], effort=sec["effort"],
                     cwd=str(SECRETARY_DIR), permission="write", add_dirs=[str(ROOT)])
 
@@ -144,7 +172,10 @@ async def amain(args):
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(sig, lambda: setattr(server, "should_exit", True))
-    side = [asyncio.create_task(accounts.run_forever())]
+    async def agy_models():
+        await asyncio.to_thread(refresh_agy_models)
+        bus.publish("catalog")  # the APP refetches the model lists
+    side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models())]
     if relay:
         side.append(asyncio.create_task(relay.run_forever()))
     if args.exit_with_parent:

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Approval, Catalog, Lab, Msg, SessionInfo } from "../types";
-import { clock, modelName } from "../util";
+import { api } from "../api";
+import { clock, VENDOR_ICON } from "../util";
 import { CheckIcon, PlusIcon, XIcon } from "./icons";
 import { CreateLabModal, LabCard } from "./Labs";
 import { ProviderIcon } from "./Sidebar";
@@ -41,49 +42,33 @@ function Pill({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   );
 }
 
-function SecretaryCard({ s, activity, last }: { s?: SessionInfo; activity: string | null; last?: Msg }) {
+/** One compact row: who the secretary is, what it is doing; click to talk to it. */
+function SecretaryCard({ s, activity, last, catalog, selected, onSelect }: {
+  s?: SessionInfo; activity: string | null; last?: Msg; catalog: Catalog; selected: boolean; onSelect: () => void;
+}) {
   const working = s?.state === "working";
+  const model = s ? catalog[s.provider]?.models.find((m) => m.id === s.model)?.name ?? s.model : "";
   return (
-    <div className="rounded-2xl border border-line bg-panel p-5 shadow-card">
-      <div className="flex items-start gap-4">
-        <div className="relative">
-          <ProviderIcon provider={s?.provider ?? "claude"} size="lg" />
-          {working && <span className="absolute -right-0.5 -top-0.5 h-3 w-3 animate-pulse rounded-full bg-accent ring-2 ring-panel" />}
+    <button onClick={onSelect}
+            className={`flex w-full items-center gap-3 rounded-2xl border bg-panel px-4 py-3 text-left shadow-card transition ${
+              selected ? "border-accent ring-2 ring-accent/25" : "border-line hover:border-accent/40"}`}>
+      <div className="relative">
+        <ProviderIcon provider={VENDOR_ICON[s?.provider ?? "claude"] ?? "claude"} />
+        {working && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-accent ring-2 ring-panel" />}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className="text-[14px] font-semibold">秘书</span>
+          <span className="truncate text-[11.5px] text-muted">{s ? `${model} · ${s.effort}` : "未就绪"}</span>
         </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[16px] font-semibold">秘书</div>
-              <div className="text-[12.5px] text-ink2">
-                {s ? `${modelName(s.model)} · ${s.effort}` : "未就绪"}
-              </div>
-            </div>
-            <span className={`rounded-full px-2.5 py-1 text-[11.5px] font-medium ${working ? "bg-accent-soft text-accent" : "bg-sunken text-ink2"}`}>
-              {working ? "工作中" : "空闲"}
-            </span>
-          </div>
+        <div className="truncate text-[12.5px] text-ink2">
+          {working ? <span className="text-accent">{activity ?? "思考中…"}</span>
+            : last ? last.text.replace(/\s+/g, " ") : "还没有对话，点这里开始"}
         </div>
       </div>
-
-      <div className="mt-4 rounded-xl bg-sunken/70 px-4 py-3">
-        {working ? (
-          <div className="flex items-center gap-2 text-[13px] text-ink2">
-            <span className="flex gap-0.5">
-              {[0, 1, 2].map((i) => <span key={i} className="h-1.5 w-1.5 animate-bounce rounded-full bg-accent" style={{ animationDelay: `${i * 120}ms` }} />)}
-            </span>
-            <span className="truncate">{activity ?? "思考中…"}</span>
-          </div>
-        ) : last ? (
-          <>
-            <div className="text-[11px] text-muted">最近一次回复 · {clock(last.ts)}</div>
-            <div className="mt-1 line-clamp-2 text-[13px] leading-6">{last.text}</div>
-          </>
-        ) : (
-          <div className="text-[13px] text-muted">还没有对话。在右侧或 Telegram 里给秘书发条消息吧。</div>
-        )}
-      </div>
-
-    </div>
+      <span className="shrink-0 text-[11px] text-muted">{last && !working ? clock(last.ts) : ""}</span>
+      <span className="shrink-0 text-muted">›</span>
+    </button>
   );
 }
 
@@ -96,10 +81,28 @@ export function HQ(props: {
   live: boolean;
   labs: Lab[];
   catalog: Catalog;
+  target: string;
   onDecide: (id: string, ok: boolean) => void;
   onOpenLab: (id: string) => void;
+  onSelect: (key: string) => void;
+  onReorder: (ids: string[]) => void;
 }) {
   const [creating, setCreating] = useState(false);
+  // drag to reorder lab cards: the list rearranges while you drag, the order is saved on drop
+  const [order, setOrder] = useState<string[] | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const labs = order ? order.map((id) => props.labs.find((l) => l.id === id)!).filter(Boolean) : props.labs;
+  const moveTo = (over: string) => {
+    if (!dragging || dragging === over) return;
+    const ids = labs.map((l) => l.id).filter((id) => id !== dragging);
+    ids.splice(ids.indexOf(over), 0, dragging);
+    setOrder(ids);
+  };
+  const drop = () => {
+    if (order) { props.onReorder(order); api.labOrder(order).catch(() => {}); }
+    setOrder(null);
+    setDragging(null);
+  };
   const sec = props.sessions.secretary;
   const last = [...(props.messages.secretary ?? [])].reverse().find((m) => m.role === "assistant");
   return (
@@ -130,13 +133,27 @@ export function HQ(props: {
         )}
 
         <section className="mt-6">
-          <SecretaryCard s={sec} activity={props.activity.secretary ?? null} last={last} />
+          <SecretaryCard s={sec} activity={props.activity.secretary ?? null} last={last} catalog={props.catalog}
+                         selected={props.target === "secretary"} onSelect={() => props.onSelect("secretary")} />
         </section>
 
         <section className="mt-8">
-          <h2 className="text-[13px] font-semibold">实验室</h2>
+          <div className="flex items-baseline justify-between">
+            <h2 className="text-[13px] font-semibold">实验室</h2>
+            {props.labs.length > 1 && <span className="text-[11px] text-muted">拖动卡片可以调整顺序</span>}
+          </div>
           <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
-            {props.labs.map((l) => <LabCard key={l.id} lab={l} catalog={props.catalog} onOpen={() => props.onOpenLab(l.id)} />)}
+            {labs.map((l) => (
+              <div key={l.id} draggable
+                   onDragStart={(e) => { setDragging(l.id); setOrder(props.labs.map((x) => x.id)); e.dataTransfer.effectAllowed = "move"; }}
+                   onDragEnter={() => moveTo(l.id)}
+                   onDragOver={(e) => e.preventDefault()}
+                   onDrop={(e) => { e.preventDefault(); drop(); }}
+                   onDragEnd={drop}
+                   className={`min-w-0 transition-opacity ${dragging === l.id ? "opacity-40" : ""}`}>
+                <LabCard lab={l} catalog={props.catalog} onOpen={() => props.onOpenLab(l.id)} />
+              </div>
+            ))}
             <button onClick={() => setCreating(true)}
                     className="flex h-32 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line text-muted hover:border-accent/40 hover:text-ink">
               <PlusIcon />

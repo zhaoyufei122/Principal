@@ -3,11 +3,11 @@ import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Approval, Catalog, Msg, SessionInfo } from "../types";
-import { clock } from "../util";
+import { clock, VENDOR_ICON } from "../util";
 import { ApprovalCard } from "./HQ";
 import { ArrowUpIcon, MonitorIcon, PhoneIcon, StopIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
-import { BrainPicker } from "./ui";
+import { BrainPicker, Select, type Brain } from "./ui";
 
 function MenuItem({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
   return (
@@ -17,7 +17,6 @@ function MenuItem({ onClick, children }: { onClick: () => void; children: React.
   );
 }
 
-const ICON: Record<string, string> = { claude: "claude", codex: "openai" };
 
 function ThinkingStep({ m }: { m: Msg }) {
   const [open, setOpen] = useState(false);
@@ -159,6 +158,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   onSend: (text: string) => Promise<void>;
   onCancel: () => void;
   onPatch: (body: { model?: string; effort?: string }) => void;
+  onSwitch: (to: Brain) => void;     // another vendor: needs a new session, the parent confirms
   onDecide: (id: string, ok: boolean) => void;
 }>(function ChatPanel(p, ref) {
   const [text, setText] = useState("");
@@ -201,7 +201,6 @@ export const ChatPanel = forwardRef<ChatHandle, {
   };
 
   const mine = p.approvals.filter((a) => a.info.session_key === p.sessionKey);
-  const groups = [...new Set(p.targets.map((t) => t.group))];
   const placeholder = p.viewing ? "这是旧会话，只能查看"
     : working ? "这一轮结束后处理…"
     : isLab ? (isPI ? "给 PI 下指示（最高优先级）" : "直接下指示（最高优先级，PI 会收到通知）")
@@ -210,16 +209,11 @@ export const ChatPanel = forwardRef<ChatHandle, {
   return (
     <section className="flex min-h-0 flex-1 flex-col bg-panel">
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line px-4">
-        <ProviderIcon provider={ICON[p.session?.provider ?? "claude"] ?? "claude"} />
+        <ProviderIcon provider={VENDOR_ICON[p.session?.provider ?? "claude"] ?? "claude"} />
         <div className="min-w-0 flex-1">
-          <select value={p.sessionKey} onChange={(e) => p.onTarget(e.target.value)} title="切换对话对象"
-                  className="-ml-1 max-w-full cursor-pointer truncate rounded-md bg-transparent px-1 py-0.5 text-[14px] font-semibold outline-none hover:bg-sunken">
-            {groups.map((g) => (
-              <optgroup key={g} label={g}>
-                {p.targets.filter((t) => t.group === g).map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
-              </optgroup>
-            ))}
-          </select>
+          <Select value={p.sessionKey} title="切换对话对象" onChange={p.onTarget} className="-ml-1.5"
+                  buttonClass="rounded-lg px-1.5 py-0.5 text-[14px] font-semibold text-ink hover:bg-sunken"
+                  options={p.targets.map((t) => ({ value: t.key, label: t.label, group: t.group }))} />
           {working && <div className="px-0.5 text-[11px] text-accent">工作中…</div>}
         </div>
         {isLab && (
@@ -298,9 +292,9 @@ export const ChatPanel = forwardRef<ChatHandle, {
                     className="block max-h-[180px] min-h-[24px] w-full resize-none bg-transparent text-[13.5px] leading-6 outline-none placeholder:text-muted" />
           <div className="mt-1.5 flex items-center gap-2">
             {p.session && (
-              <BrainPicker catalog={p.catalog} lockProvider compact
+              <BrainPicker catalog={p.catalog} compact up
                            value={{ provider: p.session.provider, model: p.session.model, effort: p.session.effort }}
-                           onChange={(b) => p.onPatch({ model: b.model, effort: b.effort })} />
+                           onChange={(b) => b.provider !== p.session!.provider ? p.onSwitch(b) : p.onPatch({ model: b.model, effort: b.effort })} />
             )}
             <div className="flex-1" />
             {working && !p.viewing ? (

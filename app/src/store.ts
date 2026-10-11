@@ -129,6 +129,23 @@ function liveStep(live: Live | undefined, ev: any): Live {
     }
     return L;
   }
+  // agy stream-json: step_update with text deltas and tool steps (no thinking in its stream)
+  if (ev?.event === "step_update") {
+    const b = ev.step_update || {};
+    const sid = `agy-${b.step_index}`;
+    const i = L.steps.findIndex((s) => s.turn_id === sid);
+    if (b.step_type === "agent_response" && b.text_delta) {
+      if (i >= 0) put(i, { text: L.steps[i].text + b.text_delta }); else L.steps.push({ role: "assistant", text: b.text_delta, ts: now, turn_id: sid });
+    } else if (b.step_type === "tool") {
+      const info = b.tool_info || {};
+      const cmd = info.parameters?.CommandLine;
+      const patch: Partial<Msg> = { role: "tool", turn_id: sid, ts: now, pending: b.state !== "DONE",
+        text: cmd ? `运行：${cmd}` : `使用 ${info.name ?? b.tool_name}`,
+        detail: { input: cmd ?? JSON.stringify(info.parameters ?? {}, null, 1), ...(b.state === "DONE" ? { output: info.output ?? "", ok: !info.error } : {}) } };
+      if (i >= 0) put(i, patch); else L.steps.push(patch as Msg);
+    }
+    return L;
+  }
   // Codex --json
   const item = ev?.item;
   if (item && (ev.type === "item.started" || ev.type === "item.completed")) {
@@ -172,8 +189,14 @@ export function describe(ev: any): string | null {
   return null;
 }
 
-/** Same, for Codex's event stream. */
+/** Same, for Codex's and agy's event streams. */
 export function describeCodex(ev: any): string | null {
+  if (ev?.event === "step_update") {
+    const b = ev.step_update || {};
+    if (b.step_type === "tool") return b.tool_info?.parameters?.CommandLine ? `运行：${b.tool_info.parameters.CommandLine}` : `使用 ${b.tool_name}`;
+    if (b.step_type === "agent_response") return "整理回复…";
+    return null;
+  }
   const item = ev?.item;
   if (ev?.type === "turn.started") return "准备中…";
   if (!item) return null;

@@ -57,7 +57,7 @@ class SessionManager:
         self.procs: dict[str, asyncio.subprocess.Process] = {}
         self.state: dict[str, str] = {}
         self.cancelled: set[str] = set()
-        self.notes: dict[str, list[str]] = {}            # system notices prepended to the next turn
+        # system notices prepended to the next turn live in spec["notes"], so a restart does not lose them
         self.running_chain: dict[str, tuple[str, ...]] = {}
         self.turn_started: dict[str, float] = {}         # when the running turn began (APP de-duplicates live vs file)
         self.brief_for: Callable[[str], str | None] = lambda key: None  # role briefing for a fresh session
@@ -119,7 +119,9 @@ class SessionManager:
         return self.state.get(key) == "working" or bool(self.queues.get(key))
 
     def add_note(self, key: str, text: str):
-        self.notes.setdefault(key, []).append(text)
+        if key in self.specs:
+            self.specs[key].setdefault("notes", []).append(text)
+            self._save()
 
     # ---- turns ----
     def submit(self, key: str, text: str, via: str, label: str | None = None, *, priority: bool = False,
@@ -161,7 +163,8 @@ class SessionManager:
         parts = []
         if (not spec.get("started") or spec.get("brief_pending")) and (brief := self.brief_for(key)):
             parts.append(brief)
-        if notes := self.notes.pop(key, None):
+        if notes := spec.pop("notes", None):
+            self._save()
             parts.append("[系统通知]\n" + "\n".join(f"- {n}" for n in notes))
         parts += [it.as_prompt() for it in batch]
         return "\n\n".join(parts)
@@ -202,6 +205,8 @@ class SessionManager:
             spec.pop("brief_pending", None)
             self._save()
         result.extra["turn_id"] = turn_id
+        for step in result.extra.pop("steps", None) or []:  # CLIs whose own history the APP cannot read
+            self._append(key, {**step, "ts": time.time(), "turn_id": turn_id, "session_id": spec["session_id"]})
         role, text = ("assistant", result.text) if result.ok else (
             ("cancelled" if result.extra.get("cancelled") else "error"), result.error)
         self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id,
@@ -265,5 +270,7 @@ class SessionManager:
         if full is None:
             return own[-limit:]
         last = full[-1]["ts"] if full else 0
-        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system") or r.get("ts", 0) > last + 1]
+        # what the CLI never wrote down: errors, stops, notices, and your messages still waiting in the queue
+        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system")
+                 or (r.get("role") == "user" and r.get("ts", 0) > last + 1)]
         return sorted(full + extra, key=lambda r: r.get("ts", 0))[-limit:]

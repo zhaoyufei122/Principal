@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
 import type { Catalog, Lab, LabRow, Role, Task } from "../types";
-import { clock } from "../util";
+import { clock, VENDOR_ICON } from "../util";
 import { PlusIcon, RefreshIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { BrainPicker, Button, Field, inputCls, Modal, type Brain } from "./ui";
 
 const KIND: Record<string, string> = { pi: "PI", worker: "执行", reviewer: "复核" };
-const ICON: Record<string, string> = { claude: "claude", codex: "openai" };
 
 function modelLabel(catalog: Catalog, r: { provider: string; model: string }) {
   return catalog[r.provider]?.models.find((m) => m.id === r.model)?.name ?? r.model;
@@ -22,8 +21,8 @@ export function LabCard({ lab, catalog, onOpen }: { lab: Lab; catalog: Catalog; 
   const working = lab.roles.filter((r) => r.state === "working").length;
   return (
     <button onClick={onOpen}
-            className="flex h-32 flex-col justify-between rounded-2xl border border-line bg-panel p-4 text-left shadow-card transition hover:-translate-y-0.5 hover:border-accent/40">
-      <div>
+            className="flex h-32 w-full min-w-0 flex-col justify-between rounded-2xl border border-line bg-panel p-4 text-left shadow-card transition hover:-translate-y-0.5 hover:border-accent/40">
+      <div className="w-full min-w-0">
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-[14.5px] font-semibold">{lab.name}</span>
           {working > 0 && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-accent" title={`${working} 位在工作`} />}
@@ -34,7 +33,7 @@ export function LabCard({ lab, catalog, onOpen }: { lab: Lab; catalog: Catalog; 
         <div className="flex -space-x-1.5">
           {lab.roles.map((r) => (
             <div key={r.id} title={`${r.title} · ${modelLabel(catalog, r)}`} className="rounded-[10px] ring-2 ring-panel">
-              <ProviderIcon provider={ICON[r.provider] ?? r.provider} size="sm" />
+              <ProviderIcon provider={VENDOR_ICON[r.provider] ?? r.provider} size="sm" />
             </div>
           ))}
         </div>
@@ -173,7 +172,7 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
          className={`group relative w-[210px] cursor-pointer rounded-2xl border bg-panel p-3.5 shadow-card transition ${selected ? "border-accent ring-2 ring-accent/30" : "border-line hover:border-accent/40"}`}>
       <div className="flex items-center gap-2.5">
         <div className="relative">
-          <ProviderIcon provider={ICON[role.provider] ?? role.provider} />
+          <ProviderIcon provider={VENDOR_ICON[role.provider] ?? role.provider} />
           {working && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-accent ring-2 ring-panel" />}
         </div>
         <div className="min-w-0 flex-1">
