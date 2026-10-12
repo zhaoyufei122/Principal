@@ -11,6 +11,7 @@ Feedback opens a new GitHub issue with the version, system and recent warnings f
 import asyncio
 import json
 import logging
+import os
 import platform
 import re
 import shutil
@@ -56,8 +57,12 @@ def notes_since(changelog: str, current: tuple[int, ...]) -> str:
     return "\n".join(out).strip()
 
 
+# a private repository needs your GitHub login; never sit waiting for a password nobody will type
+GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15"}
+
+
 async def _run(*cmd: str, timeout: float = 60, cwd: Path = ROOT) -> tuple[int, str]:
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=cwd, env=GIT_ENV, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
@@ -94,7 +99,9 @@ class Updates:
         info["repo"] = repo_url(remote)
         code, out = await _run("git", "fetch", "--tags", "--force", "--quiet", "origin", timeout=90)
         if code != 0:
-            info["error"] = f"连不上 GitHub：{out.strip()[-300:] or code}"
+            info["error"] = (f"连不上 GitHub：{out.strip()[-300:] or code}" + (
+                "\n私有仓库需要你的 GitHub 登录：用 SSH 地址克隆，或运行 gh auth login。"
+                if re.search(r"Authentication|could not read Username|Permission denied", out) else ""))
             self.last = info
             return info
         _, tags = await _run("git", "tag", "--list", "v*", timeout=10)

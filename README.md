@@ -35,10 +35,12 @@
 然后：
 
 ```bash
-git clone https://github.com/<作者>/Principal.git
+git clone git@github.com:zhaoyufei122/Principal.git    # 或 https://github.com/zhaoyufei122/Principal.git
 cd Principal
 ./install.sh
 ```
+
+仓库目前是私有的：需要作者把你加为协作者，并且你的 git 能登录 GitHub（推荐用 SSH 地址克隆；用 HTTPS 的话先 `gh auth login`）。APP 检查更新时用的就是这份登录。
 
 `install.sh` 不需要 sudo：建 Python 环境、装依赖、准备 Node 22（没有就下载到 `~/.local/opt`，只用来构建界面）、下载 Electron、构建界面、加到应用菜单。
 
