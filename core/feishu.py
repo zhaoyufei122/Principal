@@ -255,6 +255,7 @@ class FeishuChannel(Channel):
         msg = {"id": m.message_id, "chat_type": m.chat_type, "type": m.message_type, "content": m.content or "{}",
                "time": int(m.create_time or 0),
                "open_id": ev.sender.sender_id.open_id if ev.sender and ev.sender.sender_id else ""}
+        log.info("message event: %s in a %s chat", msg["type"], msg["chat_type"])  # proof that Feishu delivers at all
         asyncio.run_coroutine_threadsafe(self._handle(msg), self.loop)
 
     def _on_card(self, data):
@@ -286,6 +287,7 @@ class FeishuChannel(Channel):
                 return
             self._seen.append(m["id"])
             if m["chat_type"] != "p2p":
+                log.info("ignored a group message: only one-to-one chats with the bot count")
                 return
             if m["time"] and m["time"] < self.started:  # sent while the APP was closed: dropped, like Telegram
                 log.info("dropped a message sent before start")
