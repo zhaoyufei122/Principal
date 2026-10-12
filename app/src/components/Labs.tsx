@@ -418,7 +418,7 @@ function Feed({ rows }: { rows: LabRow[] }) {
             <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px] text-muted">
               <span className="truncate">
                 <b className="font-medium text-ink2">{r.kind === "user" ? "你" : r.from}</b>
-                {r.to && <> → <b className="font-medium text-ink2">{r.to}</b></>} · {verb[r.kind] ?? r.kind}{r.task ? ` #${r.task}` : ""}{r.run ? ` #${r.run}` : ""}
+                {r.to && <> → <b className="font-medium text-ink2">{r.to}</b></>} · {r.via === "terminal" ? "你在终端里的指示" : verb[r.kind] ?? r.kind}{r.task ? ` #${r.task}` : ""}{r.run ? ` #${r.run}` : ""}
               </span>
               <span className="shrink-0">{clock(r.ts)}</span>
             </div>

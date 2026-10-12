@@ -195,6 +195,7 @@ async def amain(args):
     log.info("core listening on 127.0.0.1:%s (telegram %s)", port, "on" if relay else "off")
 
     consoles = Consoles(bus, sessions, approvals, adapters)
+    consoles.labs = labs
     updates = Updates(bus)
     runs = Runs(bus, sessions, labs, approvals)
     sessions.checkpoints = Checkpoints(labs)

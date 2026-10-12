@@ -468,6 +468,7 @@ class Consoles:
         self.starting: dict[str, asyncio.Task] = {}
         self._shown: dict[str, dict] = {}
         self.settings = write_settings()
+        self.labs = None  # core.labs.Labs, set in main: what you type in a lab role's terminal goes in its feed
         sessions.consoles = self
 
     # ---- which roles, and how they are doing ----
@@ -776,6 +777,8 @@ class Consoles:
             else:
                 t = Turn("terminal" if data.get("source") in (None, "user") else "auto", pos=c.size())
                 self.sessions.console_busy(key, t.source)
+                if t.source == "terminal" and self.labs and not prompt.lstrip().startswith("/"):
+                    self.labs.terminal_prompt(key, prompt)
                 log.info("%s: a turn Principal did not type (%s)%s: %r", key, t.source,
                          ", while waiting for its own" if c.expect else "", prompt[:120])
             t.taken.set()

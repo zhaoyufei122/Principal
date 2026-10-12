@@ -378,6 +378,22 @@ class Labs:
         if role_id != "pi":
             self._tell_pi(lab, f"用户直接给 {role_id}（{role['title']}）下了指示：{text}")
 
+    def terminal_prompt(self, key: str, text: str):
+        """You typed to a role in its always-on terminal: the lab's feed and the PI should know, as with the APP."""
+        parsed = parse_key(key)
+        if not parsed or parsed[0] not in self.labs:
+            return
+        lab = self.labs[parsed[0]]
+        try:
+            role = self.role(lab, parsed[1])
+        except LabError:
+            return
+        from core.history import PASTED
+        text = PASTED.sub(lambda m: m.group(2), text).strip()
+        self.log(lab, {"kind": "user", "to": role["title"], "via": "terminal", "text": text[:4000]})
+        if parsed[1] != "pi":
+            self._tell_pi(lab, f"用户在终端里直接给 {parsed[1]}（{role['title']}）下了指示：{text[:1000]}")
+
     # ---------------------------------------------------------------- agent commands (bin/lab)
     def _who(self, key: str) -> tuple[dict | None, str]:
         """(lab or None, human label) for a session key."""
@@ -620,6 +636,29 @@ class Labs:
         self.log(lab, {"kind": "note", "from": self._title(caller), "text": text})
         return {"text": "已记入 .lab/decisions.md"}
 
+    def _latest(self, key: str) -> list[str]:
+        """What a role was last told and last said, from its full history: that includes what you typed to it
+        in a terminal, which Principal never relayed. This, not a guess from files or titles, is what it is on."""
+        try:
+            rows = self.sessions.history(key, limit=80)
+        except Exception:
+            return []
+        when = lambda r: time.strftime("%m-%d %H:%M", time.localtime(r.get("ts", 0)))
+        src = {"terminal": "你在终端里说的", "telegram": "来自 Telegram", "app": "来自 APP"}
+        out = []
+        ask = next((r for r in reversed(rows) if r.get("role") == "user"), None)
+        if ask:
+            origin = r_label if (r_label := ask.get("label")) else src.get(ask.get("via"), ask.get("via") or "")
+            text = " ".join(ask["text"].split())
+            out.append(f"    最近收到的指示（{when(ask)}，{origin}）：{text[:300]}{'…' if len(text) > 300 else ''}")
+        said = next((r for r in reversed(rows) if r.get("role") == "assistant"), None)
+        if said and (not ask or said.get("ts", 0) >= ask.get("ts", 0)):
+            text = " ".join(said["text"].split())
+            out.append(f"    最近的回复（{when(said)}）：{text[:300]}{'…' if len(text) > 300 else ''}")
+        elif ask:
+            out.append("    （还没回复这条指示）")
+        return out
+
     def status(self, caller: str) -> dict:
         lab, _ = self._who(caller)
         labs = [lab] if lab else list(self.labs.values())
@@ -634,10 +673,12 @@ class Labs:
                 st = ("工作中" if state == "working" else "定时任务运行中" if state == "external" and by == "auto"
                       else "在用户自己的终端里工作" if state == "external" else "空闲")
                 out.append(f"- {r['id']}：{r['title']} · {model_name(r['provider'], r['model'])} · {st}")
+                out += self._latest(k)
             open_tasks = [t for t in self.tasks(l["id"]) if t["status"] in ("todo", "doing", "review")]
             for t in open_tasks:
                 out.append(f"  任务 #{t['id']} → {t['owner']}：{t['title']}{'（待验收）' if t['status'] == 'review' else ''}")
             for r in (self.runs.listing(l["id"]) if self.runs else []):
                 if r["status"] == "running":
                     out.append(f"  运行 #{r['id']} 进行中：{r['name']}（{r['by_label']}）")
+        out.append("\n（每个岗位在做什么，以上面\"最近收到的指示\"和\"最近的回复\"为准；更细的进展用 lab ask 问它。）")
         return {"text": "\n".join(out)}

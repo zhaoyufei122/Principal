@@ -78,7 +78,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | Claude Code | `claude -p --resume <ID> --model <M> --effort <E> --output-format stream-json`（首轮用 `--session-id <uuid>` 指定 ID） | `~/.claude/projects/<目录名>/<ID>.jsonl` |
 | Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
-| Gemini（agy） | `agy --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=<消息>`；会话 ID 在第一个 `init` 事件里 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
+| Gemini（agy） | 每个岗位一个常驻进程：`agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=`，每条消息是 stdin 上的一行 `{"event":"user","message":{"content":…}}`，一轮以 `result` 事件结束。agy 光启动就要约 5 秒，常驻后每轮从 9–11 秒降到 3–5 秒；换模型、叫停、闲置半小时后重启并接回原对话 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
 | DeepSeek | Claude Code + 环境变量 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_AUTH_TOKEN=<key>`：DeepSeek 没有自己的 agent CLI，借 Claude Code 跑，工具、拦截 hook、会话文件都和 Claude 一样 | 同 Claude |
 | Kimi（CLI） | `kimi --print --output-format stream-json -m <M> --thinking/--no-thinking -w <目录> --config-file <生成的配置> [-r <ID>] --prompt=<消息>`；会话 ID 在 stderr 的 `kimi -r <ID>` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 
@@ -147,6 +147,12 @@ agent 说"改了 A、删了 B"不一定准。所以每个能写文件的岗位�
 - 用 `lab` 命令和各 Lab 的 PI 或成员沟通（见第 5.3 节）。
 - 用 `lab send-photo <路径>` 或 `lab send-file <路径>` 把图片和文件发到你的 Telegram。
 - 收到 PI 的上报后，整理一下转告你。
+
+### 4.2.1 秘书什么时候查、怎么报（2026-10-12）
+
+- **不主动汇报**。打招呼、闲聊、和实验室无关的问题直接回答，不跑命令，就像直接问那个模型。你问到实验室时才去查。
+- **只报事实**。`lab status` 列出每个岗位最近收到的指示和最近的回复，读的是岗位的完整历史，所以你在终端里直接下的指示也在里面；常开终端里打的指示同时记进实验室动态。秘书只依据它，或者用 `lab ask` 问 PI，不从文件名、会话标题去推测（之前出现过把旧会话标题"如需补充实验"当成 DOA 当前工作的错报）。
+- **以后**：每天定时整理一份各实验室的日报；你问起时先给这份日报，再查最新的变化，补充汇报。
 
 ### 4.3 危险操作确认
 

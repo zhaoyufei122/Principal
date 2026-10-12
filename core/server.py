@@ -520,7 +520,7 @@ def create_app(ctx: Ctx) -> FastAPI:
         if cmd == "note":
             return L.note(c, body.text)
         if cmd in ("status", "labs"):
-            return L.status(c)
+            return await asyncio.to_thread(L.status, c)  # reads each role's history; a big one takes a moment
         raise HTTPException(404, f"没有这个命令：lab {cmd}")
 
     @app.websocket("/ws")

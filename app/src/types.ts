@@ -112,6 +112,7 @@ export type LabRow = {
   task?: number;
   run?: number;
   ok?: boolean;
+  via?: string;   // "terminal": you typed it in the role's terminal
   text: string;
 };
 
