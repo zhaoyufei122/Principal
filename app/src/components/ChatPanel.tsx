@@ -5,7 +5,8 @@ import remarkGfm from "remark-gfm";
 import type { Approval, Catalog, Msg, SessionInfo } from "../types";
 import { clock, VENDOR_ICON } from "../util";
 import { ApprovalCard } from "./HQ";
-import { ArrowUpIcon, MonitorIcon, PhoneIcon, StopIcon } from "./icons";
+import { fileUrl, upload } from "../api";
+import { ArrowUpIcon, CheckIcon, CopyIcon, FileIcon, MonitorIcon, PaperclipIcon, PhoneIcon, StopIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { BrainPicker, Select, type Brain } from "./ui";
 
@@ -97,10 +98,80 @@ function group(messages: Msg[]): (Msg | Msg[])[] {
   return out;
 }
 
-function Message({ m }: { m: Msg }) {
+const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+const ATTACHMENT = /^\[附件(?:已保存)?：(.+)\]$/;
+
+/** "[附件已保存：/path]" lines (from the APP or Telegram) become thumbnails or file chips. */
+function splitAttachments(text: string): { body: string; files: string[] } {
+  const files: string[] = [];
+  const body = text.split("\n").filter((line) => {
+    const m = line.trim().match(ATTACHMENT);
+    if (m) files.push(m[1].trim());
+    return !m;
+  }).join("\n").trim();
+  return { body, files };
+}
+
+const baseName = (p: string) => p.split("/").pop()?.replace(/^\d{8}_\d{6}_(?:[0-9a-f]{4}_)?/, "") ?? p;
+
+function Attachments({ files, onOpen }: { files: string[]; onOpen: (src: string) => void }) {
+  if (!files.length) return null;
+  return (
+    <div className="mt-1.5 flex max-w-[88%] flex-wrap justify-end gap-1.5">
+      {files.map((f) => IMAGE.test(f) ? (
+        <button key={f} onClick={() => onOpen(fileUrl(f))} className="overflow-hidden rounded-xl ring-1 ring-line hover:ring-accent/50">
+          <img src={fileUrl(f)} alt={baseName(f)} className="h-32 max-w-[220px] object-cover" loading="lazy" />
+        </button>
+      ) : (
+        <span key={f} title={f} className="flex items-center gap-1.5 rounded-xl bg-panel px-2.5 py-1.5 text-[12px] text-ink2 ring-1 ring-line">
+          <FileIcon className="h-3.5 w-3.5" /> {baseName(f)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function CopyButton({ text, className = "" }: { text: string; className?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button title="复制" className={`rounded-md p-1 text-muted hover:bg-sunken hover:text-ink ${className}`}
+            onClick={() => { navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1200); }); }}>
+      {done ? <CheckIcon className="h-3.5 w-3.5 text-good" /> : <CopyIcon className="h-3.5 w-3.5" />}
+    </button>
+  );
+}
+
+/** Code blocks get a copy button, like the desktop chat apps. */
+const MD_COMPONENTS = {
+  pre: ({ children }: { children?: React.ReactNode }) => {
+    const code = (children as any)?.props?.children;
+    return (
+      <div className="group/code relative">
+        <pre>{children}</pre>
+        {typeof code === "string" && <CopyButton text={code.replace(/\n$/, "")} className="absolute right-1.5 top-1.5 hidden bg-panel/80 group-hover/code:block" />}
+      </div>
+    );
+  },
+};
+
+function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 grid cursor-zoom-out place-items-center bg-black/70 p-8" onClick={onClose}>
+      <img src={src} className="max-h-full max-w-full rounded-xl shadow-2xl" alt="" />
+    </div>
+  );
+}
+
+function Message({ m, onOpen }: { m: Msg; onOpen: (src: string) => void }) {
   if (m.role === "user") {
     const fromAgent = m.via === "lab"; // another role talking to this one
     const Icon = m.via === "telegram" ? PhoneIcon : MonitorIcon;
+    const { body, files } = splitAttachments(m.text);
     return (
       <div className="flex flex-col items-end">
         <div className="mb-1 flex items-center gap-1 text-[10.5px] text-muted">
@@ -108,10 +179,13 @@ function Message({ m }: { m: Msg }) {
           {m.label ?? (m.via === "telegram" ? "Telegram" : m.via === "terminal" ? "终端" : "APP")} · {clock(m.ts)}
         </div>
         {/* amber only for you; other roles' messages stay neutral */}
-        <div className={`max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-tr-md px-3.5 py-2 text-[13.5px] leading-6 ring-1 ${
-          fromAgent ? "bg-sunken ring-line" : "bg-human-soft ring-human/25"}`}>
-          {m.text}
-        </div>
+        {body && (
+          <div className={`max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-tr-md px-3.5 py-2 text-[13.5px] leading-6 ring-1 ${
+            fromAgent ? "bg-sunken ring-line" : "bg-human-soft ring-human/25"}`}>
+            {body}
+          </div>
+        )}
+        <Attachments files={files} onOpen={onOpen} />
       </div>
     );
   }
@@ -130,14 +204,18 @@ function Message({ m }: { m: Msg }) {
     );
   }
   return (
-    <div>
-      <div className="md text-[13.5px] leading-6"><Markdown remarkPlugins={[remarkGfm, remarkBreaks]}>{m.text}</Markdown></div>
-      <div className="mt-1 text-[10.5px] text-muted">{clock(m.ts)}</div>
+    <div className="group/msg">
+      <div className="md text-[13.5px] leading-6"><Markdown remarkPlugins={[remarkGfm, remarkBreaks]} components={MD_COMPONENTS}>{m.text}</Markdown></div>
+      <div className="mt-0.5 flex h-6 items-center gap-1 text-[10.5px] text-muted">
+        {clock(m.ts)}
+        <CopyButton text={m.text} className="invisible group-hover/msg:visible" />
+      </div>
     </div>
   );
 }
 
 export type ChatHandle = { focus: () => void };
+type Pending = { id: string; name: string; preview?: string; path?: string; error?: string };
 export type Target = { key: string; label: string; group: string };
 
 export const ChatPanel = forwardRef<ChatHandle, {
@@ -155,7 +233,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   onAdopt?: () => void;              // lab roles only: continue an existing CLI session
   onLoadMore?: () => void;           // older messages exist beyond what is shown
   live?: Msg[];                      // the turn in progress, streamed
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments: string[]) => Promise<void>;
   onCancel: () => void;
   onPatch: (body: { model?: string; effort?: string }) => void;
   onSwitch: (to: Brain) => void;     // another vendor: needs a new session, the parent confirms
@@ -164,6 +242,23 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [files, setFiles] = useState<Pending[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const uploading = files.some((f) => !f.path);
+
+  const addFiles = (list: FileList | File[]) => {
+    for (const file of Array.from(list)) {
+      const id = Math.random().toString(36).slice(2);
+      const name = file.name || `截图_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
+      const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+      setFiles((cur) => [...cur, { id, name, preview }]);
+      upload(file, name)
+        .then((r) => setFiles((cur) => cur.map((f) => (f.id === id ? { ...f, path: r.path } : f))))
+        .catch((e) => setFiles((cur) => cur.map((f) => (f.id === id ? { ...f, error: String(e.message || e) } : f))));
+    }
+  };
   const input = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -189,11 +284,14 @@ export const ChatPanel = forwardRef<ChatHandle, {
 
   const send = async () => {
     const t = text.trim();
-    if (!t || sending) return;
+    const ready = files.filter((f) => f.path).map((f) => f.path!);
+    if ((!t && !ready.length) || sending || uploading) return;
     setSending(true);
     try {
-      await p.onSend(t);
+      await p.onSend(t, ready);
       setText("");
+      files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+      setFiles([]);
       stick.current = true;
     } finally {
       setSending(false);
@@ -207,7 +305,16 @@ export const ChatPanel = forwardRef<ChatHandle, {
     : "给秘书发消息…";
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col bg-panel">
+    <section className="relative flex min-h-0 flex-1 flex-col bg-panel"
+             onDragOver={(e) => { if (!p.viewing && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+             onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
+             onDrop={(e) => { e.preventDefault(); setDragging(false); if (!p.viewing && e.dataTransfer.files.length) addFiles(e.dataTransfer.files); }}>
+      {dragging && (
+        <div className="pointer-events-none absolute inset-2 z-30 grid place-items-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/70 text-[13px] font-medium text-accent">
+          松开即可添加附件
+        </div>
+      )}
+      {lightbox && <Lightbox src={lightbox} onClose={() => setLightbox(null)} />}
       <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line px-4">
         <ProviderIcon provider={VENDOR_ICON[p.session?.provider ?? "claude"] ?? "claude"} />
         <div className="min-w-0 flex-1">
@@ -266,7 +373,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
         )}
         {group(p.messages).map((m, i) => Array.isArray(m)
           ? <Steps key={`s-${m[0].ts}-${i}`} steps={m} />
-          : <Message key={`${m.ts}-${i}`} m={m} />)}
+          : <Message key={`${m.ts}-${i}`} m={m} onOpen={setLightbox} />)}
         {!p.viewing && p.live && group(p.live).map((m, i, all) => Array.isArray(m)
           ? <Steps key={`ls-${i}`} steps={m} live={working && i === all.length - 1} />
           : <div key={`lt-${i}`} className="md text-[13.5px] leading-6"><Markdown remarkPlugins={[remarkGfm, remarkBreaks]}>{m.text}</Markdown></div>)}
@@ -285,13 +392,38 @@ export const ChatPanel = forwardRef<ChatHandle, {
 
       <div className="shrink-0 border-t border-line p-3">
         <div className={`rounded-2xl bg-sunken px-3 pb-2 pt-2.5 ring-1 ring-line focus-within:ring-accent ${p.viewing ? "opacity-60" : ""}`}>
+          {files.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {files.map((f) => (
+                <div key={f.id} title={f.error ?? f.name}
+                     className={`group/att relative flex h-14 items-center overflow-hidden rounded-xl bg-panel ring-1 ${f.error ? "ring-critical/50" : "ring-line"}`}>
+                  {f.preview ? <img src={f.preview} className={`h-14 w-14 object-cover ${f.path ? "" : "opacity-50"}`} alt="" />
+                    : <span className="flex items-center gap-1.5 px-2.5 text-[11.5px] text-ink2"><FileIcon className="h-3.5 w-3.5" /><span className="max-w-[120px] truncate">{f.name}</span></span>}
+                  {!f.path && !f.error && <span className="absolute inset-0 grid place-items-center text-[10px] text-ink2">上传中…</span>}
+                  <button onClick={() => setFiles((cur) => cur.filter((x) => x.id !== f.id))} title="移除"
+                          className="absolute right-0.5 top-0.5 hidden rounded-full bg-ink/70 p-0.5 text-panel group-hover/att:block">
+                    <XIcon className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <input ref={picker} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
           <textarea ref={input} value={text} rows={1} placeholder={placeholder} disabled={!!p.viewing}
+                    onPaste={(e) => {
+                      const pasted = Array.from(e.clipboardData.files);
+                      if (pasted.length) { e.preventDefault(); addFiles(pasted); }  // screenshots arrive as files
+                    }}
                     onChange={(e) => setText(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
                     }}
                     className="block max-h-[180px] min-h-[24px] w-full resize-none bg-transparent text-[13.5px] leading-6 outline-none placeholder:text-muted" />
           <div className="mt-1.5 flex items-center gap-2">
+            <button onClick={() => picker.current?.click()} disabled={!!p.viewing} title="添加图片或文件（也可以粘贴截图、拖进来）"
+                    className="-ml-1 rounded-md p-1 text-muted hover:bg-panel hover:text-ink disabled:opacity-40">
+              <PaperclipIcon className="h-4 w-4" />
+            </button>
             {p.session && (
               <BrainPicker catalog={p.catalog} compact up
                            value={{ provider: p.session.provider, model: p.session.model, effort: p.session.effort }}
@@ -304,7 +436,8 @@ export const ChatPanel = forwardRef<ChatHandle, {
                 <StopIcon className="h-3.5 w-3.5" />
               </button>
             ) : (
-              <button onClick={send} disabled={!text.trim() || sending || !!p.viewing} title="发送 (Enter)"
+              <button onClick={send} disabled={(!text.trim() && !files.some((f) => f.path)) || sending || uploading || !!p.viewing}
+                    title={uploading ? "等附件上传完" : "发送 (Enter)"}
                       className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-accent text-white disabled:opacity-40">
                 <ArrowUpIcon className="h-4 w-4" />
               </button>

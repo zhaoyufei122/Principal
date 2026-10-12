@@ -2,16 +2,20 @@
 
 import asyncio
 import hmac
+import re
+import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from core.accounts import Accounts
 from core.approvals import Approvals
+from core.config import DATA
 from core.labs import LabError, Labs, parse_key
 from core.providers import catalog
 from core.bus import EventBus
@@ -51,7 +55,18 @@ class SendIn(BaseModel):
 
 
 class MessageIn(BaseModel):
-    text: str
+    text: str = ""
+    attachments: list[str] = []  # paths returned by /api/upload
+
+
+INBOX = DATA / "inbox"
+UPLOAD_MAX = 50 * 1024 * 1024
+
+
+def with_attachments(text: str, paths: list[str]) -> str:
+    """Same wording as files sent from Telegram, so agents and the history view treat both alike."""
+    lines = [f"[附件已保存：{p}]" for p in paths]
+    return "\n".join([text.strip()] + lines if text.strip() else lines)
 
 
 class SpecPatch(BaseModel):
@@ -187,11 +202,41 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.post("/api/sessions/{key}/message", dependencies=[Depends(auth)])
     async def message(key: str, body: MessageIn):
         session_or_404(key)
+        text = with_attachments(body.text, [p for p in body.attachments if _in_inbox(p)])
+        if not text.strip():
+            raise HTTPException(400, "空消息")
         if parse_key(key):
-            ctx.labs.user_message(key, body.text)  # intervention: top priority, PI is told
+            ctx.labs.user_message(key, text)  # intervention: top priority, PI is told
         else:
-            ctx.sessions.submit(key, body.text, via="app")
+            ctx.sessions.submit(key, text, via="app")
         return {"queued": True}
+
+    # ---- attachments: pasted screenshots, dropped files (raw body; the name rides in the query) ----
+    def _in_inbox(path: str) -> bool:
+        try:
+            return Path(path).resolve().is_relative_to(INBOX.resolve()) and Path(path).is_file()
+        except (OSError, ValueError):
+            return False
+
+    @app.post("/api/upload", dependencies=[Depends(auth)])
+    async def upload(request: Request, name: str = "file"):
+        data = await request.body()
+        if not data:
+            raise HTTPException(400, "空文件")
+        if len(data) > UPLOAD_MAX:
+            raise HTTPException(413, "文件超过 50 MB")
+        safe = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", Path(name).name).strip("._") or "file"
+        INBOX.mkdir(parents=True, exist_ok=True)
+        dest = INBOX / f"{time.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}_{safe}"
+        dest.write_bytes(data)
+        return {"path": str(dest), "name": safe, "size": len(data)}
+
+    @app.get("/api/file", dependencies=[Depends(auth)])
+    async def file(path: str):
+        """Only files in data/inbox (what you and Telegram sent) are served to the page."""
+        if not _in_inbox(path):
+            raise HTTPException(404, "not found")
+        return FileResponse(path)
 
     @app.post("/api/sessions/{key}/cancel", dependencies=[Depends(auth)])
     async def cancel(key: str):

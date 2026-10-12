@@ -182,7 +182,7 @@ export default function App() {
                      setExchanges((n) => n + 10);
                      if (!shown.enoughLoaded) setLimit((n) => n + 300);
                    } : undefined}
-                   onSend={async (t) => { await api.send(target, t); }}
+                   onSend={async (t, att) => { await api.send(target, t, att); }}
                    onCancel={() => api.cancel(target).catch(() => {})}
                    onPatch={(b) => api.patch(target, b).catch(() => {})}
                    onSwitch={setSwitching}

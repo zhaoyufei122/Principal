@@ -38,7 +38,8 @@ export const api = {
   refreshAccounts: (force = false) => req<Account[]>("POST", `/api/accounts/refresh${force ? "?force=true" : ""}`),
   history: (key: string, sessionId?: string, limit = 300) =>
     req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=${limit}${sessionId ? `&session_id=${sessionId}` : ""}`),
-  send: (key: string, text: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text }),
+  send: (key: string, text: string, attachments: string[] = []) =>
+    req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text, attachments }),
   cancel: (key: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/cancel`),
   patch: (key: string, body: { model?: string; effort?: string }) =>
     req("PATCH", `/api/sessions/${encodeURIComponent(key)}`, body),
@@ -62,6 +63,19 @@ export const api = {
   adopt: (lab: string, role: string, session_id: string, title: string) =>
     req("POST", `/api/labs/${lab}/roles/${role}/adopt`, { session_id, title }),
 };
+
+/** Upload one file (raw body); core stores it in data/inbox and returns its path. */
+export async function upload(file: Blob, name: string): Promise<{ path: string; name: string; size: number }> {
+  const r = await fetch(`http://127.0.0.1:${port}/api/upload?name=${encodeURIComponent(name)}`, {
+    method: "POST", headers: { "X-Lab-Token": token }, body: file,
+  });
+  if (!r.ok) throw new Error(`上传失败：${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+/** URL the page can show for a file in data/inbox (img tags cannot send headers, so the token rides along). */
+export const fileUrl = (path: string) =>
+  `http://127.0.0.1:${port}/api/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`;
 
 /** Error text from core (FastAPI puts it in "detail"). */
 export function errorText(e: unknown): string {
