@@ -16,6 +16,7 @@ from pathlib import Path
 
 TAG = re.compile(r"^\[(?P<tag>[^\]\n]+?) · (?P<when>\d\d-\d\d \d\d:\d\d)\]$")
 SYSTEM_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+PASTED = re.compile(r'<pasted_content id="(\w+)">\n?(.*?)\n?</pasted_content id="\1">', re.S)  # you pasted it in a terminal
 
 _cache: dict[str, dict] = {}  # path -> {"offset", "rows", "tools": {call id -> tool row}}
 
@@ -141,7 +142,7 @@ def _claude_rows(line: str, state: dict) -> list[dict]:
             return []
         text = content if isinstance(content, str) else "\n".join(
             x.get("text", "") for x in content or [] if x.get("type") == "text")
-        text = SYSTEM_REMINDER.sub("", text).strip()
+        text = PASTED.sub(lambda m: m.group(2), SYSTEM_REMINDER.sub("", text)).strip()
         if not text:
             return []
         if text.startswith("[Request interrupted"):

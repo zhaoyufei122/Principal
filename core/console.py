@@ -1,0 +1,790 @@
+"""Always-on terminals (常开终端): a real interactive Claude Code per role, kept running in a pseudo-terminal.
+
+`claude -p` ends with its turn, and with it the scheduled tasks, background monitors and connectors a session set
+up; slash commands do not exist there at all. Here the CLI stays up between messages. The APP shows it in a terminal
+tab where you can use it directly, and messages from Telegram, the APP or other roles are typed into it.
+
+Claude Code's hooks (core/hooks/console_hook.py) say what happens inside:
+  SessionStart        which session it is on (also after /clear or /resume typed in the terminal)
+  UserPromptSubmit    a turn began: one Principal typed, one you typed in the terminal, or a scheduled task
+  Stop, StopFailure   the turn ended, with its last message or the error
+  PermissionRequest   a tool needs approval; for turns that did not come from the terminal it is asked in the APP
+                      and on Telegram, since nobody may be at the terminal
+
+Messages are typed, not pasted: Claude Code marks pasted text as "pasted from somewhere else" (instructions in it
+are not taken as the user's own), and one large write counts as a paste. So text goes in as small chunks, newlines
+as Ctrl+J, then Enter.
+"""
+
+import asyncio
+import fcntl
+import json
+import logging
+import os
+import pty
+import re
+import secrets
+import signal
+import struct
+import subprocess
+import termios
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pyte
+
+from core.agents.base import TurnResult, clean_env, die_with_parent
+from core.agents.claude import record_event, session_file
+from core.config import BIN_DIR, DATA, ROOT
+from core.history import busy_elsewhere
+
+log = logging.getLogger("console")
+
+PROVIDERS = {"claude", "deepseek"}  # Claude Code underneath; the other CLIs come later
+SETTINGS = DATA / "console_settings.json"
+REGISTRY = Path.home() / ".claude/sessions"  # Claude Code lists its running sessions here, one file per process
+COLS, ROWS = 120, 36
+KEEP = 1_500_000   # bytes of recent output replayed to a terminal tab that opens
+BOOT_WAIT = 90     # seconds for the prompt box to come up
+TAKE_WAIT = 20     # seconds for a typed message to be taken
+CHUNK, GAP = 60, 0.012  # typing speed: bytes per write, seconds between writes (faster counts as a paste)
+DIALOG = ("Enter to confirm", "Esc to cancel", "Do you want to", "trust this folder", "Resume full session")
+MODE = re.compile(rb"\x1b\[\?([\d;]+)([hl])")
+# a terminal's answers to queries; core answers those itself, so the ones the APP's terminal sends are dropped
+ANSWERS = re.compile(rb"\x1b\[[?>][\d;]*c|\x1b\[\d+;\d+R|\x1b\[\?[\d;]*\$y|\x1b\]1[0-2];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)"
+                     rb"|\x1bP>\|[^\x1b]*\x1b\\|\x1b\[\?\d+u")
+
+
+def default_on(key: str) -> bool:
+    """The secretary and every PI keep a terminal open unless you turn it off; other roles only when you ask."""
+    return key == "secretary" or key.endswith(":pi")
+
+
+def write_settings() -> str:
+    """Hooks for the terminals: the guard on shell commands, and the reporter of what happens inside."""
+    py = "/usr/bin/python3"
+    report = f"{py} {ROOT / 'core/hooks/console_hook.py'}"
+    quick = [{"hooks": [{"type": "command", "command": report, "timeout": 10}]}]
+    settings = {"hooks": {
+        "PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": f"{py} {ROOT / 'core/hooks/guard.py'}", "timeout": 900}]}],
+        "SessionStart": quick, "UserPromptSubmit": quick, "Stop": quick, "StopFailure": quick,
+        "PermissionRequest": [{"hooks": [{"type": "command", "command": report, "timeout": 900}]}]}}
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS.write_text(json.dumps(settings, indent=2))
+    return str(SETTINGS)
+
+
+def signature(spec: dict) -> tuple:
+    """What a terminal was started with. When Principal changes any of it, the terminal restarts once idle
+    (`/model` and `/effort` typed into it would also change your own defaults for new sessions)."""
+    return (spec.get("provider"), spec.get("model"), spec.get("effort"), spec.get("permission"), spec.get("cwd"),
+            tuple(spec.get("add_dirs") or ()), spec.get("session_id"))
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def typeable(text: str) -> str:
+    """Text as keystrokes for the prompt box: newlines stay (they arrive as Ctrl+J), tabs become spaces, other
+    control characters go. A trailing @word would leave the file picker open, so Enter would pick a file."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+    text = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", "", text).strip("\n")
+    return text + " " if re.search(r"@\S*$", text) else text
+
+
+def held_elsewhere(session_id: str, ours: set[int]) -> int | None:
+    """pid of a Claude Code you opened yourself on this session: two processes must not write one session."""
+    for f in REGISTRY.glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+            pid = int(d.get("pid") or 0)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if d.get("sessionId") != session_id or d.get("kind") != "interactive" or pid in ours:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        return pid
+    return None
+
+
+def _tool_text(tool: str, args) -> str:
+    """What a tool wants to do, for the approval card."""
+    if not isinstance(args, dict):
+        return tool
+    if tool == "Bash":
+        return args.get("command", "")
+    if args.get("file_path"):
+        return f"{tool}: {args['file_path']}"
+    shown = json.dumps(args, ensure_ascii=False)
+    return f"{tool} {shown[:600]}{'…' if len(shown) > 600 else ''}"
+
+
+def _decision(allow: bool, message: str = "") -> dict:
+    decision = {"behavior": "allow"} if allow else {"behavior": "deny", "message": message}
+    return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}
+
+
+@dataclass
+class Turn:
+    source: str            # principal (typed by Principal) | terminal (you typed it there) | auto (scheduled task)
+    head: str = ""         # start and end of the text Principal typed, to recognise it when Claude Code takes it
+    tail: str = ""
+    pos: int = 0           # how far into the session file this turn has been read
+    partial: bytes = b""
+    started: float = field(default_factory=time.time)
+    taken: asyncio.Event = field(default_factory=asyncio.Event)
+    end: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
+    texts: list = field(default_factory=list)
+    actions: dict = field(default_factory=dict)
+
+    def finish(self, kind: str, data=None):
+        if not self.end.done():
+            self.end.set_result((kind, data))
+
+    def matches(self, prompt: str) -> bool:
+        p = _squash(prompt)
+        return bool(self.head) and (p.startswith(self.head) or p.endswith(self.tail))
+
+
+class Console:
+    """One interactive Claude Code in a pseudo-terminal."""
+
+    def __init__(self, key: str, spec: dict, on_output, on_exit):
+        self.key = key
+        self.cid = secrets.token_hex(6)  # hooks from an older process of this role are ignored
+        self.sig = signature(spec)
+        self.session_id = spec["session_id"]
+        self.transcript = session_file(spec["cwd"], spec["session_id"])
+        self.cols, self.rows = COLS, ROWS
+        self._new_screen()
+        self.out = bytearray()            # recent output, for terminal tabs that open later
+        self.modes: dict[bytes, bytes] = {}  # terminal modes it switched on or off (mouse, paste, alternate screen)
+        self.on_output, self.on_exit = on_output, on_exit
+        self.proc: subprocess.Popen | None = None
+        self.fd = -1
+        self.wbuf = bytearray()
+        self.hooked = asyncio.Event()     # SessionStart seen
+        self.ready = asyncio.Event()      # prompt box up, nothing in the way
+        self.turn: Turn | None = None     # the turn running in it, whoever started it
+        self.expect: Turn | None = None   # what Principal typed, until Claude Code takes it
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.stopping = False
+        self.waiter: asyncio.Task | None = None
+
+    # ---- process ----
+    def start(self, cmd: list[str], env: dict, cwd: str):
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.cols, 0, 0))
+
+        def child():  # a session of its own with the pseudo-terminal as controlling terminal; dies with core
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            die_with_parent()
+
+        try:
+            self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=slave, stdout=slave, stderr=slave,
+                                         preexec_fn=child, close_fds=True)
+        except OSError:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+        os.set_blocking(master, False)
+        self.fd = master
+        asyncio.get_running_loop().add_reader(master, self._read)
+        self.waiter = asyncio.create_task(self._wait_exit())
+
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    @property
+    def busy(self) -> bool:
+        return self.turn is not None or self.expect is not None
+
+    @property
+    def pid(self) -> int:
+        return self.proc.pid if self.proc else 0
+
+    async def _wait_exit(self):
+        code = await asyncio.to_thread(self.proc.wait)
+        await asyncio.sleep(0.1)  # the reader takes the last output
+        if self.fd >= 0:
+            loop = asyncio.get_running_loop()
+            loop.remove_reader(self.fd)
+            loop.remove_writer(self.fd)
+            os.close(self.fd)
+            self.fd = -1
+        for t in (self.turn, self.expect):
+            if t:
+                t.finish("exit", code)
+        self.expect = None
+        self.set_turn(None)
+        self.on_exit(self, code)
+
+    def terminate(self):
+        self.stopping = True
+        if self.alive:
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    def kill(self):
+        if self.alive:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    # ---- terminal I/O ----
+    def _new_screen(self):
+        self.screen = pyte.Screen(self.cols, self.rows)
+        self.screen.write_process_input = lambda data: self.write(data.encode())  # answers "which terminal?"
+        self.stream = pyte.ByteStream(self.screen)
+
+    def _read(self):
+        try:
+            data = os.read(self.fd, 65536)
+        except BlockingIOError:
+            return
+        except OSError:  # EIO: the program closed the terminal
+            data = b""
+        if not data:
+            asyncio.get_running_loop().remove_reader(self.fd)
+            return
+        for m in MODE.finditer(data):
+            for n in m.group(1).split(b";"):
+                self.modes[n] = m.group(2)
+        self.out += data
+        if len(self.out) > KEEP:
+            cut = self.out.find(b"\n", len(self.out) - KEEP // 2)
+            del self.out[:cut + 1 if cut >= 0 else len(self.out) - KEEP // 2]
+        try:
+            self.stream.feed(data)
+        except Exception:  # an escape sequence the emulator chokes on: start a clean screen
+            self._new_screen()
+        self.on_output(self.key, data)
+
+    def write(self, data: bytes):
+        if self.fd < 0 or not data:
+            return
+        self.wbuf += data
+        self._flush()
+
+    def _flush(self):
+        loop = asyncio.get_running_loop()
+        try:
+            while self.wbuf:
+                del self.wbuf[:os.write(self.fd, self.wbuf)]
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.wbuf.clear()
+        if self.wbuf:
+            loop.add_writer(self.fd, self._flush)
+        elif self.fd >= 0:
+            loop.remove_writer(self.fd)
+
+    def resize(self, cols: int, rows: int) -> bool:
+        cols, rows = max(20, min(int(cols), 400)), max(6, min(int(rows), 200))
+        if (cols, rows) == (self.cols, self.rows):
+            return False
+        self.cols, self.rows = cols, rows
+        if self.fd >= 0:
+            fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))  # sends SIGWINCH
+        self.screen.resize(rows, cols)
+        return True
+
+    def replay(self) -> bytes:
+        """What a terminal tab that opens now needs: a reset, the modes in force, then recent output."""
+        modes = b"".join(b"\x1b[?" + n + v for n, v in self.modes.items())
+        return b"\x1bc" + modes + bytes(self.out)
+
+    def text(self, last: int = 0) -> str:
+        lines = [line.rstrip() for line in self.screen.display]
+        return "\n".join(lines[-last:] if last else lines)
+
+    # ---- driving it ----
+    def set_turn(self, t: Turn | None):
+        self.turn = t
+        self.idle.clear() if t else self.idle.set()
+
+    async def choose(self, label: str):
+        """Pick an option in one of Claude Code's menus (❯ marks the highlighted one), then press Enter."""
+        for _ in range(5):
+            lines = self.screen.display
+            target = next((i for i, line in enumerate(lines) if label in line), None)
+            if target is None:
+                return
+            near = [i for i in range(max(0, target - 6), min(len(lines), target + 7)) if "❯" in lines[i]]
+            if not near:
+                return
+            cur = min(near, key=lambda i: abs(i - target))
+            if cur == target:
+                self.write(b"\r")
+                return
+            self.write((b"\x1b[B" if target > cur else b"\x1b[A") * abs(target - cur))
+            await asyncio.sleep(0.4)
+
+    async def boot(self) -> bool:
+        """Wait for the prompt box, answering what Claude Code may ask first: trust this folder (its default is
+        "No, exit"), and resume a long session from a summary or in full (in full: it is the same session)."""
+        answered: dict[str, float] = {}
+        end = time.monotonic() + BOOT_WAIT
+        while time.monotonic() < end and self.alive:
+            await asyncio.sleep(0.3)
+            text = self.text()
+            for name, label in (("trust", "Yes, I trust this folder"), ("resume", "Resume full session as-is")):
+                if label in text and time.monotonic() - answered.get(name, 0) > 3:
+                    answered[name] = time.monotonic()
+                    await self.choose(label)
+                    break
+            else:
+                bottom = self.text(14)
+                if self.hooked.is_set() and not any(d in bottom for d in DIALOG) and re.search(r"^\s*❯", bottom, re.M):
+                    await asyncio.sleep(0.5)
+                    self.ready.set()
+                    return True
+        return False
+
+    async def type(self, text: str):
+        buf = ""
+        for ch in text:
+            buf += ch
+            if len(buf.encode()) >= CHUNK:
+                self.write(buf.encode())
+                buf = ""
+                await asyncio.sleep(GAP)
+        self.write(buf.encode())
+
+    def size(self) -> int:
+        try:
+            return self.transcript.stat().st_size
+        except OSError:
+            return 0
+
+    async def submit(self, text: str) -> Turn:
+        """Type a message into the prompt box and press Enter."""
+        text = typeable(text)
+        s = _squash(text)
+        turn = Turn("principal", head=s[:60], tail=s[-60:], pos=self.size())
+        self.expect = turn
+        await self.type(text)
+        await asyncio.sleep(0.3)
+        self.write(b"\r")
+        return turn
+
+    def still_typed(self, text: str) -> bool:
+        """Is the message still sitting in the prompt box (Enter did not take)?"""
+        last = next((line.strip() for line in reversed(typeable(text).splitlines()) if line.strip()), "")[:20]
+        return bool(last) and last in self.text(16)
+
+    def read_new(self, turn: Turn) -> list[dict]:
+        """Session-file lines written since the turn was last read (the same shape as stream-json events)."""
+        try:
+            with open(self.transcript, "rb") as f:
+                f.seek(turn.pos)
+                chunk = f.read()
+        except OSError:
+            return []
+        turn.pos += len(chunk)
+        lines = (turn.partial + chunk).split(b"\n")
+        turn.partial = lines.pop()
+        out = []
+        for raw in lines:
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            if d.get("type") in ("user", "assistant") and not d.get("isSidechain"):
+                out.append(d)
+        return out
+
+
+class _Interrupt:
+    """Stands in for a process in SessionManager.procs: stopping the turn presses Esc in the terminal."""
+
+    def __init__(self, c: Console, turn: Turn):
+        self.c, self.turn = c, turn
+
+    @property
+    def returncode(self):
+        return 0 if self.turn.end.done() else None
+
+    def terminate(self):
+        self.c.write(b"\x1b")
+
+        def give_up():  # no Stop hook follows an interrupt
+            self.turn.finish("cancel")
+            if self.c.turn is self.turn:
+                self.c.set_turn(None)
+        asyncio.get_running_loop().call_later(3, give_up)
+
+
+class Consoles:
+    def __init__(self, bus, sessions, approvals, adapters: dict):
+        self.bus = bus
+        self.sessions = sessions
+        self.approvals = approvals
+        self.adapters = adapters
+        self.live: dict[str, Console] = {}
+        self.clients: dict[str, set[asyncio.Queue]] = {}
+        self.notes: dict[str, dict] = {}    # why a wanted terminal is not up: held | failed | stopped
+        self.crashes: dict[str, list[float]] = {}
+        self.locks: dict[str, asyncio.Lock] = {}
+        self.starting: dict[str, asyncio.Task] = {}
+        self._shown: dict[str, dict] = {}
+        self.settings = write_settings()
+        sessions.consoles = self
+
+    # ---- which roles, and how they are doing ----
+    def wanted(self, key: str) -> bool:
+        spec = self.sessions.specs.get(key)
+        if not spec or spec.get("provider") not in PROVIDERS:
+            return False
+        on = spec.get("console")
+        return default_on(key) if on is None else bool(on)
+
+    def running(self, key: str) -> bool:
+        c = self.live.get(key)
+        return bool(c and c.alive)
+
+    def info(self, key: str) -> dict:
+        spec = self.sessions.specs.get(key) or {}
+        c = self.live.get(key)
+        note = self.notes.get(key) or {}
+        if c and c.alive:
+            state = "busy" if c.busy else "ready" if c.ready.is_set() else "starting"
+        else:
+            state = note.get("state", "off")
+        return {"capable": spec.get("provider") in PROVIDERS, "enabled": self.wanted(key), "state": state,
+                "error": note.get("error") if state == note.get("state") else None}
+
+    def publish(self, key: str):
+        info = self.info(key)
+        if self._shown.get(key) != info:
+            self._shown[key] = info
+            self.bus.publish("console", key=key, console=info)
+
+    # ---- starting and stopping ----
+    async def ensure(self, key: str, *, force: bool = False) -> Console | None:
+        """The role's terminal, ready for a message: started, or restarted with new settings, if needed."""
+        async with self.locks.setdefault(key, asyncio.Lock()):
+            spec = self.sessions.specs.get(key)
+            if not spec or spec.get("provider") not in PROVIDERS:
+                return None
+            c = self.live.get(key)
+            if c and c.alive and signature(spec) != c.sig and not c.busy:
+                await self._stop(c)
+                c = None
+            if c and c.alive:
+                return c if c.ready.is_set() else None
+            note = self.notes.get(key, {})
+            if not force and note.get("state") == "failed" and time.time() - note.get("ts", 0) < 600:
+                return None
+            pid = held_elsewhere(spec["session_id"], {x.pid for x in self.live.values()})
+            if pid:
+                self.notes[key] = {"state": "held", "error": f"这个会话正开在你自己的终端里（进程 {pid}）。"
+                                                             "那边关掉后，这里会自动接上。"}
+                self.publish(key)
+                return None
+            return await self._start(key, spec)
+
+    async def _start(self, key: str, spec: dict) -> Console | None:
+        adapter = self.adapters[spec["provider"]]
+        c = Console(key, spec, self._broadcast, self._exited)
+        env = clean_env({"LAB_SESSION_KEY": key, "PRINCIPAL_CONSOLE": c.cid, "TERM": "xterm-256color",
+                         "COLORTERM": "truecolor", "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}",
+                         **adapter.extra_env(spec)})
+        env.pop("LAB_CALL_CHAIN", None)  # core knows who is waiting on whom (see server lab commands)
+        if "UTF-8" not in env.get("LANG", "").upper():
+            env["LANG"] = "C.UTF-8"
+        self.notes.pop(key, None)
+        try:
+            c.start(adapter.build_cmd(spec, interactive=True, settings=self.settings), env, spec["cwd"])
+        except OSError as e:
+            self.notes[key] = {"state": "failed", "error": f"启动失败：{e}", "ts": time.time()}
+            self.publish(key)
+            return None
+        self.live[key] = c
+        self._broadcast(key, b"\x1bc")  # open terminal tabs start over with the new process
+        self.publish(key)
+        log.info("%s: terminal started (pid %s)", key, c.pid)
+        if await c.boot():
+            self.publish(key)
+            return c
+        tail = "\n".join(line for line in c.text().splitlines() if line.strip())[-600:]
+        await self._stop(c)
+        self.notes[key] = {"state": "failed", "ts": time.time(),
+                           "error": f"启动后一直没等到输入框，可能卡在某个确认上。终端最后显示：\n{tail}"}
+        self.publish(key)
+        return None
+
+    async def _stop(self, c: Console):
+        c.terminate()
+        try:
+            await asyncio.wait_for(asyncio.shield(c.waiter), 6)
+        except asyncio.TimeoutError:
+            c.kill()
+            await c.waiter
+        if self.live.get(c.key) is c:
+            del self.live[c.key]
+
+    async def stop(self, key: str):
+        if c := self.live.get(key):
+            await self._stop(c)
+        self.publish(key)
+
+    def _exited(self, c: Console, code: int):
+        if self.live.get(c.key) is not c:
+            return
+        del self.live[c.key]
+        key = c.key
+        if self.sessions.external.get(key):
+            self.sessions.console_idle(key)
+        if not c.stopping:
+            log.warning("%s: terminal exited with %s", key, code)
+            self._broadcast(key, f"\r\n\x1b[2m[Principal] Claude Code 已退出（退出码 {code}）\x1b[0m\r\n".encode())
+            if code == 0:  # /exit typed in it: open again for the next message, or from the terminal tab
+                self.notes[key] = {"state": "stopped", "error": "终端里的 Claude Code 已退出。下一条消息会重新打开它。"}
+            else:
+                recent = [t for t in self.crashes.get(key, []) if time.time() - t < 600] + [time.time()]
+                self.crashes[key] = recent
+                if len(recent) >= 3:
+                    self.notes[key] = {"state": "failed", "ts": time.time(),
+                                       "error": f"终端 10 分钟内意外退出了 {len(recent)} 次（最后退出码 {code}），先停下。"}
+        self.publish(key)
+
+    async def run_forever(self):
+        """Keep the wanted terminals up, restart them after settings changes, stop the unwanted ones."""
+        await asyncio.sleep(1)
+        while True:
+            for key in list(self.sessions.specs):
+                try:
+                    await self._tend(key)
+                except Exception:
+                    log.exception("tending the terminal of %s failed", key)
+            for key in [k for k in self.live if k not in self.sessions.specs]:  # role removed
+                await self.stop(key)
+            await asyncio.sleep(3)
+
+    async def _tend(self, key: str):
+        c = self.live.get(key)
+        busy_starting = key in self.starting and not self.starting[key].done()
+        if not self.wanted(key):
+            if c and not c.busy:
+                await self._stop(c)
+            if self.notes.get(key, {}).get("state") in ("held", "failed", "stopped"):
+                self.notes.pop(key, None)
+            self.publish(key)
+            return
+        if c and c.alive:
+            if c.ready.is_set() and not c.busy and signature(self.sessions.specs[key]) != c.sig:
+                log.info("%s: settings changed, restarting the terminal", key)
+                await self._stop(c)
+            else:
+                self._check_lost(c)
+            self.publish(key)
+            return
+        if busy_starting or self.notes.get(key, {}).get("state") == "stopped":
+            return
+        self.starting[key] = asyncio.create_task(self.ensure(key))
+
+    def _check_lost(self, c: Console):
+        """A turn of yours or a scheduled one whose end was never reported (stopped with Esc in the terminal: no
+        Stop hook follows). Principal's own turns notice the interrupt in the session file (see _follow)."""
+        t = c.turn
+        if not t or t.source == "principal" or time.time() - t.started < 30:
+            return
+        try:
+            quiet = time.time() - c.transcript.stat().st_mtime
+        except OSError:
+            return
+        if quiet > 30 and not busy_elsewhere("claude", c.transcript):
+            log.info("%s: the turn ended without a Stop hook", c.key)
+            t.finish("lost")
+            c.set_turn(None)
+            if t.source != "principal":
+                self.sessions.console_idle(c.key)
+
+    # ---- a message from Principal (SessionManager calls this in place of the adapter) ----
+    async def run_turn(self, spec: dict, prompt: str, on_event, on_proc) -> TurnResult:
+        key = spec["key"]
+        c = await self.ensure(key)  # one that failed to start is retried from its tab, not on every message
+        if c is None:  # held by your own terminal, or would not start: a one-off run as before
+            return await self.adapters[spec["provider"]].run_turn(spec, prompt, on_event, on_proc)
+        while c.busy and c.alive:  # a turn of yours or a scheduled one is running in it
+            on_event({"type": "principal_wait_external"})
+            try:
+                await asyncio.wait_for(c.idle.wait(), 2)
+            except asyncio.TimeoutError:
+                pass
+        turn = await c.submit(prompt)
+        on_proc(_Interrupt(c, turn))
+        deadline, retried = time.monotonic() + TAKE_WAIT, False
+        while not turn.taken.is_set() and not turn.end.done():
+            if c.turn is not None:  # another turn got in first; Claude Code sends ours after it
+                deadline = time.monotonic() + TAKE_WAIT
+            elif time.monotonic() > deadline:
+                if not retried and c.still_typed(prompt):  # Enter went to a menu that popped up while typing
+                    c.write(b"\r")
+                    retried, deadline = True, time.monotonic() + 10
+                else:
+                    if c.expect is turn:
+                        c.expect = None
+                    turn.finish("untaken")
+            await asyncio.sleep(0.3)
+        reader = asyncio.create_task(self._follow(c, turn, on_event))
+        kind, data = await turn.end
+        await asyncio.sleep(0.4)  # the last lines of the session file
+        reader.cancel()
+        for d in c.read_new(turn):
+            on_event(d)
+            record_event(d, turn.texts, turn.actions)
+        rec = {"texts": turn.texts, "actions": list(turn.actions.values()),
+               "progressed": bool(turn.texts or turn.actions)}
+        if kind == "stop" or (kind == "lost" and turn.texts):
+            text = (data or {}).get("last_assistant_message") or (turn.texts[-1] if turn.texts else "")
+            return TurnResult(True, text, c.session_id, extra=rec)
+        if kind == "cancel":
+            return TurnResult(False, "", c.session_id, error="你叫停了这一轮。", extra={**rec, "cancelled": True})
+        error = {
+            "fail": lambda: " · ".join(str(x) for x in ((data or {}).get("error"), (data or {}).get("error_details")) if x),
+            "exit": lambda: f"终端里的 Claude Code 退出了（退出码 {data}）",
+            "untaken": lambda: "消息没能送进终端（可能有个确认框挡着）。打开 APP 里这个岗位的终端看看。",
+            "lost": lambda: "这一轮在终端里被中断了。",
+        }[kind]()
+        return TurnResult(False, "", c.session_id, error=error or "出错了", extra=rec)
+
+    async def _follow(self, c: Console, turn: Turn, on_event):
+        """Stream the turn to the APP as it is written (session-file lines have the shape of stream-json)."""
+        await turn.taken.wait()
+        while not turn.end.done():
+            for d in c.read_new(turn):
+                on_event(d)
+                record_event(d, turn.texts, turn.actions)
+                content = (d.get("message") or {}).get("content")
+                text = content if isinstance(content, str) else " ".join(
+                    x.get("text", "") for x in content or [] if isinstance(x, dict) and x.get("type") == "text")
+                if d.get("type") == "user" and text.startswith("[Request interrupted"):  # Esc in the terminal
+                    turn.finish("cancel")
+                    if c.turn is turn:
+                        c.set_turn(None)
+            await asyncio.sleep(0.4)
+
+    # ---- what the terminal's hooks report ----
+    async def on_hook(self, key: str, cid: str, data: dict) -> dict:
+        c = self.live.get(key)
+        if not c or c.cid != cid:
+            return {}
+        event = data.get("hook_event_name")
+        if event == "SessionStart":
+            if data.get("transcript_path"):
+                c.transcript = Path(data["transcript_path"])
+            sid = data.get("session_id")
+            if sid and sid != c.session_id:  # /clear or /resume typed in the terminal
+                c.session_id = sid
+                self.sessions.follow_console(key, sid, data.get("source") or "")
+                c.sig = signature(self.sessions.specs[key])
+            c.hooked.set()
+        elif event == "UserPromptSubmit":
+            prompt = data.get("prompt") or ""
+            t = c.expect
+            if t and t.matches(prompt):
+                c.expect = None
+                t.pos = min(t.pos, c.size())
+            else:
+                t = Turn("terminal" if data.get("source") in (None, "user") else "auto", pos=c.size())
+                self.sessions.console_busy(key, t.source)
+            t.taken.set()
+            c.set_turn(t)
+        elif event in ("Stop", "StopFailure"):
+            t = c.turn
+            c.set_turn(None)
+            if t:
+                t.finish("stop" if event == "Stop" else "fail", data)
+                if t.source != "principal":
+                    self.sessions.console_idle(key)
+        elif event == "PermissionRequest":
+            return await self._permission(c, data)
+        self.publish(key)
+        return {}
+
+    async def _permission(self, c: Console, data: dict) -> dict:
+        t = c.turn
+        if t is not None and t.source == "terminal":
+            return {}  # you are at the terminal: Claude Code asks you there
+        tool = data.get("tool_name") or ""
+        if tool == "AskUserQuestion":
+            return _decision(False, "现在没人在终端前。把问题直接写进回复里，用户会在 Telegram 或 APP 里回答。")
+        spec = self.sessions.specs.get(c.key, {})
+        ok, via = await self.approvals.request({
+            "session_key": c.key, "label": spec.get("label") or c.key, "command": _tool_text(tool, data.get("tool_input")),
+            "cwd": spec.get("cwd", ""), "why": f"它要用工具 {tool}，这个工具需要你同意。", "timeout": 600})
+        return _decision(ok, "用户没有同意。" if via != "timeout" else "10 分钟内没人回应，按拒绝处理。")
+
+    # ---- terminal tabs in the APP ----
+    def _broadcast(self, key: str, data: bytes):
+        for q in list(self.clients.get(key, ())):
+            try:
+                q.put_nowait(data)
+            except asyncio.QueueFull:
+                pass
+
+    async def attach(self, key: str, sock):
+        """One terminal tab: output out, keystrokes and size in."""
+        q: asyncio.Queue = asyncio.Queue(maxsize=5000)
+        self.clients.setdefault(key, set()).add(q)
+        if c := self.live.get(key):
+            await sock.send_bytes(c.replay())
+
+        async def pump():
+            while True:
+                await sock.send_bytes(await q.get())
+
+        async def listen():
+            while True:
+                msg = await sock.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+                try:
+                    m = json.loads(msg.get("text") or "{}")
+                except ValueError:
+                    continue
+                c = self.live.get(key)
+                if m.get("type") == "input" and c:
+                    c.write(ANSWERS.sub(b"", str(m.get("data", "")).encode()))
+                elif m.get("type") == "resize" and c:
+                    if not c.resize(m.get("cols", COLS), m.get("rows", ROWS)) and m.get("redraw"):
+                        c.resize(c.cols, c.rows - 1)  # same size: nudge it so it draws the whole screen afresh
+                        await asyncio.sleep(0.08)
+                        c.resize(c.cols, c.rows + 1)
+                elif m.get("type") == "start":
+                    self.notes.pop(key, None)
+                    if not self.wanted(key):
+                        self.sessions.update(key, console=True)
+                    self.starting[key] = asyncio.create_task(self.ensure(key, force=True))
+
+        tasks = [asyncio.create_task(pump()), asyncio.create_task(listen())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.clients.get(key, set()).discard(q)
+
+    async def shutdown(self):
+        await asyncio.gather(*(self._stop(c) for c in list(self.live.values())), return_exceptions=True)

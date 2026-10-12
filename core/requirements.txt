@@ -1,3 +1,4 @@
 fastapi==0.143.0
 uvicorn[standard]==0.54.0
 httpx==0.28.1
+pyte==0.8.2

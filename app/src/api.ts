@@ -44,6 +44,7 @@ export const api = {
   patch: (key: string, body: { model?: string; effort?: string }) =>
     req("PATCH", `/api/sessions/${encodeURIComponent(key)}`, body),
   decide: (id: string, ok: boolean) => req("POST", `/api/approval/${id}`, { ok }),
+  console: (key: string, on: boolean) => req("POST", `/api/sessions/${encodeURIComponent(key)}/console`, { on }),
   switchVendor: (key: string, body: { provider: string; model: string; effort: string; handoff: boolean }) =>
     req<{ ok: boolean; handoff: boolean }>("POST", `/api/sessions/${encodeURIComponent(key)}/switch`, body),
   labOrder: (ids: string[]) => req("POST", "/api/labs/order", { ids }),
@@ -76,6 +77,10 @@ export async function upload(file: Blob, name: string): Promise<{ path: string; 
 /** URL the page can show for a file in data/inbox (img tags cannot send headers, so the token rides along). */
 export const fileUrl = (path: string) =>
   `http://127.0.0.1:${port}/api/file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(token)}`;
+
+/** WebSocket of a role's always-on terminal: raw output out, keystrokes and size in. */
+export const consoleUrl = (key: string) =>
+  `ws://127.0.0.1:${port}/ws/console/${encodeURIComponent(key)}?token=${encodeURIComponent(token)}`;
 
 /** Error text from core (FastAPI puts it in "detail"). */
 export function errorText(e: unknown): string {

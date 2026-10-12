@@ -17,7 +17,7 @@ class TurnResult:
     extra: dict = field(default_factory=dict)
 
 
-def _die_with_parent():
+def die_with_parent():
     # Linux: the agent process gets SIGTERM if core dies, so closing the APP never leaves agents running.
     try:
         ctypes.CDLL("libc.so.6").prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
@@ -38,7 +38,7 @@ async def spawn(cmd: list[str], cwd: str, env: dict, stdin_text: str | None = No
         *cmd, cwd=cwd, env=env,
         stdin=asyncio.subprocess.PIPE if stdin_text is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        limit=16 * 1024 * 1024, preexec_fn=_die_with_parent,
+        limit=16 * 1024 * 1024, preexec_fn=die_with_parent,
     )
     if stdin_text is not None:
         proc.stdin.write(stdin_text.encode())

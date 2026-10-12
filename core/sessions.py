@@ -72,6 +72,8 @@ class SessionManager:
         self.on_turn: list[TurnHook] = []                 # called after every turn (relay, labs)
         self.network_check: Callable[[], None] = lambda: None  # set by main: restart the proxy if it is down
         self.external: dict[str, bool] = {}   # a turn is running outside Principal (you, in a terminal)
+        self.external_by: dict[str, str] = {} # terminal (you) | auto (a scheduled task in an always-on terminal)
+        self.consoles = None                  # core.console.Consoles: always-on terminals, set in main
         self._sigs: dict[str, tuple] = {}
         self._paths: dict[tuple, object] = {}
         self._turn_end: dict[str, float] = {}
@@ -236,8 +238,10 @@ class SessionManager:
         as is; one that was cut off midway gets "continue from where you stopped", so nothing is done twice."""
         emit = lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev)
         for attempt in range(len(RETRY_WAIT) + 1):
-            result = await adapter.run_turn({**spec, "call_chain": chain + (key,)}, prompt, on_event=emit,
-                                            on_proc=lambda p: self.procs.__setitem__(key, p))
+            # roles with an always-on terminal get the message typed into it; the rest run one CLI call per turn
+            runner = self.consoles if self.consoles and self.consoles.wanted(key) else adapter
+            result = await runner.run_turn({**spec, "call_chain": chain + (key,)}, prompt, on_event=emit,
+                                           on_proc=lambda p: self.procs.__setitem__(key, p))
             if result.ok or key in self.cancelled or not TRANSIENT.search(result.error or ""):
                 return result
             if attempt == len(RETRY_WAIT):
@@ -280,9 +284,53 @@ class SessionManager:
                 except Exception:
                     log.exception("external watch failed for %s", key)
 
+    def console_busy(self, key: str, by: str):
+        """An always-on terminal started a turn Principal did not send: you typed it there, or a scheduled task."""
+        if self.state.get(key) == "working":
+            return
+        self.external[key], self.external_by[key] = True, by
+        self.state[key] = "external"
+        self.bus.publish("session_state", key=key, state="external", by=by, started=None)
+
+    def console_idle(self, key: str):
+        if not self.external.pop(key, None):
+            return
+        self.external_by.pop(key, None)
+        if self.state.get(key) == "external":
+            self.state[key] = "idle"
+            self.bus.publish("session_state", key=key, state="idle", started=None)
+        self.bus.publish("history_changed", key=key)
+
+    def follow_console(self, key: str, session_id: str, source: str):
+        """/clear or /resume typed in the always-on terminal moved it to another session: the role follows."""
+        spec = self.specs.get(key)
+        if not spec or spec["session_id"] == session_id:
+            return
+        old = spec["session_id"]
+        self._new_session(spec)
+        spec.update(session_id=session_id, started=True)
+        if source in ("clear", "resume", "fork"):
+            spec["brief_pending"] = True  # the role briefing is not in that context
+        self._save()
+        what = {"clear": "在终端里清空了对话（/clear）", "resume": "在终端里换到了另一个会话（/resume）"}.get(
+            source, "终端换了会话")
+        self._append(key, {"role": "system", "text": f"{what}。旧会话 {old[:8]} 保留，可随时翻看。",
+                           "ts": time.time(), "session_id": session_id})
+        self.bus.publish("session_updated", key=key, spec=spec)
+
     async def _check_external(self, key: str, spec: dict):
         if self.state.get(key) == "working":  # our own turn is the one writing
             self._sigs.pop(key, None)
+            return
+        if self.consoles and self.consoles.running(key):  # its hooks report the turns; just follow the file
+            path = native_path(spec.get("provider"), spec.get("cwd"), spec.get("session_id"))
+            try:
+                sig = path.stat().st_mtime if path else None
+            except OSError:
+                sig = None
+            if sig and self._sigs.get(key) not in (None, sig):
+                self.bus.publish("history_changed", key=key)
+            self._sigs[key] = sig
             return
         ident = (spec.get("provider"), spec.get("cwd"), spec.get("session_id"))
         path = self._paths.get(ident)
@@ -308,8 +356,9 @@ class SessionManager:
         busy = await asyncio.to_thread(busy_elsewhere, spec["provider"], path)
         if busy != self.external.get(key, False):
             self.external[key] = busy
+            self.external_by[key] = "terminal"
             self.state[key] = "external" if busy else "idle"
-            self.bus.publish("session_state", key=key, state=self.state[key], started=None)
+            self.bus.publish("session_state", key=key, state=self.state[key], by="terminal", started=None)
             if not busy:
                 self.bus.publish("history_changed", key=key)
 

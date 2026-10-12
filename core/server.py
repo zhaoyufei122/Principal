@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from core.accounts import Accounts
 from core.approvals import Approvals
 from core.config import DATA
+from core.console import Consoles
 from core.labs import LabError, Labs, parse_key
 from core.providers import catalog
 from core.bus import EventBus
@@ -32,6 +33,7 @@ class Ctx:
     relay: TelegramRelay | None
     accounts: Accounts
     labs: Labs
+    consoles: Consoles
 
 
 class ApprovalIn(BaseModel):
@@ -111,6 +113,16 @@ class OrderIn(BaseModel):
     ids: list[str]
 
 
+class ConsoleIn(BaseModel):
+    on: bool
+
+
+class HookIn(BaseModel):
+    key: str
+    cid: str
+    data: dict
+
+
 HANDOFF = ("你马上要被换成另一个模型（{to}），接下来由它接替你的工作，它看不到我们之前的对话。"
            "请写一份交接摘要，不超过 15 条：用户是谁、在做哪些事、还没完成的待办、和用户的约定与偏好、需要注意的风险。"
            "只输出摘要本身。")
@@ -159,7 +171,8 @@ def create_app(ctx: Ctx) -> FastAPI:
         return {
             "telegram": {"enabled": ctx.relay is not None, "connected": bool(ctx.relay and ctx.relay.connected)},
             "sessions": {k: {**v, "state": ctx.sessions.state.get(k, "idle"), "busy": ctx.sessions.busy(k),
-                             "turn_started": ctx.sessions.turn_started.get(k)}
+                             "turn_started": ctx.sessions.turn_started.get(k),
+                             "by": ctx.sessions.external_by.get(k), "console": ctx.consoles.info(k)}
                          for k, v in ctx.sessions.specs.items()},
             "approvals": ctx.approvals.listing(),
         }
@@ -269,6 +282,30 @@ def create_app(ctx: Ctx) -> FastAPI:
             ctx.sessions.add_note(key, f"你接替了上一任（{old}）。它留给你的交接摘要：\n{summary}")
         return {"ok": True, "handoff": bool(summary)}
 
+    # ---- always-on terminals (core/console.py) ----
+    @app.post("/api/sessions/{key}/console", dependencies=[Depends(auth)])
+    async def console_toggle(key: str, body: ConsoleIn):
+        """Keep this role's terminal open (on), or go back to one CLI call per message (off, once idle)."""
+        session_or_404(key)
+        ctx.sessions.update(key, console=body.on)
+        if body.on:
+            ctx.consoles.notes.pop(key, None)
+            ctx.consoles.starting[key] = asyncio.create_task(ctx.consoles.ensure(key, force=True))
+        ctx.consoles.publish(key)
+        return ctx.consoles.info(key)
+
+    @app.post("/api/console/hook", dependencies=[Depends(auth)])
+    async def console_hook(body: HookIn):
+        return {"output": await ctx.consoles.on_hook(body.key, body.cid, body.data)}
+
+    @app.websocket("/ws/console/{key}")
+    async def console_ws(sock: WebSocket, key: str):
+        if not hmac.compare_digest(sock.query_params.get("token", ""), ctx.token) or key not in ctx.sessions.specs:
+            await sock.close(code=4401)
+            return
+        await sock.accept()
+        await ctx.consoles.attach(key, sock)
+
     @app.get("/api/sessions/{key}/history", dependencies=[Depends(auth)])
     async def history(key: str, limit: int = 200, session_id: str | None = None):
         session_or_404(key)
@@ -337,6 +374,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.post("/api/lab/{cmd}", dependencies=[Depends(auth)])
     async def lab_cmd(cmd: str, body: LabCmd):
         L, c = ctx.labs, body.caller
+        if not body.chain and c in ctx.sessions.running_chain:  # always-on terminals have no per-turn environment
+            body.chain = [*ctx.sessions.running_chain[c], c]
         if cmd == "ask":
             return await L.ask(c, body.target, body.text, body.chain)
         if cmd == "result":

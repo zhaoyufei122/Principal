@@ -13,6 +13,14 @@ export type Account = {
   note: string | null;
 };
 
+/** The role's always-on terminal (core/console.py). */
+export type ConsoleInfo = {
+  capable: boolean;  // its CLI can run as one (Claude, DeepSeek so far)
+  enabled: boolean;  // kept open (secretary and PIs by default)
+  state: "off" | "starting" | "ready" | "busy" | "held" | "failed" | "stopped";
+  error: string | null;
+};
+
 export type SessionInfo = {
   key: string;
   label?: string;
@@ -20,8 +28,10 @@ export type SessionInfo = {
   model: string;
   effort: string;
   session_id: string;
-  state: "idle" | "working" | "external"; // external: someone (you) is using it in a terminal
+  state: "idle" | "working" | "external"; // external: a turn Principal did not send
+  by?: "terminal" | "auto" | null;        // external: you typed it in a terminal, or a scheduled task
   busy: boolean;
+  console?: ConsoleInfo;
   past_sessions?: { id: string; ended: number }[];
   turn_started?: number | null;
 };
@@ -61,6 +71,7 @@ export type Role = {
   effort: string;
   key: string;
   state: "idle" | "working" | "external";
+  by?: "terminal" | "auto" | null;
   session_id: string;
   past_sessions: { id: string; ended: number }[];
 };

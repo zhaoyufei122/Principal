@@ -330,6 +330,7 @@ class Labs:
                 key = key_of(lab["id"], r["id"])
                 spec = self.sessions.specs.get(key, {})
                 roles.append({**r, "key": key, "state": self.sessions.state.get(key, "idle"),
+                              "by": self.sessions.external_by.get(key),
                               "session_id": spec.get("session_id"),
                               "past_sessions": spec.get("past_sessions", [])})
             out.append({"id": lab["id"], "name": lab["name"], "path": lab["path"], "created": lab.get("created"),

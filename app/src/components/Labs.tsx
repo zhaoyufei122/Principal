@@ -168,13 +168,14 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
 }) {
   const working = role.state === "working";
   const external = role.state === "external";
+  const yours = external && role.by !== "auto"; // amber only when it is you at the terminal
   return (
     <div onClick={onSelect}
          className={`group relative w-[210px] cursor-pointer rounded-2xl border bg-panel p-3.5 shadow-card transition ${selected ? "border-accent ring-2 ring-accent/30" : "border-line hover:border-accent/40"}`}>
       <div className="flex items-center gap-2.5">
         <div className="relative">
           <ProviderIcon provider={VENDOR_ICON[role.provider] ?? role.provider} />
-          {(working || external) && <span className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full ring-2 ring-panel ${external ? "bg-human" : "bg-accent"}`} />}
+          {(working || external) && <span className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full ring-2 ring-panel ${yours ? "bg-human" : "bg-accent"}`} />}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -186,7 +187,8 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
       </div>
       <div className="mt-2 truncate text-[11.5px] text-ink2" title={role.duty}>
         {working ? <span className="text-accent">{activity ?? "工作中…"}</span>
-          : external ? <span className="text-human">你在终端里用它</span> : role.duty || "—"}
+          : external ? (yours ? <span className="text-human">你在终端里用它</span> : <span className="text-accent">定时任务运行中</span>)
+          : role.duty || "—"}
       </div>
       <div className="absolute right-2 top-2 hidden gap-0.5 group-hover:flex">
         <button title="开新会话（旧会话保留）" onClick={(e) => { e.stopPropagation(); onRotate(); }}

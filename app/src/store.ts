@@ -189,7 +189,7 @@ function liveStep(live: Live | undefined, ev: any): Live {
 
 /** One line describing what an agent is doing right now, from its raw stream event. */
 export function describe(ev: any): string | null {
-  if (ev?.type === "principal_wait_external") return "等你在终端里的这一轮结束，再把消息送进去…";
+  if (ev?.type === "principal_wait_external") return "等终端里正在进行的这一轮结束，再把消息送进去…";
   if (ev?.type === "principal_retry") return `网络中断，${ev.wait} 秒后重试（第 ${ev.attempt}/${ev.of} 次）`;
   if (ev?.type === "system" && ev.subtype === "init") return "准备中…";
   if (ev?.type !== "assistant") return null;
@@ -278,11 +278,11 @@ function onEvent(s: State, e: any): State {
     }
     case "session_state": {
       const cur = s.sessions[e.key];
-      const labs = s.labs.map((l) => ({ ...l, roles: l.roles.map((r) => (r.key === e.key ? { ...r, state: e.state } : r)) }));
+      const labs = s.labs.map((l) => ({ ...l, roles: l.roles.map((r) => (r.key === e.key ? { ...r, state: e.state, by: e.by } : r)) }));
       return {
         ...s,
         labs,
-        sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state } } : s.sessions,
+        sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state, by: e.by } } : s.sessions,
         activity: e.state === "idle" ? { ...s.activity, [e.key]: null } : s.activity,
         turns: e.state === "working" ? { ...s.turns, [e.key]: { steps: [], idx: {}, started: e.started ?? e.ts } } : s.turns,
       };
@@ -307,6 +307,10 @@ function onEvent(s: State, e: any): State {
       return { ...s, accounts: e.accounts };
     case "telegram":
       return { ...s, telegram: { ...s.telegram, connected: e.status === "connected" } };
+    case "console": {
+      const cur = s.sessions[e.key];
+      return cur ? { ...s, sessions: { ...s.sessions, [e.key]: { ...cur, console: e.console } } } : s;
+    }
     case "session_updated":
       return { ...s, sessions: { ...s.sessions, [e.key]: { ...s.sessions[e.key], ...e.spec } } };
     default:

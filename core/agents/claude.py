@@ -16,6 +16,16 @@ def session_file(cwd: str, session_id: str) -> Path:
     return Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{session_id}.jsonl"
 
 
+def has_conversation(path: Path) -> bool:
+    """Interactive Claude Code writes a title into a new session's file before any message; only a file with
+    messages can be resumed ("No conversation found" otherwise)."""
+    try:
+        with path.open("rb") as f:
+            return any(b'"type":"user"' in line or b'"type":"assistant"' in line for line in f)
+    except OSError:
+        return False
+
+
 def hook_settings() -> str:
     """Settings file that routes every Bash call through the guard (dangerous ones need approval)."""
     path = DATA / "claude_guard_settings.json"
@@ -61,6 +71,21 @@ def _action(block: dict) -> dict | None:
     return None
 
 
+def record_event(ev: dict, texts: list[str], actions: dict) -> None:
+    """Fold one event (stream-json, or a session-file line: same shape) into the turn's record for the asker."""
+    t = ev.get("type")
+    if t == "assistant":
+        for c in (ev.get("message") or {}).get("content") or []:
+            if c.get("type") == "text" and c.get("text", "").strip():
+                texts.append(c["text"])
+            elif c.get("type") == "tool_use" and (a := _action(c)):
+                actions[c.get("id")] = a
+    elif t == "user" and isinstance((ev.get("message") or {}).get("content"), list):
+        for c in ev["message"]["content"]:
+            if c.get("type") == "tool_result" and c.get("tool_use_id") in actions:
+                actions[c["tool_use_id"]]["ok"] = not c.get("is_error")
+
+
 class ClaudeAdapter(Adapter):
     provider = "claude"
 
@@ -72,19 +97,24 @@ class ClaudeAdapter(Adapter):
         files = sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)[:limit]
         return [{"id": f.stem, "title": _first_user_text(f), "updated": f.stat().st_mtime} for f in files]
 
-    def build_cmd(self, spec: dict) -> list[str]:
+    def build_cmd(self, spec: dict, interactive: bool = False, settings: str | None = None) -> list[str]:
+        """`claude -p` for one turn, or (interactive) the always-on terminal of core/console.py."""
         read_only = spec.get("permission") == "read"
-        cmd = [self.exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-               "--model", spec["model"], "--effort", spec["effort"],
-               "--permission-mode", "plan" if read_only else "acceptEdits",
-               "--allowedTools", READ_TOOLS if read_only else WRITE_TOOLS,
-               "--settings", hook_settings()]
+        cmd = [self.exe] if interactive else [
+            self.exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        cmd += ["--model", spec["model"], "--effort", spec["effort"],
+                "--permission-mode", "plan" if read_only else "acceptEdits",
+                "--allowedTools", READ_TOOLS if read_only else WRITE_TOOLS,
+                "--settings", settings or hook_settings()]
         for d in spec.get("add_dirs", []):
             cmd += ["--add-dir", d]
         sid = spec["session_id"]
-        if session_file(spec["cwd"], sid).exists():
+        path = session_file(spec["cwd"], sid)
+        if has_conversation(path):
             cmd += ["--resume", sid]
         else:
+            if path.exists() and not spec.get("started"):  # a title-only stub of our own new session: the id
+                path.unlink()                                # would count as "already in use"
             cmd += ["--session-id", sid]
         return cmd
 
@@ -104,18 +134,9 @@ class ClaudeAdapter(Adapter):
             except json.JSONDecodeError:
                 continue
             on_event(ev)
+            record_event(ev, texts, actions)
             t = ev.get("type")
-            if t == "assistant":
-                for c in ev.get("message", {}).get("content", []):
-                    if c.get("type") == "text" and c.get("text", "").strip():
-                        texts.append(c["text"])
-                    elif c.get("type") == "tool_use" and (a := _action(c)):
-                        actions[c.get("id")] = a
-            elif t == "user" and isinstance((ev.get("message") or {}).get("content"), list):
-                for c in ev["message"]["content"]:
-                    if c.get("type") == "tool_result" and c.get("tool_use_id") in actions:
-                        actions[c["tool_use_id"]]["ok"] = not c.get("is_error")
-            elif t == "rate_limit_event":
+            if t == "rate_limit_event":
                 usage = ev.get("rate_limit_info")
             elif t == "result":
                 result = ev

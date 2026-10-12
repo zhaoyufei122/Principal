@@ -9,6 +9,8 @@ import { fileUrl, upload } from "../api";
 import { ArrowUpIcon, CheckIcon, CopyIcon, FileIcon, MonitorIcon, PaperclipIcon, PhoneIcon, StopIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { BrainPicker, Select, type Brain } from "./ui";
+import { TerminalView } from "./Terminal";
+import { api } from "../api";
 
 function MenuItem({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
   return (
@@ -245,6 +247,10 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const [files, setFiles] = useState<Pending[]>([]);
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const [tabs, setTabs] = useState<Record<string, "chat" | "term">>({}); // which tab each conversation shows
+  const con = p.session?.console;
+  const tab = con?.capable && !p.viewing ? tabs[p.sessionKey] ?? "chat" : "chat";
+  const setTab = (t: "chat" | "term") => setTabs((cur) => ({ ...cur, [p.sessionKey]: t }));
   const picker = useRef<HTMLInputElement>(null);
   const uploading = files.some((f) => !f.path);
 
@@ -322,9 +328,25 @@ export const ChatPanel = forwardRef<ChatHandle, {
                   buttonClass="rounded-lg px-1.5 py-0.5 text-[14px] font-semibold text-ink hover:bg-sunken"
                   options={p.targets.map((t) => ({ value: t.key, label: t.label, group: t.group }))} />
           {working && <div className="px-0.5 text-[11px] text-accent">工作中…</div>}
-          {p.session?.state === "external" && <div className="px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>}
+          {p.session?.state === "external" && (p.session.by === "auto"
+            ? <div className="px-0.5 text-[11px] text-accent">定时任务运行中 · 历史实时同步</div>
+            : <div className="px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>)}
         </div>
-        {isLab && (
+        {con?.capable && !p.viewing && (
+          <div className="flex shrink-0 rounded-lg bg-sunken p-0.5 text-[12px]">
+            {(["chat", "term"] as const).map((t) => (
+              <button key={t} onClick={() => setTab(t)}
+                      className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 ${tab === t ? "bg-panel font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}>
+                {t === "chat" ? "对话" : "终端"}
+                {t === "term" && (
+                  <span title={con.state === "ready" || con.state === "busy" ? "终端常开中" : "终端没开"}
+                        className={`h-1.5 w-1.5 rounded-full ${con.state === "ready" || con.state === "busy" ? "bg-good" : con.state === "held" ? "bg-human" : "bg-line"}`} />
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+        {(isLab || con?.capable) && (
           <div className="relative">
             <button onClick={() => setMenu(!menu)} title="会话"
                     className="grid h-8 w-8 place-items-center rounded-lg text-[16px] leading-none text-muted hover:bg-sunken hover:text-ink">⋯</button>
@@ -332,6 +354,13 @@ export const ChatPanel = forwardRef<ChatHandle, {
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setMenu(false)} />
                 <div className="absolute right-0 top-9 z-40 w-60 rounded-xl bg-panel py-1.5 text-[12.5px] shadow-2xl ring-1 ring-line">
+                  {con?.capable && (
+                    <MenuItem onClick={() => { setMenu(false); api.console(p.sessionKey, !con.enabled).catch(() => {}); }}>
+                      {con.enabled ? "关闭常开终端" : "打开常开终端"}
+                      <small>{con.enabled ? "改回每条消息临时启动一次（这一轮结束后关）" : "一直开着：定时任务、后台监控、/ 命令都能用"}</small>
+                    </MenuItem>
+                  )}
+                  {con?.capable && isLab && <div className="mx-3 my-1 border-t border-line" />}
                   {p.onRotate && <MenuItem onClick={() => { setMenu(false); p.onRotate?.(); }}>开新会话<small>旧会话保留，可随时翻看</small></MenuItem>}
                   {p.onAdopt && <MenuItem onClick={() => { setMenu(false); p.onAdopt?.(); }}>接续已有会话…<small>接着你在终端里开过的会话</small></MenuItem>}
                   {past.length > 0 && <div className="mx-3 my-1 border-t border-line" />}
@@ -353,6 +382,17 @@ export const ChatPanel = forwardRef<ChatHandle, {
         </div>
       )}
 
+      {tab === "term" && (
+        <>
+          {mine.length > 0 && (
+            <div className="shrink-0 space-y-2 px-3 pt-3">
+              {mine.map((a) => <ApprovalCard key={a.id} a={a} who={p.session?.label ?? "秘书"} compact onDecide={(ok) => p.onDecide(a.id, ok)} />)}
+            </div>
+          )}
+          <TerminalView sessionKey={p.sessionKey} info={con} />
+        </>
+      )}
+      {tab === "chat" && <>
       <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4"
            onScroll={(e) => {
              const el = e.currentTarget;
@@ -445,6 +485,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
           </div>
         </div>
       </div>
+      </>}
     </section>
   );
 });
