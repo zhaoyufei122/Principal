@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Approval, Catalog, Command, Msg, SessionInfo } from "../types";
-import { clock, span, tenure, VENDOR_ICON } from "../util";
+import { clock, externalBy, span, tenure, VENDOR_ICON } from "../util";
 import { ApprovalCard } from "./HQ";
 import { fileUrl, upload } from "../api";
 import { ArrowUpIcon, CheckIcon, CopyIcon, FileIcon, MonitorIcon, PaperclipIcon, PhoneIcon, StopIcon, XIcon } from "./icons";
@@ -443,9 +443,10 @@ export const ChatPanel = forwardRef<ChatHandle, {
               第 {on.n} 任 · 在岗 {span(Date.now() / 1000 - on.since)}
             </div>
           )}
-          {p.session?.state === "external" && (p.session.by === "auto"
-            ? <div className="truncate px-0.5 text-[11px] text-accent">定时任务运行中 · 历史实时同步</div>
-            : <div className="truncate px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>)}
+          {p.session?.state === "external" && (() => {
+            const by = externalBy(p.session.by, (k) => p.targets.find((t) => t.key === k)?.label ?? k);
+            return <div className={`truncate px-0.5 text-[11px] ${by.yours ? "text-human" : "text-accent"}`}>{by.text} · 历史实时同步</div>;
+          })()}
         </div>
         {con?.capable && !p.viewing && (
           <div className="flex shrink-0 rounded-lg bg-sunken p-0.5 text-[12px]">

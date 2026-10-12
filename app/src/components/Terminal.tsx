@@ -32,12 +32,21 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
     term.loadAddon(fit);
     term.open(box.current);
     // GPU drawing puts every glyph in its own cell: Chinese (two cells each) and box-drawing lines come from
-    // fallback fonts of other widths, which the default renderer let drift (spaced-out Chinese, short lines)
-    try {
-      const gl = new WebglAddon();
-      gl.onContextLoss(() => gl.dispose());
-      term.loadAddon(gl);
-    } catch { /* no WebGL: the default renderer */ }
+    // fallback fonts of other widths, which the default renderer let drift (spaced-out Chinese, short lines).
+    // A lost GPU context (sleep, driver hiccup) would leave the default renderer in place: make a new one.
+    let losses = 0;
+    let glTimer: ReturnType<typeof setTimeout> | undefined;
+    const gpu = () => {
+      try {
+        const gl = new WebglAddon();
+        gl.onContextLoss(() => {
+          gl.dispose();
+          if (++losses <= 5) glTimer = setTimeout(() => { gpu(); size(true); }, 800);
+        });
+        term.loadAddon(gl);
+      } catch { /* no WebGL: the default renderer */ }
+    };
+    gpu();
     // core answers "which terminal are you?" itself (the CLI runs even with no tab open): stay quiet here
     term.parser.registerCsiHandler({ final: "c" }, () => true);
     term.parser.registerCsiHandler({ prefix: ">", final: "c" }, () => true);
@@ -63,28 +72,61 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    const send = (m: object) => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); };
+    const send = (m: object) => {
+      if (ws?.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(m));
+      return true;
+    };
+    // The CLI draws at the size core last gave its pseudo-terminal. A resize can get lost (sent while the socket
+    // was reconnecting, or measured mid-layout): then it draws at the old width inside a wider box. So core says
+    // what size it has, and this tab corrects it whenever that differs from what the tab shows.
+    let far = { cols: 0, rows: 0 };
     const size = (redraw = false) => {
-      try { fit.fit(); } catch { /* hidden */ }
-      send({ type: "resize", cols: term.cols, rows: term.rows, redraw });
+      if (!box.current?.offsetWidth) return; // hidden: nothing to measure
+      try { fit.fit(); } catch { /* not laid out yet */ }
+      if ((redraw || term.cols !== far.cols || term.rows !== far.rows)
+          && send({ type: "resize", cols: term.cols, rows: term.rows, redraw })) {
+        far = { cols: term.cols, rows: term.rows };
+      }
     };
     const connect = () => {
       ws = new WebSocket(consoleUrl(sessionKey));
       ws.binaryType = "arraybuffer";
       ws.onopen = () => size(true); // the CLI redraws the whole screen at this size
-      ws.onmessage = (m) => { if (m.data instanceof ArrayBuffer) term.write(new Uint8Array(m.data)); };
+      ws.onmessage = (m) => {
+        if (m.data instanceof ArrayBuffer) { term.write(new Uint8Array(m.data)); return; }
+        try {
+          const s = JSON.parse(m.data);
+          if (s.type === "size") { far = { cols: s.cols, rows: s.rows }; size(); }
+        } catch { /* not ours */ }
+      };
       ws.onclose = () => { if (!closed) retry = setTimeout(connect, 1500); };
     };
     connect();
     const input = term.onData((d) => send({ type: "input", data: d }));
-    // dragging a divider fires many resizes; each one makes the CLI redraw, so wait until it settles
-    const ro = new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => size(), 120); });
+    // while a divider is dragged the grid follows at once; the CLI hears the new size at most every 100 ms
+    // (each one makes it redraw), and once more when the drag stops
+    let told = 0;
+    const ro = new ResizeObserver(() => {
+      try { fit.fit(); } catch { /* not laid out yet */ }
+      clearTimeout(resizeTimer);
+      if (Date.now() - told > 100) { told = Date.now(); size(); }
+      else resizeTimer = setTimeout(() => { told = Date.now(); size(); }, 100);
+    });
     ro.observe(box.current);
+    // and a look now and then, for changes no resize event reports (fonts arriving, coming back to the window)
+    const check = setInterval(() => size(), 2000);
+    const onFocus = () => size();
+    window.addEventListener("focus", onFocus);
+    document.fonts?.ready.then(() => size()).catch(() => {});
     term.focus();
     return () => {
       closed = true;
       clearTimeout(retry);
       clearTimeout(resizeTimer);
+      clearTimeout(glTimer);
+      clearInterval(check);
+      window.removeEventListener("focus", onFocus);
       ro.disconnect();
       input.dispose();
       ws?.close();

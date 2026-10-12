@@ -972,7 +972,8 @@ class Consoles:
         return _decision(ok, "用户没有同意。" if via != "timeout" else "10 分钟内没人回应，按拒绝处理。")
 
     # ---- terminal tabs in the APP ----
-    def _broadcast(self, key: str, data: bytes):
+    def _broadcast(self, key: str, data: bytes | dict):
+        """Output (bytes) to every open tab of this terminal; a dict goes as a text frame (its size, say)."""
         for q in list(self.clients.get(key, ())):
             try:
                 q.put_nowait(data)
@@ -985,10 +986,12 @@ class Consoles:
         self.clients.setdefault(key, set()).add(q)
         if c := self.live.get(key):
             await sock.send_bytes(c.replay())
+            await sock.send_text(json.dumps({"type": "size", "cols": c.cols, "rows": c.rows}))
 
         async def pump():
             while True:
-                await sock.send_bytes(await q.get())
+                item = await q.get()
+                await (sock.send_bytes(item) if isinstance(item, bytes) else sock.send_text(json.dumps(item)))
 
         async def listen():
             while True:
@@ -1007,6 +1010,8 @@ class Consoles:
                         c.resize(c.cols, c.rows - 1)  # same size: nudge it so it draws the whole screen afresh
                         await asyncio.sleep(0.08)
                         c.resize(c.cols, c.rows + 1)
+                    # every tab learns the size the CLI now draws at; one that shows a different size says so
+                    self._broadcast(key, {"type": "size", "cols": c.cols, "rows": c.rows})
                 elif m.get("type") == "start":
                     self.notes.pop(key, None)
                     if not self.wanted(key):

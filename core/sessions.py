@@ -13,7 +13,7 @@ from typing import Awaitable, Callable
 from core.agents.base import Adapter, TurnResult
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
-from core.history import busy_elsewhere, native, native_path
+from core.history import busy_elsewhere, driven_by, native, native_path
 
 log = logging.getLogger("sessions")
 
@@ -77,6 +77,7 @@ class SessionManager:
         self.turn_started: dict[str, float] = {}         # when the running turn began (APP de-duplicates live vs file)
         self.brief_for: Callable[[str], str | None] = lambda key: None  # role briefing for a fresh session
         self.on_turn: list[TurnHook] = []                 # called after every turn (relay, labs)
+        self.on_external: list[Callable[[str, bool, str], None]] = []  # a turn from outside began / ended (labs)
         self.network_check: Callable[[], None] = lambda: None  # set by main: restart the proxy if it is down
         self.external: dict[str, bool] = {}   # a turn is running outside Principal (you, in a terminal)
         self.external_by: dict[str, str] = {} # terminal (you) | auto (a scheduled task in an always-on terminal)
@@ -421,12 +422,22 @@ class SessionManager:
         else:
             busy = await asyncio.to_thread(busy_elsewhere, spec["provider"], path)
         if busy != self.external.get(key, False):
+            by = self.external_by.get(key, "terminal")
+            if busy:  # you in a terminal of your own, or another role driving this session with its CLI directly
+                driver = await asyncio.to_thread(driven_by, spec["session_id"])
+                by = f"role:{driver}" if driver and driver != key and driver in self.specs else "terminal"
             self.external[key] = busy
-            self.external_by[key] = "terminal"
+            self.external_by[key] = by
             self.state[key] = "external" if busy else "idle"
-            self.bus.publish("session_state", key=key, state=self.state[key], by="terminal", started=None)
+            self.bus.publish("session_state", key=key, state=self.state[key], by=by, started=None)
             if not busy:
                 self.bus.publish("history_changed", key=key)
+                self.external_by.pop(key, None)
+            for hook in list(self.on_external):
+                try:
+                    hook(key, busy, by)
+                except Exception:
+                    log.exception("external hook failed for %s", key)
 
     def cancel(self, key: str) -> bool:
         proc = self.procs.get(key)

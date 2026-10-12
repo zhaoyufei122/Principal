@@ -77,3 +77,10 @@ export function span(seconds: number): string {
   if (seconds < 86400 * 2) return `${Math.round(seconds / 3600)} 小时`;
   return `${Math.round(seconds / 86400)} 天`;
 }
+
+/** Who is running a session from outside Principal, for its card and header. */
+export function externalBy(by: string | null | undefined, titleOf: (key: string) => string): { text: string; yours: boolean } {
+  if (by?.startsWith("role:")) return { text: `${titleOf(by.slice(5))} 在直接调用它`, yours: false };
+  if (by === "auto") return { text: "定时任务运行中", yours: false };
+  return { text: "你在终端里用它", yours: true };
+}

@@ -9,6 +9,7 @@ turned back into sources. Files can be tens of MB, so each is parsed once and th
 """
 
 import json
+import os
 import re
 import time
 from datetime import datetime
@@ -336,3 +337,23 @@ def busy_elsewhere(provider: str, path: Path) -> bool:
                 return idle_for < 7200
         return False
     return idle_for < 30  # kimi: no clear end marker, go by quiet time
+
+
+def driven_by(session_id: str) -> str | None:
+    """The role whose always-on terminal started the process now running this session from outside Principal (a PI
+    calling `codex exec resume <id>` itself, say). Such a process inherits LAB_SESSION_KEY however it was detached;
+    None when the process is not found or carries no role (you, in a terminal of your own)."""
+    me, sid = os.getpid(), session_id.encode()
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit() or int(d.name) == me:
+            continue
+        try:
+            if sid not in (d / "cmdline").read_bytes():
+                continue
+            env = (d / "environ").read_bytes()
+        except OSError:
+            continue
+        for kv in env.split(b"\0"):
+            if kv.startswith(b"LAB_SESSION_KEY="):
+                return kv.split(b"=", 1)[1].decode(errors="replace") or None
+    return None

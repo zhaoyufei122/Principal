@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import type { Catalog, Lab, LabRow, Role, Run, Task } from "../types";
-import { clock, VENDOR_ICON } from "../util";
+import { clock, externalBy, VENDOR_ICON } from "../util";
 import { LockIcon, PlusIcon, RefreshIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { NewPersonModal } from "./NewPerson";
@@ -163,13 +163,14 @@ export function AdoptModal({ lab, role, onClose }: { lab: string; role: Role; on
 
 // ------------------------------------------------------------------ lab view
 
-function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRemove }: {
-  role: Role; catalog: Catalog; selected: boolean; activity: string | null;
+function RoleCard({ role, catalog, selected, activity, titleOf, onSelect, onRotate, onRemove }: {
+  role: Role; catalog: Catalog; selected: boolean; activity: string | null; titleOf: (key: string) => string;
   onSelect: () => void; onRotate: () => void; onRemove?: () => void;
 }) {
   const working = role.state === "working";
   const external = role.state === "external";
-  const yours = external && role.by !== "auto"; // amber only when it is you at the terminal
+  const by = externalBy(role.by, titleOf);
+  const yours = external && by.yours; // amber only when it is you at the terminal
   return (
     <div onClick={onSelect}
          className={`group relative w-[210px] cursor-pointer rounded-2xl border bg-panel p-3.5 shadow-card transition ${selected ? "border-accent ring-2 ring-accent/30" : "border-line hover:border-accent/40"}`}>
@@ -188,7 +189,7 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
       </div>
       <div className="mt-2 truncate text-[11.5px] text-ink2" title={role.duty}>
         {working ? <span className="text-accent">{activity ?? "工作中…"}</span>
-          : external ? (yours ? <span className="text-human">你在终端里用它</span> : <span className="text-accent">定时任务运行中</span>)
+          : external ? <span className={yours ? "text-human" : "text-accent"}>{by.text}</span>
           : role.duty || "—"}
       </div>
       <div className="absolute right-2 top-2 hidden gap-0.5 group-hover:flex">
@@ -407,7 +408,8 @@ function RunList({ lab, runs }: { lab: string; runs: Run[] }) {
 
 function Feed({ rows }: { rows: LabRow[] }) {
   const verb: Record<string, string> = { ask: "问", reply: "答", assign: "派任务", task_done: "交回任务", tell: "留言", report: "上报", note: "记下决定", user: "你的指示",
-                                         run: "开始后台运行", run_done: "后台运行结束", run_stop: "停止后台运行", accept: "验收通过", reject: "验收退回" };
+                                         run: "开始后台运行", run_done: "后台运行结束", run_stop: "停止后台运行", accept: "验收通过", reject: "验收退回",
+                                         direct: "直接调用（没经过 lab）", direct_reply: "答（直接调用）" };
   if (!rows.length) return <div className="py-8 text-center text-[12.5px] text-muted">岗位之间的每一次沟通都会记在这里。</div>;
   return (
     <div className="space-y-2.5">
@@ -440,6 +442,7 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
   const [tab, setTab] = useState<"tasks" | "feed" | "runs">("feed");
   const running = runs.filter((r) => r.status === "running").length;
   const pi = lab.roles.find((r) => r.kind === "pi")!;
+  const titleOf = (k: string) => lab.roles.find((r) => r.key === k)?.title ?? (k === "secretary" ? "秘书" : k.split(":").pop() ?? k);
   const reviewers = lab.roles.filter((r) => r.kind === "reviewer");
   const workers = lab.roles.filter((r) => r.kind === "worker");
   const [replacing, setReplacing] = useState<Role | null>(null);
@@ -448,7 +451,7 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
     if (confirm(`把「${r.title}」移出实验室？\n它的对话记录会保留在 data/ 里。`)) api.removeRole(lab.id, r.id);
   };
   const card = (r: Role) => (
-    <RoleCard key={r.id} role={r} catalog={catalog} selected={target === r.key} activity={activity[r.key] ?? null}
+    <RoleCard titleOf={titleOf} key={r.id} role={r} catalog={catalog} selected={target === r.key} activity={activity[r.key] ?? null}
               onSelect={() => onSelect(r.key)} onRotate={() => rotate(r)} onRemove={r.kind === "pi" ? undefined : () => remove(r)} />
   );
 

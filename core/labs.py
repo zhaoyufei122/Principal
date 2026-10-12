@@ -125,6 +125,7 @@ class Labs:
         self.runs = None       # core.runs.Runs, set in main
         self.protect = None    # core.protect.Protect, set in main
         self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
+        sessions.on_external.append(self.external_turn)
         for entry in read_json(REGISTRY, {"labs": []})["labs"]:
             lab = read_json(Path(entry["path"]) / ".lab/lab.json", None)
             if lab:
@@ -294,7 +295,9 @@ class Labs:
         ]
         if role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
-                         '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。')
+                         '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。'
+                         '找本实验室的成员（包括复核）只用 `lab` 命令，不要自己用 codex、claude 等命令去 resume 成员的会话：'
+                         '那样这次沟通不会记进动态、排不上队，两边同时写一个会话还会冲突。`lab ask` 用的就是对方一直延续的那个会话。')
             if role["kind"] != "reviewer":
                 lines.append('训练、评测、数据处理这类长任务用 `lab run "<命令>" --name <名字>` 在后台跑：它不跟着这一轮结束，'
                              '断网或 APP 关了也继续，结束后结果自动作为新消息交回给你。不要在这一轮里干等长任务。'
@@ -371,6 +374,28 @@ class Labs:
         self.log(lab, {"kind": "user", "to": role["title"], "text": text})
         if role_id != "pi":
             self._tell_pi(lab, f"用户直接给 {role_id}（{role['title']}）下了指示：{text}")
+
+    def external_turn(self, key: str, busy: bool, by: str):
+        """Another role drove this member's session with its CLI directly, bypassing `lab`: still in the feed."""
+        if not by.startswith("role:"):
+            return
+        parsed = parse_key(key)
+        if not parsed or parsed[0] not in self.labs:
+            return
+        lab = self.labs[parsed[0]]
+        try:
+            member = self.role(lab, parsed[1])["title"]
+        except LabError:
+            return
+        caller = self._title(by[5:])
+        rows = self.sessions.history(key, limit=20)
+        want = "user" if busy else "assistant"
+        last = next((r for r in reversed(rows) if r.get("role") == want), None)
+        text = (last or {}).get("text", "").strip()[:4000] or "（没读到内容）"
+        if busy:
+            self.log(lab, {"kind": "direct", "from": caller, "to": member, "text": text})
+        else:
+            self.log(lab, {"kind": "direct_reply", "from": member, "to": caller, "text": text})
 
     def terminal_prompt(self, key: str, text: str):
         """You typed to a role in its always-on terminal: the lab's feed and the PI should know, as with the APP."""
