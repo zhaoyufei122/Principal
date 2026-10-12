@@ -1,4 +1,4 @@
-import type { Account, Approval, Catalog, Lab, LabRow, Msg, SessionInfo, Task } from "./types";
+import type { Account, Approval, Catalog, Lab, LabRow, Msg, Run, SessionInfo, Task } from "./types";
 
 export type State = {
   accounts: Account[];
@@ -13,6 +13,7 @@ export type State = {
   catalog: Catalog;
   labRows: Record<string, LabRow[]>;
   labTasks: Record<string, Task[]>;
+  labRuns: Record<string, Run[]>;
   turns: Record<string, Live>; // the turn in progress per session, built from streamed events
 };
 
@@ -32,6 +33,7 @@ export const initialState: State = {
   catalog: {},
   labRows: {},
   labTasks: {},
+  labRuns: {},
   turns: {},
 };
 
@@ -45,6 +47,7 @@ export type Action =
   | { type: "catalog"; catalog: Catalog }
   | { type: "labRows"; lab: string; rows: LabRow[] }
   | { type: "labTasks"; lab: string; tasks: Task[] }
+  | { type: "labRuns"; lab: string; runs: Run[] }
   | { type: "event"; event: any };
 
 const base = (p?: string) => (p ? p.split("/").pop() || p : "");
@@ -264,6 +267,8 @@ export function reducer(s: State, a: Action): State {
       return { ...s, labRows: { ...s.labRows, [a.lab]: a.rows } };
     case "labTasks":
       return { ...s, labTasks: { ...s.labTasks, [a.lab]: a.tasks } };
+    case "labRuns":
+      return { ...s, labRuns: { ...s.labRuns, [a.lab]: a.runs } };
     case "event":
       return onEvent(s, a.event);
   }
@@ -293,6 +298,8 @@ function onEvent(s: State, e: any): State {
       return { ...s, labRows: { ...s.labRows, [e.lab]: [...(s.labRows[e.lab] ?? []), e.row] } };
     case "lab_tasks":
       return { ...s, labTasks: { ...s.labTasks, [e.lab]: e.tasks } };
+    case "lab_runs":
+      return { ...s, labRuns: { ...s.labRuns, [e.lab]: e.runs } };
     case "agent_event": {
       const line = describe(e.event) ?? describeCodex(e.event);
       const turns = { ...s.turns, [e.key]: liveStep(s.turns[e.key], e.event) };

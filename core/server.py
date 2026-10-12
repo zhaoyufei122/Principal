@@ -17,6 +17,7 @@ from core.accounts import Accounts
 from core.approvals import Approvals
 from core.config import DATA
 from core.console import Consoles
+from core.runs import Runs
 from core.labs import LabError, Labs, parse_key
 from core.providers import catalog
 from core.bus import EventBus
@@ -34,6 +35,7 @@ class Ctx:
     accounts: Accounts
     labs: Labs
     consoles: Consoles
+    runs: Runs
 
 
 class ApprovalIn(BaseModel):
@@ -117,6 +119,22 @@ class ConsoleIn(BaseModel):
     on: bool
 
 
+class VerdictIn(BaseModel):
+    text: str = ""
+
+
+class ProtectIn(BaseModel):
+    path: str
+    on: bool = True
+
+
+class UndoIn(BaseModel):
+    lab: str
+    before: str
+    after: str
+    paths: list[str] | None = None
+
+
 class HookIn(BaseModel):
     key: str
     cid: str
@@ -139,6 +157,11 @@ class LabCmd(BaseModel):
     target: str = ""
     text: str = ""
     ticket: str = ""
+    cwd: str = ""       # lab run: where the agent was
+    name: str = ""      # lab run: a short name
+    run: int = 0        # lab run-log / run-stop
+    lines: int = 60
+    check: str = ""     # lab assign --check: what the result must satisfy
 
 
 def create_app(ctx: Ctx) -> FastAPI:
@@ -282,6 +305,19 @@ def create_app(ctx: Ctx) -> FastAPI:
             ctx.sessions.add_note(key, f"你接替了上一任（{old}）。它留给你的交接摘要：\n{summary}")
         return {"ok": True, "handoff": bool(summary)}
 
+    # ---- checkpoints (core/checkpoints.py): undo what a turn changed ----
+    @app.post("/api/checkpoints/undo", dependencies=[Depends(auth)])
+    async def checkpoint_undo(body: UndoIn):
+        from core.checkpoints import CheckpointError
+        try:
+            r = await ctx.sessions.checkpoints.undo(body.lab, body.before, body.after, body.paths)
+        except CheckpointError as e:
+            raise HTTPException(400, f"撤销失败：{e}")
+        lab = ctx.labs.get(body.lab)
+        ctx.labs.log(lab, {"kind": "system", "text": f"你撤销了 {len(r['undone'])} 个文件的改动"
+                                                     + (f"，{len(r['kept'])} 个之后又被改过，没动" if r["kept"] else "")})
+        return r
+
     # ---- always-on terminals (core/console.py) ----
     @app.post("/api/sessions/{key}/console", dependencies=[Depends(auth)])
     async def console_toggle(key: str, body: ConsoleIn):
@@ -366,9 +402,33 @@ def create_app(ctx: Ctx) -> FastAPI:
     async def lab_transcript(lab_id: str, limit: int = 200):
         return ctx.labs.transcript(lab_id, limit)
 
+    @app.get("/api/labs/{lab_id}/runs", dependencies=[Depends(auth)])
+    async def lab_runs(lab_id: str):
+        return ctx.runs.listing(lab_id)
+
+    @app.get("/api/labs/{lab_id}/runs/{rid}/log", dependencies=[Depends(auth)])
+    async def lab_run_log(lab_id: str, rid: int, lines: int = 200):
+        return {"text": ctx.runs.log_tail(lab_id, rid, lines)}
+
+    @app.post("/api/labs/{lab_id}/runs/{rid}/stop", dependencies=[Depends(auth)])
+    async def lab_run_stop(lab_id: str, rid: int):
+        return ctx.runs.stop(lab_id, rid, "你")
+
     @app.get("/api/labs/{lab_id}/tasks", dependencies=[Depends(auth)])
     async def lab_tasks(lab_id: str):
-        return ctx.labs.tasks(lab_id)
+        return ctx.labs.tasks_view(lab_id)
+
+    @app.post("/api/labs/{lab_id}/tasks/{tid}/{verdict}", dependencies=[Depends(auth)])
+    async def lab_task_verdict(lab_id: str, tid: int, verdict: str, body: VerdictIn):
+        if verdict == "accept":
+            return ctx.labs.accept("user", lab_id, tid, body.text)
+        if verdict == "reject":
+            return ctx.labs.reject("user", lab_id, tid, body.text)
+        raise HTTPException(404, "accept 或 reject")
+
+    @app.post("/api/labs/{lab_id}/protect", dependencies=[Depends(auth)])
+    async def lab_protect(lab_id: str, body: ProtectIn):
+        return await (ctx.labs.protect.add if body.on else ctx.labs.protect.remove)(lab_id, body.path)
 
     # ---- `lab` commands run by agents (bin/lab) ----
     @app.post("/api/lab/{cmd}", dependencies=[Depends(auth)])
@@ -381,11 +441,25 @@ def create_app(ctx: Ctx) -> FastAPI:
         if cmd == "result":
             return await L.wait(body.ticket)
         if cmd == "assign":
-            return L.assign(c, body.target, body.text, body.chain)
+            return L.assign(c, body.target, body.text, body.chain, body.check)
+        if cmd in ("accept", "reject"):  # target: <编号>, or <实验室>/<编号> for the secretary
+            lab_part, _, num = body.target.rpartition("/")
+            lab_id = next((l["id"] for l in L.labs.values() if lab_part in (l["id"], l["name"])), lab_part) if lab_part else None
+            if not num.lstrip("#").isdigit():
+                raise HTTPException(400, f"用法：lab {cmd} <任务编号>")
+            return (L.accept if cmd == "accept" else L.reject)(c, lab_id, int(num.lstrip("#")), body.text)
         if cmd == "tell":
             return L.tell(c, body.target, body.text)
         if cmd == "report":
             return L.report(c, body.text)
+        if cmd == "run":
+            return await ctx.runs.start(c, body.text, body.cwd, body.name)
+        if cmd == "runs":
+            return ctx.runs.summary(c)
+        if cmd == "run-log":
+            return {"text": ctx.runs.log_tail(ctx.runs.lab_of(c)["id"], body.run, body.lines) or "（还没有输出）"}
+        if cmd == "run-stop":
+            return ctx.runs.stop(ctx.runs.lab_of(c)["id"], body.run, L._title(c))
         if cmd == "note":
             return L.note(c, body.text)
         if cmd in ("status", "labs"):

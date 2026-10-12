@@ -169,7 +169,55 @@ function Lightbox({ src, onClose }: { src: string; onClose: () => void }) {
   );
 }
 
+const CHANGE: Record<string, [string, string]> = { A: ["新增", "text-good"], M: ["修改", "text-accent"], D: ["删除", "text-critical"] };
+
+/** What a turn changed in the lab's files: measured by Principal before and after the turn, and undoable. */
+function Changes({ m }: { m: Msg }) {
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  const files = m.files ?? [];
+  const add = files.reduce((n, f) => n + (f.add ?? 0), 0);
+  const del = files.reduce((n, f) => n + (f.del ?? 0), 0);
+  const undo = async () => {
+    if (!m.lab || !m.before || !m.after) return;
+    if (!confirm(`把这 ${m.count} 个文件恢复到这一轮开始前的样子？\n这一轮之后又被改过的文件不会动。撤销前会先记录一次，撤销本身也能找回。`)) return;
+    try {
+      const r = await api.undo(m.lab, m.before, m.after);
+      setDone(`已撤销 ${r.undone.length} 个文件${r.kept.length ? `；${r.kept.length} 个之后又被改过，没动` : ""}`);
+    } catch (e) { setDone(String((e as Error).message ?? e)); }
+  };
+  return (
+    <div className="text-[12px] text-muted">
+      <button onClick={() => setOpen(!open)} className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-sunken hover:text-ink2">
+        <span className={`transition-transform ${open ? "rotate-90" : ""}`}>▸</span>
+        <FileIcon className="h-3.5 w-3.5 shrink-0" />
+        <span>改动了 {m.count} 个文件</span>
+        {(add > 0 || del > 0) && <span className="font-mono text-[11px]"><span className="text-good">+{add}</span> <span className="text-critical">−{del}</span></span>}
+      </button>
+      {open && (
+        <div className="ml-[7px] mt-1 space-y-1 border-l border-line pl-3">
+          {files.map((f) => (
+            <div key={f.path} className="flex items-center gap-2 font-mono text-[11px]">
+              <span className={`w-7 shrink-0 font-sans ${CHANGE[f.status]?.[1]}`}>{CHANGE[f.status]?.[0] ?? f.status}</span>
+              <span className="min-w-0 flex-1 truncate text-ink2" title={f.path}>{f.path}</span>
+              {f.add !== null && <span className="shrink-0"><span className="text-good">+{f.add}</span> <span className="text-critical">−{f.del}</span></span>}
+            </div>
+          ))}
+          {(m.count ?? 0) > files.length && <div className="text-[11px]">…一共 {m.count} 个</div>}
+          {!!m.concurrent?.length && <div className="text-[11px]">这段时间 {m.concurrent.join("、")} 也在干活，可能包含它们的改动。</div>}
+          <div className="flex items-center gap-2 pt-0.5 text-[11px]">
+            <span>Principal 对比这一轮前后的文件得出</span>
+            {done ? <span className="text-ink2">· {done}</span>
+              : <button onClick={undo} className="rounded-full px-2 py-px text-critical ring-1 ring-critical/40 hover:bg-critical/10">撤销这些改动</button>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Message({ m, onOpen }: { m: Msg; onOpen: (src: string) => void }) {
+  if (m.role === "changes") return <Changes m={m} />;
   if (m.role === "user") {
     const fromAgent = m.via === "lab"; // another role talking to this one
     const Icon = m.via === "telegram" ? PhoneIcon : MonitorIcon;

@@ -73,7 +73,8 @@ def full_record(r) -> str:
     final = (r.text or "").strip()
     said = [t.strip() for t in r.extra.get("texts", []) if t.strip() and t.strip() != final]
     acts = r.extra.get("actions", [])
-    if not (said or acts):
+    changes = r.extra.get("changes")
+    if not (said or acts or changes):
         return body
     parts = [body, "——\n（上面是对方最后的回复。下面是这一轮的完整过程，供你核对；转告时以实际做过的操作为准。）"]
     if said:
@@ -85,6 +86,15 @@ def full_record(r) -> str:
         if len(acts) > 60:
             lines.append(f"- …还有 {len(acts) - 60} 项")
         parts.append("它实际做过的操作（✓ 成功，✗ 失败）：\n" + "\n".join(lines))
+    if changes:
+        word = {"A": "新增", "M": "修改", "D": "删除"}
+        lines = [f"- {word.get(f['status'], f['status'])} {f['path']}"
+                 + (f"（+{f['add']} −{f['del']}）" if f.get("add") is not None else "") for f in changes["files"][:60]]
+        if changes["count"] > 60:
+            lines.append(f"- …一共 {changes['count']} 个文件")
+        if changes.get("concurrent"):
+            lines.append(f"（这段时间 {'、'.join(changes['concurrent'])} 也在干活，上面可能包含它们的改动。）")
+        parts.append("项目文件的实际改动（Principal 对比这一轮前后的文件得出，不依赖它自己的说法）：\n" + "\n".join(lines))
     return "\n\n".join(parts)
 
 
@@ -111,6 +121,9 @@ class Labs:
         self.tickets: dict[str, asyncio.Future] = {}
         self.waits_on: dict[str, str] = {}  # caller -> target while a `lab ask` blocks the caller
         self._bg: set[asyncio.Task] = set()
+        self.runs = None       # core.runs.Runs, set in main
+        self.protect = None    # core.protect.Protect, set in main
+        self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
         for entry in read_json(REGISTRY, {"labs": []})["labs"]:
             lab = read_json(Path(entry["path"]) / ".lab/lab.json", None)
             if lab:
@@ -287,9 +300,21 @@ class Labs:
         if role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
                          '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。')
+            if role["kind"] != "reviewer":
+                lines.append('训练、评测、数据处理这类长任务用 `lab run "<命令>" --name <名字>` 在后台跑：它不跟着这一轮结束，'
+                             '断网或 APP 关了也继续，结束后结果自动作为新消息交回给你。不要在这一轮里干等长任务。'
+                             '`lab runs` 看列表，`lab run-log <编号>` 看日志，`lab run-stop <编号>` 停止。'
+                             '需要 conda 环境时写 `conda run --no-capture-output -n <环境> <命令>`。')
         else:
             lines.append("你在沙箱里运行，没有 `lab` 命令。直接回复即可，你的回复会自动交回给提问的人。")
         lines.append(PI_RULES if role["kind"] == "pi" else ROLE_RULES[role["kind"]])
+        if role["kind"] == "pi" and role["provider"] in ("claude", "agy", "deepseek", "kimi"):
+            lines.append('派任务时可以写验收标准：`lab assign <成员> "<任务>" --check "<标准>"`。带标准的任务做完会进入"待验收"，'
+                         '你核对后用 `lab accept <编号>` 通过，或 `lab reject <编号> "<原因>"` 退回重做。科研实验尽量写清：保留基线、'
+                         '评测条件一致、记录配置和日志、结论能追到真实的运行记录。')
+        if lab.get("protected"):
+            lines.append("这些文件夹是只读的（用户保护的原始数据）：" + "、".join(lab["protected"])
+                         + "。不要修改、移动、删除里面的东西，也不要改它们的权限；确实需要时用 `lab report` 请示用户。")
         lines.append("你最后一段回复会交给提问或派任务的人，中途的话别人不一定看到：把这一轮做了什么、"
                      "删了或改了什么、结果如何，在最后完整写一遍。")
         lines.append("消息开头的标签说明来源：[来自 …] 是其他成员；[用户直接指示 · 最高优先级] 是用户本人，优先执行。")
@@ -313,8 +338,12 @@ class Labs:
         return read_json(Path(self.get(lab_id)["path"]) / ".lab/tasks.json", [])
 
     def _save_tasks(self, lab: dict, tasks: list[dict]):
-        write_json(Path(lab["path"]) / ".lab/tasks.json", tasks)
-        self.bus.publish("lab_tasks", lab=lab["id"], tasks=tasks)
+        write_json(Path(lab["path"]) / ".lab/tasks.json", [{k: v for k, v in t.items() if k != "waiting"} for t in tasks])
+        self.bus.publish("lab_tasks", lab=lab["id"], tasks=self.tasks_view(lab["id"]))
+
+    def _tell_all(self, lab: dict, text: str):
+        for r in lab["roles"]:
+            self.sessions.add_note(key_of(lab["id"], r["id"]), text)
 
     def _tell_pi(self, lab: dict, text: str):
         """A notice the PI sees at the start of its next turn, without spending a turn now."""
@@ -334,7 +363,8 @@ class Labs:
                               "session_id": spec.get("session_id"),
                               "past_sessions": spec.get("past_sessions", [])})
             out.append({"id": lab["id"], "name": lab["name"], "path": lab["path"], "created": lab.get("created"),
-                        "roles": roles, "open_tasks": sum(t["status"] in ("todo", "doing") for t in tasks)})
+                        "roles": roles, "open_tasks": sum(t["status"] in ("todo", "doing", "review") for t in tasks),
+                        "protected": lab.get("protected", [])})
         return out
 
     # ---------------------------------------------------------------- user → role (intervention)
@@ -446,39 +476,130 @@ class Labs:
         self.tickets.pop(ticket, None)
         return {"done": True, "text": full_record(r)}
 
-    def assign(self, caller: str, target: str, text: str, chain: list[str]) -> dict:
+    def assign(self, caller: str, target: str, text: str, chain: list[str], check: str = "") -> dict:
         lab, role, tkey = self._resolve(caller, target)
         self._check_chain(caller, tkey, [])  # async: the caller is not blocked, so no deadlock
         _, who = self._who(caller)
         tasks = self.tasks(lab["id"])
         tid = max((t["id"] for t in tasks), default=0) + 1
         task = {"id": tid, "title": text.strip().splitlines()[0][:80], "detail": text, "owner": role["id"],
-                "by": caller, "by_label": who, "status": "doing", "created": time.time(), "result": None}
+                "by": caller, "by_label": who, "status": "doing", "created": time.time(), "result": None,
+                "criteria": check.strip() or None}
         tasks.append(task)
         self._save_tasks(lab, tasks)
-        fut = self.sessions.submit(tkey, f"{text}\n\n（做完直接回复结果，会自动交回给 {who}。）", via="lab",
-                                   label=f"任务 #{tid} · 来自 {who}")
-        self.log(lab, {"kind": "assign", "from": self._title(caller), "to": role["title"], "task": tid, "text": text})
+        crit = f"\n\n验收标准（做完会按这个核对）：\n{task['criteria']}" if task["criteria"] else ""
+        self._send_task(lab, role, task, caller, f"{text}{crit}\n\n（做完直接回复结果，会自动交回给 {who}。）",
+                        f"任务 #{tid} · 来自 {who}")
+        self.log(lab, {"kind": "assign", "from": self._title(caller), "to": role["title"], "task": tid,
+                       "text": text + (f"\n验收标准：{task['criteria']}" if task["criteria"] else "")})
+        return {"task": tid, "text": f"已把任务 #{tid} 交给 {role['id']}（{role['title']}）。做完后结果会作为新消息交回给你"
+                                     + ("，带了验收标准，交回后先进入待验收。" if task["criteria"] else "。")}
+
+    def _send_task(self, lab: dict, role: dict, task: dict, caller: str, text: str, label: str):
+        fut = self.sessions.submit(key_of(lab["id"], role["id"]), text, via="lab", label=label)
+
         def done(f):
             t = asyncio.get_running_loop().create_task(self._task_done(lab, role, task, caller, f))
             self._bg.add(t)
             t.add_done_callback(self._bg.discard)
         fut.add_done_callback(done)
-        return {"task": tid, "text": f"已把任务 #{tid} 交给 {role['id']}（{role['title']}）。做完后结果会作为新消息交回给你。"}
+
+    def _task(self, lab: dict, tid: int) -> tuple[list[dict], dict]:
+        tasks = self.tasks(lab["id"])
+        for t in tasks:
+            if t["id"] == tid:
+                return tasks, t
+        raise LabError(f"「{lab['name']}」没有任务 #{tid}")
+
+    def _may_verify(self, caller: str, lab: dict, task: dict):
+        if caller in ("user", task["by"], key_of(lab["id"], "pi"), SECRETARY):
+            return
+        raise LabError(f"任务 #{task['id']} 由派任务的人（{task['by_label']}）或 PI 验收")
+
+    def accept(self, caller: str, lab_id: str | None, tid: int, text: str = "") -> dict:
+        lab = self.get(lab_id) if lab_id else self._who(caller)[0]
+        if lab is None:
+            raise LabError("秘书验收时要写 <实验室>/<编号>")
+        tasks, task = self._task(lab, tid)
+        self._may_verify(caller, lab, task)
+        if task["status"] not in ("review", "doing", "failed"):
+            raise LabError(f"任务 #{tid} 现在是「{task['status']}」，不用验收")
+        who = "你" if caller == "user" else self._title(caller)
+        task.update(status="done", accepted_by=who, accepted=time.time(), verdict=text.strip() or None)
+        self._save_tasks(lab, tasks)
+        self.log(lab, {"kind": "accept", "from": who, "task": tid, "text": text.strip() or task["title"]})
+        if caller == "user" and task["by"] in self.sessions.specs:
+            self.sessions.add_note(task["by"], f"用户验收通过了任务 #{tid}（{task['title']}）。{text.strip()}")
+        return {"text": f"任务 #{tid} 验收通过。"}
+
+    def reject(self, caller: str, lab_id: str | None, tid: int, text: str) -> dict:
+        lab = self.get(lab_id) if lab_id else self._who(caller)[0]
+        if lab is None:
+            raise LabError("秘书退回任务时要写 <实验室>/<编号>")
+        if not text.strip():
+            raise LabError('退回要写原因：lab reject <编号> "<原因>"')
+        tasks, task = self._task(lab, tid)
+        self._may_verify(caller, lab, task)
+        role = self.role(lab, task["owner"])
+        who = "你" if caller == "user" else self._title(caller)
+        task.update(status="doing", rejected=(task.get("rejected") or 0) + 1, verdict=text.strip())
+        self._save_tasks(lab, tasks)
+        self.log(lab, {"kind": "reject", "from": who, "to": role["title"], "task": tid, "text": text.strip()})
+        crit = f"\n验收标准：{task['criteria']}" if task.get("criteria") else ""
+        label = "用户" if caller == "user" else task["by_label"]
+        self._send_task(lab, role, task, task["by"],
+                        f"任务 #{tid}（{task['title']}）没有通过验收。\n原因：{text.strip()}{crit}\n\n"
+                        f"请改好后直接回复结果，会再交回给 {task['by_label']} 验收。", f"任务 #{tid} 退回 · 来自 {label}")
+        return {"text": f"已把任务 #{tid} 退回给 {role['id']}（{role['title']}）。"}
+
+    def tasks_view(self, lab_id: str) -> list[dict]:
+        """The task board with what each open task is waiting for, read from core's own state."""
+        lab = self.get(lab_id)
+        tasks = self.tasks(lab_id)
+        pending = {a["info"].get("session_key") for a in (self.approvals.listing() if self.approvals else [])}
+        runs = [r for r in (self.runs.listing(lab_id) if self.runs else []) if r["status"] == "running"]
+        for t in tasks:
+            if t["status"] == "review":
+                t["waiting"] = f"等 {t['by_label'].split(' · ')[-1]} 验收"
+                continue
+            if t["status"] != "doing":
+                continue
+            key = key_of(lab_id, t["owner"])
+            mine = [r for r in runs if r["by"] == key]
+            if key in pending:
+                t["waiting"] = "等你批准"
+            elif key in self.waits_on:
+                t["waiting"] = f"在等 {self._title(self.waits_on[key])} 回复"
+            elif self.sessions.state.get(key) == "working":
+                t["waiting"] = "正在做"
+            elif mine:
+                t["waiting"] = "后台运行 " + "、".join(f"#{r['id']}" for r in mine) + " 进行中"
+            elif self.sessions.busy(key):
+                t["waiting"] = "排队中"
+            elif self.sessions.external.get(key):
+                t["waiting"] = "终端里有别的事在做"
+        return tasks
 
     async def _task_done(self, lab: dict, role: dict, task: dict, caller: str, fut: asyncio.Future):
         r = fut.result()
         tasks = self.tasks(lab["id"])
+        review = False
         for t in tasks:
             if t["id"] == task["id"]:
-                t.update(status="done" if r.ok else ("cancelled" if r.extra.get("cancelled") else "failed"),
+                review = r.ok and bool(t.get("criteria"))
+                t.update(status="review" if review else "done" if r.ok else ("cancelled" if r.extra.get("cancelled") else "failed"),
                          finished=time.time(), result=(r.text if r.ok else r.error)[:4000])
+                task = t
         self._save_tasks(lab, tasks)
         self.log(lab, {"kind": "task_done", "from": role["title"], "to": self._title(caller), "task": task["id"], "ok": r.ok,
                        "text": r.text if r.ok else r.error})
         if caller in self.sessions.specs:
-            status = "完成" if r.ok else "没有完成"
-            self.sessions.submit(caller, full_record(r), via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
+            status = "待验收" if review else "完成" if r.ok else "没有完成"
+            text = full_record(r)
+            if review:
+                text += (f"\n\n——\n这个任务带了验收标准：\n{task['criteria']}\n请逐条核对（以实际改动和运行记录为准，不只看它怎么说），"
+                         f"然后用 `lab accept {task['id']}` 通过，或 `lab reject {task['id']} \"<原因>\"` 退回。")
+            self.sessions.submit(caller, text, via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
                                  telegram=caller == SECRETARY)
 
     def report(self, caller: str, text: str) -> dict:
@@ -509,7 +630,10 @@ class Labs:
             for r in l["roles"]:
                 st = "工作中" if self.sessions.state.get(key_of(l["id"], r["id"])) == "working" else "空闲"
                 out.append(f"- {r['id']}：{r['title']} · {model_name(r['provider'], r['model'])} · {st}")
-            open_tasks = [t for t in self.tasks(l["id"]) if t["status"] in ("todo", "doing")]
+            open_tasks = [t for t in self.tasks(l["id"]) if t["status"] in ("todo", "doing", "review")]
             for t in open_tasks:
-                out.append(f"  任务 #{t['id']} → {t['owner']}：{t['title']}")
+                out.append(f"  任务 #{t['id']} → {t['owner']}：{t['title']}{'（待验收）' if t['status'] == 'review' else ''}")
+            for r in (self.runs.listing(l["id"]) if self.runs else []):
+                if r["status"] == "running":
+                    out.append(f"  运行 #{r['id']} 进行中：{r['name']}（{r['by_label']}）")
         return {"text": "\n".join(out)}

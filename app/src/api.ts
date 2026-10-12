@@ -1,4 +1,4 @@
-import type { Account, Catalog, CoreInfo, Lab, LabRow, Msg, Role, Task } from "./types";
+import type { Account, Catalog, CoreInfo, Lab, LabRow, Msg, Role, Run, Task } from "./types";
 
 declare global {
   interface Window {
@@ -59,6 +59,14 @@ export const api = {
   rotate: (lab: string, role: string) => req("POST", `/api/labs/${lab}/roles/${role}/rotate`),
   labTranscript: (lab: string) => req<LabRow[]>("GET", `/api/labs/${lab}/transcript?limit=300`),
   labTasks: (lab: string) => req<Task[]>("GET", `/api/labs/${lab}/tasks`),
+  undo: (lab: string, before: string, after: string, paths?: string[]) =>
+    req<{ undone: string[]; kept: string[] }>("POST", "/api/checkpoints/undo", { lab, before, after, paths }),
+  taskVerdict: (lab: string, task: number, verdict: "accept" | "reject", text = "") =>
+    req<{ text: string }>("POST", `/api/labs/${lab}/tasks/${task}/${verdict}`, { text }),
+  protect: (lab: string, path: string, on: boolean) => req("POST", `/api/labs/${lab}/protect`, { path, on }),
+  labRuns: (lab: string) => req<Run[]>("GET", `/api/labs/${lab}/runs`),
+  runLog: (lab: string, run: number, lines = 200) => req<{ text: string }>("GET", `/api/labs/${lab}/runs/${run}/log?lines=${lines}`),
+  stopRun: (lab: string, run: number) => req<{ text: string }>("POST", `/api/labs/${lab}/runs/${run}/stop`),
   candidates: (lab: string, role: string) =>
     req<{ id: string; title: string; updated: number; in_use: boolean }[]>("GET", `/api/labs/${lab}/roles/${role}/candidates`),
   adopt: (lab: string, role: string, session_id: string, title: string) =>

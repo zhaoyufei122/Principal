@@ -37,7 +37,7 @@ export type SessionInfo = {
 };
 
 export type Msg = {
-  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking";
+  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking" | "changes";
   text: string;
   via?: string;
   label?: string | null;
@@ -46,6 +46,13 @@ export type Msg = {
   duration_ms?: number;
   detail?: { input?: string; output?: string; ok?: boolean }; // tool rows
   pending?: boolean;                                          // a live tool step still running
+  // role "changes": what the turn changed in the lab's files, measured by Principal (core/checkpoints.py)
+  files?: { path: string; status: "A" | "M" | "D"; add: number | null; del: number | null }[];
+  count?: number;
+  lab?: string;
+  before?: string;
+  after?: string;
+  concurrent?: string[];
 };
 
 export type Approval = {
@@ -76,14 +83,33 @@ export type Role = {
   past_sessions: { id: string; ended: number }[];
 };
 
-export type Lab = { id: string; name: string; path: string; created: number; roles: Role[]; open_tasks: number };
+export type Lab = {
+  id: string; name: string; path: string; created: number; roles: Role[]; open_tasks: number;
+  protected?: string[]; // read-only folders (raw data), relative to the lab folder or absolute
+};
+
+/** A long job started with `lab run` (core/runs.py). */
+export type Run = {
+  id: number;
+  name: string;
+  command: string;
+  cwd: string;
+  by: string;
+  by_label: string;
+  started: number;
+  finished?: number;
+  status: "running" | "done" | "failed" | "stopped" | "lost";
+  exit_code?: number | null;
+  pid: number;
+};
 
 export type LabRow = {
   ts: number;
-  kind: "system" | "user" | "ask" | "reply" | "assign" | "task_done" | "tell" | "report" | "note";
+  kind: "system" | "user" | "ask" | "reply" | "assign" | "task_done" | "tell" | "report" | "note" | "run" | "run_done" | "run_stop" | "accept" | "reject";
   from?: string;
   to?: string;
   task?: number;
+  run?: number;
   ok?: boolean;
   text: string;
 };
@@ -94,8 +120,13 @@ export type Task = {
   detail: string;
   owner: string;
   by_label: string;
-  status: "todo" | "doing" | "done" | "failed" | "cancelled";
+  status: "todo" | "doing" | "review" | "done" | "failed" | "cancelled";
   created: number;
   finished?: number;
   result: string | null;
+  criteria?: string | null;    // what the result must satisfy (lab assign --check)
+  waiting?: string;            // what an open task waits for, from core's own state
+  accepted_by?: string;
+  verdict?: string | null;     // the last acceptance note or rejection reason
+  rejected?: number;
 };

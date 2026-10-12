@@ -113,8 +113,8 @@ class ClaudeAdapter(Adapter):
         if has_conversation(path):
             cmd += ["--resume", sid]
         else:
-            if path.exists() and not spec.get("started"):  # a title-only stub of our own new session: the id
-                path.unlink()                                # would count as "already in use"
+            if path.exists() and path.stat().st_size < 65536:  # a title-only stub (a session that never got a
+                path.unlink()                                   # message): its id would count as "already in use"
             cmd += ["--session-id", sid]
         return cmd
 

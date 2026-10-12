@@ -179,6 +179,8 @@ class Console:
         self.idle.set()
         self.stopping = False
         self.waiter: asyncio.Task | None = None
+        self.asking = False               # a permission question of this terminal is out in the APP / Telegram
+        self.dialog_seen: tuple[str, float] | None = None  # a menu on screen nobody answered: (its text, since)
 
     # ---- process ----
     def start(self, cmd: list[str], env: dict, cwd: str):
@@ -594,6 +596,7 @@ class Consoles:
                 await self._stop(c)
             else:
                 self._check_lost(c)
+                self._check_dialog(c)
             self.publish(key)
             return
         if busy_starting or self.notes.get(key, {}).get("state") == "stopped":
@@ -616,6 +619,52 @@ class Consoles:
             c.set_turn(None)
             if t.source != "principal":
                 self.sessions.console_idle(c.key)
+
+    def _check_dialog(self, c: Console):
+        """Claude Code asks some things in the terminal without a PermissionRequest hook (edits under ~/.claude,
+        for one). In a turn that did not come from the terminal nobody is there to answer, so: a "Do you want to"
+        question goes to the APP and Telegram like any approval; any other menu left open is cancelled."""
+        t = c.turn
+        if not t or t.source == "terminal" or c.asking:
+            c.dialog_seen = None
+            return
+        bottom = c.text(18)
+        if not re.search(r"^\s*❯\s*1\.", bottom, re.M) or "Esc to cancel" not in bottom:
+            c.dialog_seen = None
+            return
+        if c.dialog_seen is None or c.dialog_seen[0] != bottom:
+            c.dialog_seen = (bottom, time.monotonic())
+        if "Do you want to" in bottom:
+            c.asking = True
+            asyncio.create_task(self._ask_dialog(c, t, bottom))
+        elif time.monotonic() - c.dialog_seen[1] > 10:
+            log.info("%s: closing a menu nobody can answer", c.key)
+            c.write(b"\x1b")
+            c.dialog_seen = None
+
+    async def _ask_dialog(self, c: Console, t: Turn, screen: str):
+        lines = [line.strip() for line in screen.splitlines() if line.strip() and not set(line.strip()) <= set("╌─━═")]
+        start = max((i for i, line in enumerate(lines) if "Do you want to" in line), default=0)
+        question = "\n".join(lines[max(0, start - 8):start + 1])
+        spec = self.sessions.specs.get(c.key, {})
+        info = {"session_key": c.key, "label": spec.get("label") or c.key, "command": question[:900],
+                "cwd": spec.get("cwd", ""), "timeout": 600,
+                "why": "终端里弹出了 Claude Code 自己的确认框。同意 = 选第一项（Yes），拒绝 = 取消。"}
+        ask = asyncio.create_task(self.approvals.request(info))
+        try:
+            while not ask.done():  # answered in the terminal meanwhile: withdraw the question
+                await asyncio.sleep(1)
+                if "Do you want to" not in c.text(18) or c.turn is not t:
+                    for aid, entry in list(self.approvals.pending.items()):
+                        if entry["info"] is info:
+                            self.approvals.resolve(aid, False, "terminal")
+                    break
+            ok, via = await ask
+            if via != "terminal" and c.turn is t and "Do you want to" in c.text(18):
+                c.write(b"\r" if ok else b"\x1b")
+                await asyncio.sleep(1.5)
+        finally:
+            c.asking = False
 
     # ---- a message from Principal (SessionManager calls this in place of the adapter) ----
     async def run_turn(self, spec: dict, prompt: str, on_event, on_proc) -> TurnResult:
@@ -706,6 +755,8 @@ class Consoles:
             else:
                 t = Turn("terminal" if data.get("source") in (None, "user") else "auto", pos=c.size())
                 self.sessions.console_busy(key, t.source)
+                log.info("%s: a turn Principal did not type (%s)%s: %r", key, t.source,
+                         ", while waiting for its own" if c.expect else "", prompt[:120])
             t.taken.set()
             c.set_turn(t)
         elif event in ("Stop", "StopFailure"):
@@ -722,15 +773,20 @@ class Consoles:
 
     async def _permission(self, c: Console, data: dict) -> dict:
         t = c.turn
+        log.info("%s: permission asked for %s during a %s turn", c.key, data.get("tool_name"), t.source if t else "no")
         if t is not None and t.source == "terminal":
             return {}  # you are at the terminal: Claude Code asks you there
         tool = data.get("tool_name") or ""
         if tool == "AskUserQuestion":
             return _decision(False, "现在没人在终端前。把问题直接写进回复里，用户会在 Telegram 或 APP 里回答。")
         spec = self.sessions.specs.get(c.key, {})
-        ok, via = await self.approvals.request({
-            "session_key": c.key, "label": spec.get("label") or c.key, "command": _tool_text(tool, data.get("tool_input")),
-            "cwd": spec.get("cwd", ""), "why": f"它要用工具 {tool}，这个工具需要你同意。", "timeout": 600})
+        c.asking = True  # its menu may be on screen meanwhile: not a second question
+        try:
+            ok, via = await self.approvals.request({
+                "session_key": c.key, "label": spec.get("label") or c.key, "command": _tool_text(tool, data.get("tool_input")),
+                "cwd": spec.get("cwd", ""), "why": f"它要用工具 {tool}，这个工具需要你同意。", "timeout": 600})
+        finally:
+            c.asking = False
         return _decision(ok, "用户没有同意。" if via != "timeout" else "10 分钟内没人回应，按拒绝处理。")
 
     # ---- terminal tabs in the APP ----

@@ -28,7 +28,10 @@ from core.agents.kimi import KimiAdapter
 from core import providers
 from core.approvals import Approvals
 from core.bus import EventBus
+from core.checkpoints import Checkpoints
 from core.console import Consoles
+from core.protect import Protect
+from core.runs import Runs
 from core.config import CORE_INFO, DATA, DEFAULT_SECRETARY, ROOT, SECRETARY_DIR, load_config, write_json
 from core.labs import Labs
 from core.providers import refresh_agy_models
@@ -178,7 +181,11 @@ async def amain(args):
     log.info("core listening on 127.0.0.1:%s (telegram %s)", port, "on" if relay else "off")
 
     consoles = Consoles(bus, sessions, approvals, adapters)
-    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles)),
+    runs = Runs(bus, sessions, labs, approvals)
+    sessions.checkpoints = Checkpoints(labs)
+    protect = Protect(labs)
+    labs.approvals = approvals
+    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()
@@ -188,7 +195,9 @@ async def amain(args):
         await asyncio.to_thread(refresh_agy_models)
         bus.publish("catalog")  # the APP refetches the model lists
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
-            asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever())]
+            asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
+            asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
+            asyncio.create_task(protect.run_forever())]
     if relay:
         side.append(asyncio.create_task(relay.run_forever()))
     if args.exit_with_parent:

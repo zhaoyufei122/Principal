@@ -74,6 +74,7 @@ class SessionManager:
         self.external: dict[str, bool] = {}   # a turn is running outside Principal (you, in a terminal)
         self.external_by: dict[str, str] = {} # terminal (you) | auto (a scheduled task in an always-on terminal)
         self.consoles = None                  # core.console.Consoles: always-on terminals, set in main
+        self.checkpoints = None               # core.checkpoints.Checkpoints: what each turn changed, set in main
         self._sigs: dict[str, tuple] = {}
         self._paths: dict[tuple, object] = {}
         self._turn_end: dict[str, float] = {}
@@ -196,6 +197,7 @@ class SessionManager:
         self._set_state(key, "working")
         prompt = self._prompt(key, spec, batch)
         session_at_start = spec["session_id"]
+        checkpoint = await self.checkpoints.begin(key) if self.checkpoints else None
         try:
             if adapter is None:
                 result = TurnResult(False, "", error=f"暂不支持的厂商：{spec['provider']}")
@@ -220,8 +222,13 @@ class SessionManager:
             spec.pop("brief_pending", None)
             self._save()
         result.extra["turn_id"] = turn_id
+        if checkpoint and (changes := await self.checkpoints.end(checkpoint)):
+            result.extra["changes"] = changes
         for step in result.extra.pop("steps", None) or []:  # CLIs whose own history the APP cannot read
             self._append(key, {**step, "ts": time.time(), "turn_id": turn_id, "session_id": spec["session_id"]})
+        if changes := result.extra.get("changes"):  # measured by Principal, not reported by the agent
+            self._append(key, {"role": "changes", "text": f"改动了 {changes['count']} 个文件", "ts": time.time(),
+                               "turn_id": turn_id, "session_id": spec["session_id"], **changes})
         role, text = ("assistant", result.text) if result.ok else (
             ("cancelled" if result.extra.get("cancelled") else "error"), result.error)
         self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id,
@@ -407,6 +414,6 @@ class SessionManager:
             return own[-limit:]
         last = full[-1]["ts"] if full else 0
         # what the CLI never wrote down: errors, stops, notices, and your messages still waiting in the queue
-        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system")
+        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system", "changes")
                  or (r.get("role") == "user" and r.get("ts", 0) > last + 1)]
         return sorted(full + extra, key=lambda r: r.get("ts", 0))[-limit:]

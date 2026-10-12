@@ -29,6 +29,9 @@ export default function App() {
   const [reloadTick, setReloadTick] = useState(0); // bump to refetch the shown conversation
   const targetRef = useRef(target);
   targetRef.current = target;
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const tasksTimer = useRef<ReturnType<typeof setTimeout>>();
   const chat = useRef<ChatHandle>(null);
   const lastAccountsRefresh = useRef(0);
   const panes = usePanes();
@@ -71,6 +74,12 @@ export default function App() {
         dispatch({ type: "event", event });
         if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
         if (event.type === "history_changed" && event.key === targetRef.current) setReloadTick((n) => n + 1);
+        // the task board says what open tasks wait for; that moves with the roles' state and approvals
+        if ((event.type === "session_state" || event.type === "approval") && viewRef.current !== "hq") {
+          clearTimeout(tasksTimer.current);
+          const lab = viewRef.current;
+          tasksTimer.current = setTimeout(() => api.labTasks(lab).then((tasks) => dispatch({ type: "labTasks", lab, tasks })).catch(() => {}), 400);
+        }
         if (event.type === "catalog") api.providers().then((catalog) => dispatch({ type: "catalog", catalog })).catch(() => {});
         // a finished turn may have run tools: refetch so they show up folded in the history
         if (event.type === "session_state" && event.state === "idle" && event.key === targetRef.current) {
@@ -106,6 +115,7 @@ export default function App() {
     if (!info || "error" in info || view === "hq") return;
     api.labTranscript(view).then((rows) => dispatch({ type: "labRows", lab: view, rows })).catch(() => {});
     api.labTasks(view).then((tasks) => dispatch({ type: "labTasks", lab: view, tasks })).catch(() => {});
+    api.labRuns(view).then((runs) => dispatch({ type: "labRuns", lab: view, runs })).catch(() => {});
   }, [info, view]);
 
   // a lab that was removed elsewhere
@@ -154,7 +164,7 @@ export default function App() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {lab ? (
           <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity}
-                   rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []}
+                   rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []} runs={s.labRuns[lab.id] ?? []}
                    onBack={() => setView("hq")} onSelect={pickTarget} />
         ) : (
           <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}

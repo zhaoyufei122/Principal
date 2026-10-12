@@ -5,10 +5,21 @@
   lab status                       查看实验室成员和进行中的任务（秘书看到所有实验室）
   lab ask <成员> "<内容>"           问一句并等对方回复（最多约 9 分钟，超时给回执号）
   lab result <回执号>               取回超时的回复
-  lab assign <成员> "<任务>"        派任务，不等待；对方做完，结果会作为新消息交回给你
+  lab assign <成员> "<任务>" [--check "<验收标准>"]
+                                   派任务，不等待；对方做完，结果会作为新消息交回给你。
+                                   带验收标准的任务交回后先"待验收"，核对后：
+  lab accept <编号> ["备注"]         验收通过
+  lab reject <编号> "<原因>"         退回重做（原因会转给对方）
   lab tell <成员> "<内容>"          留言，不等回复（比如转达用户的答复）
   lab report "<内容>"               向秘书上报，秘书转告用户（PI 请示用这个）
   lab note "<决定>"                 记一条重要决定到 .lab/decisions.md
+
+长任务（训练、评测、数据处理：不跟着这一轮结束，断网、APP 关了也继续）
+  lab run "<命令>" [--name 名字]    在后台运行，结束后结果作为新消息交回给你
+                                    要 conda 环境时：lab run "conda run --no-capture-output -n <环境> python train.py"
+  lab runs                         本实验室的运行
+  lab run-log <编号> [行数]         看日志末尾
+  lab run-stop <编号>               停止
 
   <成员> 在实验室内写成员代号（如 pi、reviewer）；秘书写成 <实验室>/<成员>（如 smolvla/pi）。
 
@@ -72,8 +83,27 @@ def main(argv: list[str]):
         need(args, 1, "lab result <回执号>")
         lab("result", timeout=600, ticket=args[0])
     elif cmd in ("assign", "tell"):
+        check = ""
+        if cmd == "assign" and "--check" in args[:-1]:
+            i = args.index("--check")
+            check, args = args[i + 1], args[:i] + args[i + 2:]
         need(args, 2, f'lab {cmd} <成员> "<内容>"')
+        lab(cmd, target=args[0], text=" ".join(args[1:]), check=check)
+    elif cmd in ("accept", "reject"):
+        need(args, 1 if cmd == "accept" else 2, f'lab {cmd} <编号> "<{"备注" if cmd == "accept" else "原因"}>"')
         lab(cmd, target=args[0], text=" ".join(args[1:]))
+    elif cmd == "run":
+        name = ""
+        if "--name" in args[:-1]:
+            i = args.index("--name")
+            name, args = args[i + 1], args[:i] + args[i + 2:]
+        need(args, 1, 'lab run "<命令>" [--name 名字]')
+        lab("run", timeout=660, text=" ".join(args), name=name, cwd=os.getcwd())
+    elif cmd == "runs":
+        lab("runs")
+    elif cmd in ("run-log", "run-stop"):
+        need(args, 1, f"lab {cmd} <编号>")
+        lab(cmd, run=int(args[0].lstrip("#")), lines=int(args[1]) if len(args) > 1 else 60)
     elif cmd in ("report", "note"):
         need(args, 1, f'lab {cmd} "<内容>"')
         lab(cmd, text=" ".join(args))

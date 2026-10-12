@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
-import type { Catalog, Lab, LabRow, Role, Task } from "../types";
+import type { Catalog, Lab, LabRow, Role, Run, Task } from "../types";
 import { clock, VENDOR_ICON } from "../util";
-import { PlusIcon, RefreshIcon, XIcon } from "./icons";
+import { LockIcon, PlusIcon, RefreshIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { BrainPicker, Button, Field, inputCls, Modal, type Brain } from "./ui";
 
@@ -239,12 +239,52 @@ function AddRoleModal({ lab, catalog, onClose }: { lab: Lab; catalog: Catalog; o
 }
 
 const STATUS: Record<string, [string, string]> = {
-  todo: ["待办", "bg-sunken text-ink2"], doing: ["进行中", "bg-accent-soft text-accent"],
+  todo: ["待办", "bg-sunken text-ink2"], doing: ["进行中", "bg-accent-soft text-accent"], review: ["待验收", "bg-serious/15 text-serious"],
   done: ["完成", "bg-good/15 text-good"], failed: ["失败", "bg-critical/10 text-critical"], cancelled: ["叫停", "bg-sunken text-muted"],
 };
 
-function TaskList({ tasks }: { tasks: Task[] }) {
+/** Read-only folders: deleting or overwriting fails for any program, whatever an agent tries (core/protect.py). */
+function ProtectModal({ lab, onClose }: { lab: Lab; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setError("");
+    try { await fn(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  const add = () => run(async () => {
+    const p = await window.principal.pickFolder();
+    if (p) await api.protect(lab.id, p, true);
+  });
+  return (
+    <Modal title="受保护的文件夹" onClose={onClose}
+           footer={<><Button onClick={onClose}>完成</Button><Button kind="primary" disabled={busy} onClick={add}>{busy ? "处理中…" : "添加文件夹…"}</Button></>}>
+      <p className="text-[12.5px] leading-5 text-ink2">
+        设成只读后，里面的东西对任何程序都改不了、删不掉、也加不进新文件（包括 AI 自己写的脚本）。适合原始数据、标定结果、已发表的实验记录。
+        你自己要往里写时，先在这里取消保护。
+      </p>
+      <div className="mt-3 divide-y divide-line rounded-xl ring-1 ring-line">
+        {(lab.protected ?? []).length === 0 && <div className="px-3 py-3 text-[12px] text-muted">还没有受保护的文件夹。</div>}
+        {(lab.protected ?? []).map((p) => (
+          <div key={p} className="flex items-center gap-2 px-3 py-2 text-[12.5px]">
+            <LockIcon className="h-3.5 w-3.5 shrink-0 text-muted" />
+            <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={p}>{p}</span>
+            <button disabled={busy} onClick={() => { if (confirm(`取消 ${p} 的保护，恢复可写？`)) run(() => api.protect(lab.id, p, false)); }}
+                    className="shrink-0 text-[11.5px] text-muted hover:text-critical">取消保护</button>
+          </div>
+        ))}
+      </div>
+      {error && <div className="mt-2 text-[12px] text-critical">{error}</div>}
+    </Modal>
+  );
+}
+
+function TaskList({ lab, tasks }: { lab: string; tasks: Task[] }) {
   const [open, setOpen] = useState<number | null>(null);
+  const verdict = async (t: Task, v: "accept" | "reject") => {
+    const text = v === "reject" ? prompt(`退回任务 #${t.id} 的原因（会转给 ${t.owner}）：`) : "";
+    if (text === null || (v === "reject" && !text.trim())) return;
+    try { await api.taskVerdict(lab, t.id, v, text); } catch (e) { alert(errorText(e)); }
+  };
   if (!tasks.length) return <div className="py-8 text-center text-[12.5px] text-muted">还没有任务。PI 用 lab assign 派任务后会出现在这里。</div>;
   return (
     <div className="divide-y divide-line">
@@ -253,14 +293,99 @@ function TaskList({ tasks }: { tasks: Task[] }) {
           <div className="flex items-center gap-2 text-[12.5px]">
             <span className="w-7 shrink-0 text-muted">#{t.id}</span>
             <span className="min-w-0 flex-1 truncate">{t.title}</span>
+            {t.waiting && <span className={`shrink-0 text-[11px] ${t.waiting === "等你批准" ? "text-human" : "text-muted"}`}>{t.waiting}</span>}
             <span className="shrink-0 text-[11px] text-muted">{t.owner}</span>
             <span className={`shrink-0 rounded px-1.5 py-px text-[10.5px] ${STATUS[t.status]?.[1]}`}>{STATUS[t.status]?.[0] ?? t.status}</span>
           </div>
           {open === t.id && (
             <div className="ml-9 mt-1.5 space-y-1.5 text-[12px] leading-5 text-ink2">
               <div className="whitespace-pre-wrap">{t.detail}</div>
-              {t.result && <div className="whitespace-pre-wrap rounded-lg bg-sunken px-2.5 py-1.5">{t.result}</div>}
-              <div className="text-[10.5px] text-muted">{t.by_label} 派的 · {clock(t.created)}{t.finished ? ` · ${clock(t.finished)} 结束` : ""}</div>
+              {t.criteria && (
+                <div className="rounded-lg px-2.5 py-1.5 ring-1 ring-line">
+                  <div className="text-[10.5px] text-muted">验收标准</div>
+                  <div className="whitespace-pre-wrap">{t.criteria}</div>
+                </div>
+              )}
+              {t.result && <div className="max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken px-2.5 py-1.5">{t.result}</div>}
+              {t.verdict && <div className="text-[11.5px]">{t.status === "done" ? `验收意见（${t.accepted_by}）` : "上次退回的原因"}：{t.verdict}</div>}
+              <div className="flex items-center gap-2 text-[10.5px] text-muted">
+                <span>{t.by_label} 派的 · {clock(t.created)}{t.finished ? ` · ${clock(t.finished)} 交回` : ""}{t.rejected ? ` · 退回过 ${t.rejected} 次` : ""}{t.accepted_by ? ` · ${t.accepted_by}验收通过` : ""}</span>
+                {t.status === "review" && (
+                  <span className="ml-auto flex gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    <button onClick={() => verdict(t, "accept")} className="rounded-full bg-good/15 px-2.5 py-0.5 text-[11px] text-good hover:bg-good/25">通过</button>
+                    <button onClick={() => verdict(t, "reject")} className="rounded-full px-2.5 py-0.5 text-[11px] text-critical ring-1 ring-critical/40 hover:bg-critical/10">退回</button>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const RUN_STATUS: Record<string, [string, string]> = {
+  running: ["运行中", "bg-accent-soft text-accent"], done: ["完成", "bg-good/15 text-good"],
+  failed: ["失败", "bg-critical/10 text-critical"], stopped: ["已停止", "bg-sunken text-muted"],
+  lost: ["状态不明", "bg-serious/15 text-serious"],
+};
+
+function took(r: Run): string {
+  const s = Math.max(0, (r.finished ?? Date.now() / 1000) - r.started);
+  const m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : m ? `${m} 分` : `${Math.floor(s)} 秒`;
+}
+
+/** Long jobs started with `lab run`: they outlive the turn that started them, and the APP. */
+function RunList({ lab, runs }: { lab: string; runs: Run[] }) {
+  const [open, setOpen] = useState<number | null>(null);
+  const [log, setLog] = useState("");
+  const [, tick] = useState(0);
+  const shown = runs.find((r) => r.id === open);
+  const live = shown?.status === "running";
+  useEffect(() => { // durations of running jobs move on
+    if (!runs.some((r) => r.status === "running")) return;
+    const t = setInterval(() => tick((n) => n + 1), 10_000);
+    return () => clearInterval(t);
+  }, [runs]);
+  useEffect(() => {
+    if (open === null) return;
+    const load = () => api.runLog(lab, open, 200).then((r) => setLog(r.text)).catch(() => setLog(""));
+    load();
+    if (!live) return;
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [lab, open, live]);
+  if (!runs.length) {
+    return <div className="py-8 text-center text-[12.5px] leading-5 text-muted">还没有后台运行。<br />岗位用 lab run 启动的训练、评测会出现在这里，关掉 APP 也会继续跑。</div>;
+  }
+  return (
+    <div className="divide-y divide-line">
+      {runs.map((r) => (
+        <div key={r.id} className="py-2.5">
+          <div className="flex cursor-pointer items-center gap-2 text-[12.5px]" onClick={() => setOpen(open === r.id ? null : r.id)}>
+            <span className="w-7 shrink-0 text-muted">#{r.id}</span>
+            <span className="min-w-0 flex-1 truncate" title={r.command}>{r.name}</span>
+            <span className="shrink-0 text-[11px] text-muted">{r.by_label.split(" · ").pop()} · {took(r)}</span>
+            <span className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-px text-[10.5px] ${RUN_STATUS[r.status]?.[1]}`}>
+              {r.status === "running" && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />}
+              {RUN_STATUS[r.status]?.[0] ?? r.status}{r.status === "failed" && r.exit_code != null ? ` · ${r.exit_code}` : ""}
+            </span>
+          </div>
+          {open === r.id && (
+            <div className="ml-9 mt-1.5 space-y-1.5 text-[12px] leading-5 text-ink2">
+              <div className="break-all font-mono text-[11.5px] text-ink">{r.command}</div>
+              <div className="text-[10.5px] text-muted">
+                {r.by_label} 启动 · {clock(r.started)}{r.finished ? ` · ${clock(r.finished)} 结束` : ""} · 进程 {r.pid} · {short(r.cwd)}
+              </div>
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-[#111318] px-2.5 py-2 font-mono text-[11px] leading-[1.5] text-[#e3e6eb]">{log || "（还没有输出）"}</pre>
+              {r.status === "running" && (
+                <button onClick={() => { if (confirm(`停止运行 #${r.id}（${r.name}）？`)) api.stopRun(lab, r.id).catch(() => {}); }}
+                        className="rounded-full px-3 py-1 text-[11.5px] text-critical ring-1 ring-critical/40 hover:bg-critical/10">
+                  停止
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -270,7 +395,8 @@ function TaskList({ tasks }: { tasks: Task[] }) {
 }
 
 function Feed({ rows }: { rows: LabRow[] }) {
-  const verb: Record<string, string> = { ask: "问", reply: "答", assign: "派任务", task_done: "交回任务", tell: "留言", report: "上报", note: "记下决定", user: "你的指示" };
+  const verb: Record<string, string> = { ask: "问", reply: "答", assign: "派任务", task_done: "交回任务", tell: "留言", report: "上报", note: "记下决定", user: "你的指示",
+                                         run: "开始后台运行", run_done: "后台运行结束", run_stop: "停止后台运行", accept: "验收通过", reject: "验收退回" };
   if (!rows.length) return <div className="py-8 text-center text-[12.5px] text-muted">岗位之间的每一次沟通都会记在这里。</div>;
   return (
     <div className="space-y-2.5">
@@ -282,7 +408,7 @@ function Feed({ rows }: { rows: LabRow[] }) {
             <div className="mb-0.5 flex items-center justify-between gap-2 text-[11px] text-muted">
               <span className="truncate">
                 <b className="font-medium text-ink2">{r.kind === "user" ? "你" : r.from}</b>
-                {r.to && <> → <b className="font-medium text-ink2">{r.to}</b></>} · {verb[r.kind] ?? r.kind}{r.task ? ` #${r.task}` : ""}
+                {r.to && <> → <b className="font-medium text-ink2">{r.to}</b></>} · {verb[r.kind] ?? r.kind}{r.task ? ` #${r.task}` : ""}{r.run ? ` #${r.run}` : ""}
               </span>
               <span className="shrink-0">{clock(r.ts)}</span>
             </div>
@@ -294,12 +420,14 @@ function Feed({ rows }: { rows: LabRow[] }) {
   );
 }
 
-export function LabView({ lab, catalog, target, activity, rows, tasks, onBack, onSelect }: {
+export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onBack, onSelect }: {
   lab: Lab; catalog: Catalog; target: string; activity: Record<string, string | null>;
-  rows: LabRow[]; tasks: Task[]; onBack: () => void; onSelect: (key: string) => void;
+  rows: LabRow[]; tasks: Task[]; runs: Run[]; onBack: () => void; onSelect: (key: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const [tab, setTab] = useState<"tasks" | "feed">("feed");
+  const [protecting, setProtecting] = useState(false);
+  const [tab, setTab] = useState<"tasks" | "feed" | "runs">("feed");
+  const running = runs.filter((r) => r.status === "running").length;
   const pi = lab.roles.find((r) => r.kind === "pi")!;
   const members = lab.roles.filter((r) => r.kind !== "pi");
   const rotate = (r: Role) => {
@@ -317,9 +445,15 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, onBack, o
     <main className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto max-w-[900px] px-8 py-7">
         <button onClick={onBack} className="text-[12px] text-muted hover:text-ink">← 总部</button>
-        <header className="mt-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">{lab.name}</h1>
-          <div className="mt-0.5 text-[12px] text-muted">{short(lab.path)}</div>
+        <header className="mt-1 flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-[22px] font-semibold tracking-tight">{lab.name}</h1>
+            <div className="mt-0.5 truncate text-[12px] text-muted">{short(lab.path)}</div>
+          </div>
+          <button onClick={() => setProtecting(true)} title="设成只读的文件夹（原始数据等），任何程序都改不了、删不掉"
+                  className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12px] text-ink2 ring-1 ring-line hover:bg-sunken">
+            <LockIcon className="h-3.5 w-3.5" /> {lab.protected?.length ? `${lab.protected.length} 个受保护的文件夹` : "保护文件夹"}
+          </button>
         </header>
 
         {/* org chart: PI on top, roles below — same hierarchy as the logo */}
@@ -337,17 +471,21 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, onBack, o
 
         <section className="mt-9">
           <div className="flex gap-4 border-b border-line text-[13px]">
-            {([["feed", "动态"], ["tasks", `任务${tasks.length ? ` · ${tasks.length}` : ""}`]] as const).map(([id, label]) => (
+            {([["feed", "动态"], ["tasks", `任务${tasks.length ? ` · ${tasks.length}` : ""}`],
+               ["runs", `后台运行${running ? ` · ${running} 个进行中` : runs.length ? ` · ${runs.length}` : ""}`]] as const).map(([id, label]) => (
               <button key={id} onClick={() => setTab(id)}
                       className={`-mb-px border-b-2 pb-2 ${tab === id ? "border-accent font-medium text-ink" : "border-transparent text-muted hover:text-ink"}`}>
                 {label}
               </button>
             ))}
           </div>
-          <div className="pt-3">{tab === "tasks" ? <TaskList tasks={tasks} /> : <Feed rows={rows} />}</div>
+          <div className="pt-3">
+            {tab === "tasks" ? <TaskList lab={lab.id} tasks={tasks} /> : tab === "runs" ? <RunList lab={lab.id} runs={runs} /> : <Feed rows={rows} />}
+          </div>
         </section>
       </div>
       {adding && <AddRoleModal lab={lab} catalog={catalog} onClose={() => setAdding(false)} />}
+      {protecting && <ProtectModal lab={lab} onClose={() => setProtecting(false)} />}
     </main>
   );
 }

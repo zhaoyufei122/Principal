@@ -146,7 +146,9 @@ class TelegramRelay:
         if mid is None:
             return
         verdict = "✅ 已确认" if ok else ("⏱ 超时未答，已拒绝" if via == "timeout" else "❌ 已拒绝")
-        if via == "app":
+        if via == "terminal":
+            verdict = "已在终端里处理"
+        elif via == "app":
             verdict += "（在 APP 上）"
         await self.tg.edit_text(self.admin, mid, verdict)
 
