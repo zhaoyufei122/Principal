@@ -165,6 +165,7 @@ function createTray() {
 }
 
 ipcMain.handle("core-info", () => coreReady);
+ipcMain.handle("relaunch", () => { app.relaunch(); app.quit(); }); // settings and updates take effect on a fresh start
 ipcMain.handle("pick-folder", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择项目文件夹", defaultPath: path.join(app.getPath("home"), "Desktop"),
                                                properties: ["openDirectory"] });

@@ -134,3 +134,19 @@ export type Task = {
 
 /** A slash command the chat box offers (core/commands.py). */
 export type Command = { name: string; desc: string; kind: "principal" | "cli" | "terminal" };
+
+/** What the settings page may know (core/settings.py): never the secrets themselves. */
+export type Settings = {
+  first_run: boolean;
+  telegram: { token_set: boolean; admin_chat_id: number };
+  deepseek: { key_set: boolean };
+  network: { proxy: string; proxy_start_cmd: string };
+  labs_root: string;
+  clis: Record<string, boolean>;
+};
+
+/** A newer release on GitHub (core/update.py). */
+export type UpdateInfo = {
+  current: string; latest: string; newer: boolean; notes: string; repo: string | null; error: string | null; tag?: string;
+};
+export type About = { version: string; repo: string | null; system: string; clis: Record<string, string>; warnings: string[] };

@@ -63,17 +63,20 @@ DEEPSEEK_KEY_FILE: str | None = None  # set by main from config.json api_account
 
 
 def catalog() -> dict:
+    """Vendors whose CLI is on this machine (a friend may have only some of them)."""
+    from core.settings import installed
     codex = _codex_models()
     agy = _agy_models()
-    out = {
-        "claude": {"name": "Claude", "icon": "claude", "models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS},
-        "codex": {"name": "ChatGPT · Codex", "icon": "openai", "models": codex,
-                  "efforts": sorted({e for m in codex for e in m["efforts"]}, key=EFFORT_ORDER.index)},
-    }
+    out = {}
+    if installed("claude"):
+        out["claude"] = {"name": "Claude", "icon": "claude", "models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS}
+    if installed("codex"):
+        out["codex"] = {"name": "ChatGPT · Codex", "icon": "openai", "models": codex,
+                        "efforts": sorted({e for m in codex for e in m["efforts"]}, key=EFFORT_ORDER.index)}
     from core.agents.kimi import models as kimi_models
     if km := kimi_models():
         out["kimi"] = {"name": "Kimi", "icon": "kimi", "models": km, "efforts": ["low", "high"]}
-    if DEEPSEEK_KEY_FILE:
+    if DEEPSEEK_KEY_FILE and installed("claude"):  # DeepSeek runs on Claude Code
         from core.agents.deepseek import MODELS
         out["deepseek"] = {"name": "DeepSeek", "icon": "deepseek", "models": MODELS, "efforts": ["medium", "high"]}
     if agy:

@@ -1,23 +1,12 @@
 {
   "telegram": {
-    "bot_token": "<从 @BotFather 获取>",
+    "bot_token": "",
     "admin_chat_id": 0
   },
   "network": {
-    "proxy": "http://127.0.0.1:7890",
-    "proxy_start_cmd": "clashon -s"
-  },
-  "secretary": {
-    "provider": "claude",
-    "model": "claude-opus-5-5",
-    "effort": "max"
+    "proxy": "",
+    "proxy_start_cmd": ""
   },
   "labs_root": "~/Desktop",
-  "tools_python": "/home/yufei/miniconda3/envs/lerobot/bin/python",
-  "api_accounts": [
-    {
-      "provider": "deepseek",
-      "key_file": "~/Desktop/deepseek_api.txt"
-    }
-  ]
+  "api_accounts": []
 }

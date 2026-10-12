@@ -2,7 +2,7 @@
   "name": "principal",
   "productName": "Principal",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "One principal. Many agents.",
   "main": "electron/main.cjs",
   "scripts": {

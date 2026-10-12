@@ -1,7 +1,7 @@
 import logo from "../assets/logo.png";
 import type { Account, UsageWindow } from "../types";
 import { ago, PROVIDER_ICON, until } from "../util";
-import { AlertIcon, AutoIcon, MoonIcon, RefreshIcon, SunIcon } from "./icons";
+import { AlertIcon, AutoIcon, MoonIcon, RefreshIcon, SunIcon, GearIcon } from "./icons";
 import type { Theme } from "../theme";
 
 export function ProviderIcon({ provider, size = "md" }: { provider: string; size?: "sm" | "md" | "lg" }) {
@@ -89,6 +89,7 @@ const THEMES: { id: Theme; label: string; Icon: (p: { className?: string }) => J
 
 export function Sidebar(props: {
   accounts: Account[]; refreshing: boolean; onRefresh: () => void; theme: Theme; setTheme: (t: Theme) => void;
+  onSettings: () => void; footer?: React.ReactNode;
 }) {
   const newest = Math.max(0, ...props.accounts.map((a) => a.updated_at ?? 0));
   return (
@@ -115,7 +116,12 @@ export function Sidebar(props: {
         {newest > 0 && <div className="pt-1 text-center text-[10.5px] text-muted">{ago(newest)}</div>}
       </div>
 
-      <footer className="flex shrink-0 items-center justify-end px-4 py-2.5">
+      <footer className="flex shrink-0 items-center gap-1 px-4 py-2.5">
+        <button onClick={props.onSettings} title="设置" className="rounded-md p-1.5 text-muted hover:bg-sunken hover:text-ink">
+          <GearIcon className="h-4 w-4" />
+        </button>
+        {props.footer}
+        <div className="flex-1" />
         <div className="flex rounded-lg bg-sunken p-0.5">
           {THEMES.map(({ id, label, Icon }) => (
             <button key={id} title={label} onClick={() => props.setTheme(id)}

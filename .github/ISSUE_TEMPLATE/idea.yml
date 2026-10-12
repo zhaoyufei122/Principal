@@ -1,0 +1,16 @@
+name: 功能建议
+description: 想要的功能、想改的地方
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: 想要什么
+      description: 用起来是什么样子，解决你的什么麻烦。
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 现在是怎么做的
+      description: 没有这个功能时，你现在怎么绕过去的。

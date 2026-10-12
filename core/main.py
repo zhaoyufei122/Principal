@@ -10,6 +10,7 @@ import fcntl
 import logging
 import logging.handlers
 import os
+import re
 import secrets
 import signal
 import socket
@@ -33,7 +34,9 @@ from core.commands import Commands
 from core.console import Consoles
 from core.protect import Protect
 from core.runs import Runs
-from core.config import CORE_INFO, DATA, DEFAULT_SECRETARY, ROOT, SECRETARY_DIR, load_config, write_json
+from core.settings import default_secretary
+from core.update import Updates
+from core.config import CORE_INFO, DATA, ROOT, SECRETARY_DIR, load_config, write_json
 from core.labs import Labs
 from core.providers import refresh_agy_models
 from core.relay import SECRETARY, TelegramRelay
@@ -61,7 +64,7 @@ def single_instance_lock():
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        sys.exit("另一个 Lab Supervisor core 已在运行。")
+        sys.exit("另一个 Principal core 已在运行。")
     return fd
 
 
@@ -130,9 +133,19 @@ def setup_gate():
 
 
 def setup_secretary_files():
-    """agy reads AGENTS.md where Claude Code reads CLAUDE.md: keep one text for both."""
+    """The secretary's instructions: the shared CLAUDE.base.md plus your own local.md (your machine, tools and
+    projects; never uploaded), written to CLAUDE.md. agy reads AGENTS.md where Claude Code reads CLAUDE.md."""
+    base = (SECRETARY_DIR / "CLAUDE.base.md").read_text(encoding="utf-8")
+    local_path = SECRETARY_DIR / "local.md"
+    local = local_path.read_text(encoding="utf-8").strip() if local_path.exists() else ""
+    text = base.replace("{LOCAL}", local).replace("{ROOT}", str(ROOT))
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    target = SECRETARY_DIR / "CLAUDE.md"
+    if not target.exists() or target.read_text(encoding="utf-8") != text:
+        target.write_text(text, encoding="utf-8")
     agents = SECRETARY_DIR / "AGENTS.md"
-    if not agents.exists():
+    if not agents.is_symlink():
+        agents.unlink(missing_ok=True)
         agents.symlink_to("CLAUDE.md")
 
 
@@ -156,7 +169,7 @@ async def amain(args):
         providers.DEEPSEEK_KEY_FILE = ds["key_file"]
         adapters["deepseek"] = DeepSeekAdapter(ds["key_file"])
     sessions = SessionManager(bus, adapters)
-    sec = {**DEFAULT_SECRETARY, **cfg.get("secretary", {})}
+    sec = default_secretary(cfg)
     SECRETARY_DIR.mkdir(exist_ok=True)
     setup_secretary_files()
     net = cfg.get("network", {})
@@ -168,8 +181,8 @@ async def amain(args):
     approvals = Approvals(bus)
     accounts = Accounts(bus, cfg)
     relay, tg = None, None
-    if not args.no_telegram:
-        tcfg = cfg["telegram"]
+    tcfg = cfg.get("telegram") or {}
+    if not args.no_telegram and tcfg.get("bot_token") and tcfg.get("admin_chat_id"):  # optional: set in the APP
         tg = Telegram(tcfg["bot_token"])
         relay = TelegramRelay(tg, int(tcfg["admin_chat_id"]), sessions, approvals, bus)
         approvals.notifier = relay
@@ -182,12 +195,13 @@ async def amain(args):
     log.info("core listening on 127.0.0.1:%s (telegram %s)", port, "on" if relay else "off")
 
     consoles = Consoles(bus, sessions, approvals, adapters)
+    updates = Updates(bus)
     runs = Runs(bus, sessions, labs, approvals)
     sessions.checkpoints = Checkpoints(labs)
     protect = Protect(labs)
     labs.approvals = approvals
     server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs,
-                                                       Commands(sessions, accounts, labs))),
+                                                       Commands(sessions, accounts, labs), updates)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()
@@ -199,7 +213,7 @@ async def amain(args):
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
-            asyncio.create_task(protect.run_forever())]
+            asyncio.create_task(protect.run_forever()), asyncio.create_task(updates.run_forever())]
     if relay:
         side.append(asyncio.create_task(relay.run_forever()))
     if args.exit_with_parent:

@@ -6,10 +6,12 @@ import { AdoptModal, LabView } from "./components/Labs";
 import { SwitchModal, type Brain } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import { Splash } from "./components/Splash";
+import { SettingsModal } from "./components/Settings";
+import { UpdateModal, VersionBar } from "./components/Update";
 import { Divider, usePanes } from "./panes";
 import { initialState, reducer } from "./store";
 import { useTheme } from "./theme";
-import type { CoreInfo, Msg } from "./types";
+import type { CoreInfo, Msg, UpdateInfo } from "./types";
 
 const SECRETARY = "secretary";
 const labOfKey = (key: string) => (key.startsWith("lab:") ? key.split(":")[1] : null);
@@ -24,6 +26,9 @@ export default function App() {
   const [oldMessages, setOldMessages] = useState<Msg[]>([]);
   const [adopting, setAdopting] = useState(false);
   const [switching, setSwitching] = useState<Brain | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [limit, setLimit] = useState(300); // history rows fetched
   const [exchanges, setExchanges] = useState(10); // conversation rounds shown; "加载更早" adds 10
   const [reloadTick, setReloadTick] = useState(0); // bump to refetch the shown conversation
@@ -37,6 +42,13 @@ export default function App() {
   const panes = usePanes();
 
   useEffect(() => { initApi().then(setInfo).catch((e) => setInfo({ error: String(e) })); }, []);
+  // a fresh install opens the settings as a welcome
+  useEffect(() => {
+    if (info && !("error" in info)) {
+      api.settings().then((v) => v.first_run && setSettingsOpen(true)).catch(() => {});
+      api.update().then(setUpdate).catch(() => {});
+    }
+  }, [info]);
 
   // the startup animation plays at least once through, then fades out over the app
   const [minDone, setMinDone] = useState(false);
@@ -74,6 +86,7 @@ export default function App() {
         dispatch({ type: "event", event });
         if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
         if (event.type === "history_changed" && event.key === targetRef.current) setReloadTick((n) => n + 1);
+        if (event.type === "update") setUpdate(event.info);
         // the task board says what open tasks wait for; that moves with the roles' state and approvals
         if ((event.type === "session_state" || event.type === "approval") && viewRef.current !== "hq") {
           clearTimeout(tasksTimer.current);
@@ -158,7 +171,9 @@ export default function App() {
     {ready && (
     <div className="flex h-screen bg-bg text-ink">
       <div style={{ width: panes.widths.left }} className="flex min-h-0 shrink-0 flex-col">
-        <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={() => refreshAccounts(true)} theme={theme} setTheme={setTheme} />
+        <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={() => refreshAccounts(true)} theme={theme} setTheme={setTheme}
+                 onSettings={() => setSettingsOpen(true)}
+                 footer={<VersionBar info={update} onOpen={() => setUpdateOpen(true)} />} />
       </div>
       <Divider onDrag={panes.dragLeft} onEnd={panes.commit} onReset={panes.resetLeft} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -198,6 +213,8 @@ export default function App() {
                    onSwitch={setSwitching}
                    onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
       </div>
+      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {updateOpen && <UpdateModal info={update} onChecked={setUpdate} onClose={() => setUpdateOpen(false)} />}
       {adopting && targetLab && roleObj && <AdoptModal lab={targetLab} role={roleObj} onClose={() => setAdopting(false)} />}
       {switching && s.sessions[target] && (
         <SwitchModal who={target === SECRETARY ? "秘书" : roleObj?.title ?? "这个岗位"} catalog={s.catalog} to={switching}

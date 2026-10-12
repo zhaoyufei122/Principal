@@ -10,7 +10,7 @@ import time
 import cv2
 
 
-def capture_snapshot(save_path="/home/yufei/Desktop/Lab_Supervisor/logs/snapshot.jpg"):
+def capture_snapshot(save_path=str(Path(__file__).resolve().parents[2] / "data/snapshots/snapshot.jpg")):
     """Captures a frame from RealSense D405 or Fisheye camera and saves to save_path."""
     Path(save_path).parent.mkdir(parents=True, exist_ok=True)
 

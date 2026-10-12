@@ -1,4 +1,4 @@
-import type { Account, Catalog, Command, CoreInfo, Lab, LabRow, Msg, Role, Run, Task } from "./types";
+import type { About, Account, Catalog, Command, CoreInfo, Lab, LabRow, Msg, Role, Run, Settings, Task, UpdateInfo } from "./types";
 
 declare global {
   interface Window {
@@ -6,6 +6,7 @@ declare global {
       coreInfo: () => Promise<CoreInfo>;
       onCoreExit: (cb: (code: number) => void) => void;
       pickFolder: () => Promise<string | null>;
+      relaunch: () => Promise<void>;
     };
   }
 }
@@ -34,6 +35,11 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 
 export const api = {
   state: () => req<any>("GET", "/api/state"),
+  settings: () => req<Settings>("GET", "/api/settings"),
+  update: (force = false) => req<UpdateInfo>("GET", `/api/update${force ? "?force=true" : ""}`),
+  applyUpdate: () => req<{ ok: boolean; version?: string; error?: string }>("POST", "/api/update/apply"),
+  about: () => req<About>("GET", "/api/about"),
+  saveSettings: (body: Record<string, unknown>) => req<Settings>("POST", "/api/settings", body),
   accounts: () => req<Account[]>("GET", "/api/accounts"),
   refreshAccounts: (force = false) => req<Account[]>("POST", `/api/accounts/refresh${force ? "?force=true" : ""}`),
   history: (key: string, sessionId?: string, limit = 300) =>

@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Piper arm control tools."""
 
+import os
 import subprocess
+import sys
 from pathlib import Path
+
+# where the Piper SDK checkout is, and the Python that has its dependencies
+PIPER_DIR = os.environ.get("PIPER_DIR", str(Path.home() / "Desktop/Agilex_Piper"))
+PIPER_PYTHON = os.environ.get("PIPER_PYTHON", sys.executable)
 
 
 def check_can0():
@@ -14,7 +20,7 @@ def check_can0():
         return False
 
 
-def move_arm_to_obs(piper_dir="/home/yufei/Desktop/Agilex_Piper"):
+def move_arm_to_obs(piper_dir=PIPER_DIR):
     """Moves Piper arm to table observation pose [-90, 60, -45, 0, 30, 0]."""
     if not check_can0():
         return False, "❌ can0 接口未启动，请先执行 sudo ip link set can0 up type can bitrate 1000000"
@@ -24,7 +30,7 @@ def move_arm_to_obs(piper_dir="/home/yufei/Desktop/Agilex_Piper"):
         return False, f"❌ 找不到机械臂控制脚本: {script}"
 
     cmd = [
-        "/home/yufei/miniconda3/envs/lerobot/bin/python",
+        PIPER_PYTHON,
         str(script),
         "--target", "-90", "60", "-45", "0", "30", "0",
         "--yes",

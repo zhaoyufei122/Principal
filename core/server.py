@@ -19,6 +19,7 @@ from core.config import DATA
 from core.commands import Commands
 from core.console import Consoles
 from core.runs import Runs
+from core.update import Updates
 from core.labs import LabError, Labs, parse_key
 from core.providers import catalog
 from core.bus import EventBus
@@ -38,6 +39,7 @@ class Ctx:
     consoles: Consoles
     runs: Runs
     commands: Commands
+    updates: Updates
 
 
 class ApprovalIn(BaseModel):
@@ -115,6 +117,17 @@ class SwitchIn(BaseModel):
 
 class OrderIn(BaseModel):
     ids: list[str]
+
+
+class SettingsIn(BaseModel):
+    telegram_token: str | None = None
+    telegram_chat_id: str | int | None = None
+    telegram_off: bool = False
+    deepseek_key: str | None = None
+    deepseek_off: bool = False
+    proxy: str | None = None
+    proxy_start_cmd: str | None = None
+    labs_root: str | None = None
 
 
 class ConsoleIn(BaseModel):
@@ -201,6 +214,33 @@ def create_app(ctx: Ctx) -> FastAPI:
                          for k, v in ctx.sessions.specs.items()},
             "approvals": ctx.approvals.listing(),
         }
+
+    # ---- updates and feedback through GitHub (core/update.py) ----
+    @app.get("/api/update", dependencies=[Depends(auth)])
+    async def update_info(force: bool = False):
+        return await ctx.updates.check(force=force)
+
+    @app.post("/api/update/apply", dependencies=[Depends(auth)])
+    async def update_apply():
+        return await ctx.updates.apply()
+
+    @app.get("/api/about", dependencies=[Depends(auth)])
+    async def about():
+        return await ctx.updates.about()
+
+    # ---- settings (core/settings.py): first run and later; take effect after a restart ----
+    @app.get("/api/settings", dependencies=[Depends(auth)])
+    async def settings_get():
+        from core import settings
+        return settings.view()
+
+    @app.post("/api/settings", dependencies=[Depends(auth)])
+    async def settings_save(body: SettingsIn):
+        from core import settings
+        try:
+            return settings.save(body.model_dump(exclude_none=True))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     # ---- accounts / usage (left column) ----
     @app.get("/api/accounts", dependencies=[Depends(auth)])

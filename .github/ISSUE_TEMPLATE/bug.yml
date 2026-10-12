@@ -1,0 +1,24 @@
+name: 遇到问题
+description: 哪里不对、报错了、卡住了
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 你做了什么，期望看到什么，实际看到什么。有截图更好。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么复现
+      placeholder: |
+        1. 打开…
+        2. 点…
+  - type: textarea
+    id: env
+    attributes:
+      label: 版本和环境
+      description: APP 左下角"反馈"会自动填好这一栏。
+      render: text

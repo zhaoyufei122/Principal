@@ -96,7 +96,7 @@ export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catal
       {mode === "import" && (
         <Field label="项目文件夹">
           <div className="flex gap-2">
-            <input className={inputCls} value={path} onChange={(e) => setPath(e.target.value)} placeholder="/home/yufei/Desktop/smolvla_realsense" />
+            <input className={inputCls} value={path} onChange={(e) => setPath(e.target.value)} placeholder="~/projects/my-robot-project" />
             <Button onClick={pick}>选择…</Button>
           </div>
         </Field>

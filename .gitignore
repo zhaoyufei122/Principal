@@ -21,3 +21,7 @@ AI_Product_Logos_*/
 
 # 秘书替你记的备忘，属于个人数据
 secretary/notes.md
+# 你本机的那一节（工具、项目），只留在你电脑上；CLAUDE.md 和 AGENTS.md 由 CLAUDE.base.md + local.md 生成
+secretary/local.md
+secretary/CLAUDE.md
+secretary/AGENTS.md

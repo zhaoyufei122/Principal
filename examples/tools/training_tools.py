@@ -7,7 +7,7 @@ import re
 import subprocess
 
 
-def get_training_status(umi_dir="/home/yufei/Desktop/Agilex_UMI"):
+def get_training_status(umi_dir=os.environ.get("UMI_DIR", str(Path.home() / "Desktop/Agilex_UMI"))):
     """Reads latest training status from outputs/act_insert_v2/train.log."""
     log_path = Path(umi_dir) / "outputs/act_insert_v2/train.log"
     if not log_path.exists():
