@@ -13,7 +13,7 @@ from typing import Awaitable, Callable
 from core.agents.base import Adapter, TurnResult
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
-from core.history import native
+from core.history import busy_elsewhere, native, native_path
 
 log = logging.getLogger("sessions")
 
@@ -29,7 +29,7 @@ TRANSIENT = re.compile(r"EOF\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Connection (dro
                        r"|\b(429|500|502|503|504|529)\b|network|getaddrinfo|TLS handshake", re.I)
 RETRY_WAIT = [10, 30]  # seconds before the 1st and 2nd retry
 CONTINUE = "[系统 · 网络恢复] 上一轮因为网络中断没有做完。请检查刚才哪些已经完成，从中断处继续，不要重复已经做过的操作。"
-VENDOR = {"claude": "Anthropic", "codex": "OpenAI", "agy": "Google"}
+VENDOR = {"claude": "Anthropic", "codex": "OpenAI", "agy": "Google", "deepseek": "DeepSeek", "kimi": "Kimi"}
 
 
 @dataclass
@@ -71,6 +71,10 @@ class SessionManager:
         self.brief_for: Callable[[str], str | None] = lambda key: None  # role briefing for a fresh session
         self.on_turn: list[TurnHook] = []                 # called after every turn (relay, labs)
         self.network_check: Callable[[], None] = lambda: None  # set by main: restart the proxy if it is down
+        self.external: dict[str, bool] = {}   # a turn is running outside Principal (you, in a terminal)
+        self._sigs: dict[str, tuple] = {}
+        self._paths: dict[tuple, object] = {}
+        self._turn_end: dict[str, float] = {}
 
     # ---- specs ----
     def _save(self):
@@ -153,6 +157,9 @@ class SessionManager:
         while True:
             await self.wake[key].wait()
             self.wake[key].clear()
+            while self.external.get(key):  # never write into a session while a terminal is mid-turn in it
+                self.bus.publish("agent_event", key=key, turn_id="", event={"type": "principal_wait_external"})
+                await asyncio.sleep(2)
             batch, self.queues[key] = self.queues.get(key, []), []
             if not batch:
                 continue
@@ -260,7 +267,51 @@ class SessionManager:
             self.turn_started[key] = time.time()
         else:
             self.turn_started.pop(key, None)
+            self._turn_end[key] = time.time()
         self.bus.publish("session_state", key=key, state=state, started=self.turn_started.get(key))
+
+    # ---- sessions used outside Principal (the same session open in a terminal) ----
+    async def watch_external(self):
+        while True:
+            await asyncio.sleep(2)
+            for key, spec in list(self.specs.items()):
+                try:
+                    await self._check_external(key, spec)
+                except Exception:
+                    log.exception("external watch failed for %s", key)
+
+    async def _check_external(self, key: str, spec: dict):
+        if self.state.get(key) == "working":  # our own turn is the one writing
+            self._sigs.pop(key, None)
+            return
+        ident = (spec.get("provider"), spec.get("cwd"), spec.get("session_id"))
+        path = self._paths.get(ident)
+        if path is None:
+            path = native_path(*ident)
+            if path is None:
+                return
+            self._paths[ident] = path
+        try:
+            st = path.stat()
+        except OSError:
+            self._paths.pop(ident, None)
+            return
+        sig = (st.st_size, st.st_mtime)
+        prev, self._sigs[key] = self._sigs.get(key), sig
+        changed = prev is not None and sig != prev
+        if changed and time.time() - self._turn_end.get(key, 0) < 5:  # the tail of our own turn
+            return
+        if not changed and not self.external.get(key):
+            return
+        if changed:
+            self.bus.publish("history_changed", key=key)
+        busy = await asyncio.to_thread(busy_elsewhere, spec["provider"], path)
+        if busy != self.external.get(key, False):
+            self.external[key] = busy
+            self.state[key] = "external" if busy else "idle"
+            self.bus.publish("session_state", key=key, state=self.state[key], started=None)
+            if not busy:
+                self.bus.publish("history_changed", key=key)
 
     def cancel(self, key: str) -> bool:
         proc = self.procs.get(key)

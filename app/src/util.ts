@@ -7,7 +7,7 @@ import kimi from "./assets/providers/kimi.png";
 export const PROVIDER_ICON: Record<string, string> = { claude, openai: chatgpt, kimi, deepseek, gemini };
 
 /** Which icon a role's vendor (adapter name) shows. */
-export const VENDOR_ICON: Record<string, string> = { claude: "claude", codex: "openai", agy: "gemini" };
+export const VENDOR_ICON: Record<string, string> = { claude: "claude", codex: "openai", agy: "gemini", deepseek: "deepseek", kimi: "kimi" };
 
 export const CLAUDE_MODELS: { id: string; name: string }[] = [
   { id: "claude-opus-5-5", name: "Opus 5.5" },

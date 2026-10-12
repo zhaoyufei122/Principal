@@ -88,9 +88,13 @@ class ClaudeAdapter(Adapter):
             cmd += ["--session-id", sid]
         return cmd
 
+    def extra_env(self, spec: dict) -> dict:
+        """Environment that points Claude Code at another model service (see DeepSeekAdapter)."""
+        return {}
+
     async def run_turn(self, spec, prompt, on_event, on_proc) -> TurnResult:
         env = clean_env({"LAB_SESSION_KEY": spec["key"], "LAB_CALL_CHAIN": ",".join(spec.get("call_chain", ())),
-                         "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}"})
+                         "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}", **self.extra_env(spec)})
         proc = await spawn(self.build_cmd(spec), spec["cwd"], env, stdin_text=prompt)
         on_proc(proc)
         result, texts, usage, actions = None, [], None, {}

@@ -26,7 +26,7 @@ class Approvals:
         if self.notifier:
             await self.notifier.on_approval_request(aid, info)
         try:
-            ok, via = await asyncio.wait_for(fut, TIMEOUT)
+            ok, via = await asyncio.wait_for(fut, min(TIMEOUT, info.get("timeout") or TIMEOUT))
         except asyncio.TimeoutError:
             ok, via = False, "timeout"
         finally:

@@ -36,6 +36,7 @@ class ApprovalIn(BaseModel):
     command: str = ""
     cwd: str = ""
     why: str = ""
+    timeout: int = 600
 
 
 class Decision(BaseModel):

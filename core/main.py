@@ -23,6 +23,9 @@ from core.accounts import Accounts
 from core.agents.agy import GATE_DIR, AgyAdapter
 from core.agents.claude import ClaudeAdapter
 from core.agents.codex import CodexAdapter
+from core.agents.deepseek import DeepSeekAdapter
+from core.agents.kimi import KimiAdapter
+from core import providers
 from core.approvals import Approvals
 from core.bus import EventBus
 from core.config import CORE_INFO, DATA, DEFAULT_SECRETARY, ROOT, SECRETARY_DIR, load_config, write_json
@@ -142,7 +145,12 @@ async def amain(args):
     apply_network(cfg)
     bus = EventBus()
     setup_gate()
-    sessions = SessionManager(bus, {"claude": ClaudeAdapter(), "codex": CodexAdapter(), "agy": AgyAdapter()})
+    adapters = {"claude": ClaudeAdapter(), "codex": CodexAdapter(), "agy": AgyAdapter(), "kimi": KimiAdapter()}
+    ds = next((a for a in cfg.get("api_accounts", []) if a.get("provider") == "deepseek"), None)
+    if ds:
+        providers.DEEPSEEK_KEY_FILE = ds["key_file"]
+        adapters["deepseek"] = DeepSeekAdapter(ds["key_file"])
+    sessions = SessionManager(bus, adapters)
     sec = {**DEFAULT_SECRETARY, **cfg.get("secretary", {})}
     SECRETARY_DIR.mkdir(exist_ok=True)
     setup_secretary_files()
@@ -177,7 +185,8 @@ async def amain(args):
     async def agy_models():
         await asyncio.to_thread(refresh_agy_models)
         bus.publish("catalog")  # the APP refetches the model lists
-    side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models())]
+    side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
+            asyncio.create_task(sessions.watch_external())]
     if relay:
         side.append(asyncio.create_task(relay.run_forever()))
     if args.exit_with_parent:

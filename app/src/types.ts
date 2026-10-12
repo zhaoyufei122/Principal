@@ -8,7 +8,7 @@ export type Account = {
   plan: string | null;
   status: "ok" | "stale" | "error";
   windows: UsageWindow[];
-  balance: { amount: number; currency: string } | null;
+  balance: { amount: number; currency: string; label?: string; total?: number } | null;
   updated_at: number | null;
   note: string | null;
 };
@@ -20,7 +20,7 @@ export type SessionInfo = {
   model: string;
   effort: string;
   session_id: string;
-  state: "idle" | "working";
+  state: "idle" | "working" | "external"; // external: someone (you) is using it in a terminal
   busy: boolean;
   past_sessions?: { id: string; ended: number }[];
   turn_started?: number | null;
@@ -60,7 +60,7 @@ export type Role = {
   model: string;
   effort: string;
   key: string;
-  state: "idle" | "working";
+  state: "idle" | "working" | "external";
   session_id: string;
   past_sessions: { id: string; ended: number }[];
 };

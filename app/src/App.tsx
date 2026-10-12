@@ -70,6 +70,7 @@ export default function App() {
       (event) => {
         dispatch({ type: "event", event });
         if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
+        if (event.type === "history_changed" && event.key === targetRef.current) setReloadTick((n) => n + 1);
         if (event.type === "catalog") api.providers().then((catalog) => dispatch({ type: "catalog", catalog })).catch(() => {});
         // a finished turn may have run tools: refetch so they show up folded in the history
         if (event.type === "session_state" && event.state === "idle" && event.key === targetRef.current) {

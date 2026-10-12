@@ -59,6 +59,9 @@ def _agy_models() -> list[dict]:
     return list(fams.values())
 
 
+DEEPSEEK_KEY_FILE: str | None = None  # set by main from config.json api_accounts
+
+
 def catalog() -> dict:
     codex = _codex_models()
     agy = _agy_models()
@@ -67,6 +70,12 @@ def catalog() -> dict:
         "codex": {"name": "ChatGPT · Codex", "icon": "openai", "models": codex,
                   "efforts": sorted({e for m in codex for e in m["efforts"]}, key=EFFORT_ORDER.index)},
     }
+    from core.agents.kimi import models as kimi_models
+    if km := kimi_models():
+        out["kimi"] = {"name": "Kimi", "icon": "kimi", "models": km, "efforts": ["low", "high"]}
+    if DEEPSEEK_KEY_FILE:
+        from core.agents.deepseek import MODELS
+        out["deepseek"] = {"name": "DeepSeek", "icon": "deepseek", "models": MODELS, "efforts": ["medium", "high"]}
     if agy:
         out["agy"] = {"name": "Gemini · Antigravity", "icon": "gemini", "models": agy,
                       "efforts": sorted({e for m in agy for e in m["efforts"]}, key=EFFORT_ORDER.index)}

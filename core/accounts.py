@@ -152,6 +152,11 @@ async def kimi(http: httpx.AsyncClient) -> dict | None:
             acc["windows"].append({"label": label, "used_pct": round(100 * float(u.get("used_ratio") or 0)),
                                    "resets_at": _epoch(u.get("reset_time"))})
     wallet = d.get("booster_wallet") or {}
+    bal = wallet.get("balance") or {}
+    if bal.get("amountLeft") is not None:
+        # amounts come in billionths of a yuan (12500000000 = ¥12.50); spent once the weekly quota runs out
+        acc["balance"] = {"amount": int(bal["amountLeft"]) / 1e9, "currency": "CNY", "label": "钱包",
+                          "total": int(bal.get("amount") or 0) / 1e9}
     cap, used = wallet.get("monthlyChargeLimit") or {}, wallet.get("monthlyUsed") or {}
     if cap.get("priceInCents"):
         c, u = float(cap["priceInCents"]) / 100, float(used.get("priceInCents") or 0) / 100

@@ -97,18 +97,24 @@ def decide(decision: str, reason: str):
     sys.exit(0)
 
 
-def ask_core(payload: dict) -> dict:
+def ask_core(payload: dict, wait: float = 890) -> dict:
     info = json.loads(CORE_INFO.read_text())
     req = urllib.request.Request(
         f"http://127.0.0.1:{info['port']}/api/approval", data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "X-Lab-Token": info["token"]})
-    with _LOCAL.open(req, timeout=890) as r:
+    with _LOCAL.open(req, timeout=wait) as r:
         return json.load(r)
 
 
+SHELL_TOOLS = {"Bash", "Shell"}  # Claude Code calls its shell tool Bash, Kimi CLI calls it Shell
+
+
 def main():
+    # --max-wait N: answer within N seconds. Kimi lets a hook run 600 s at most and then *allows* the call,
+    # so its hook passes a shorter wait: an unanswered request must end as a refusal, never as a timeout.
+    max_wait = int(sys.argv[sys.argv.index("--max-wait") + 1]) if "--max-wait" in sys.argv else 600
     data = json.load(sys.stdin)
-    if data.get("tool_name") != "Bash":
+    if data.get("tool_name") not in SHELL_TOOLS:
         return
     command = data.get("tool_input", {}).get("command", "")
     hits = matches(command)
@@ -118,7 +124,8 @@ def main():
     try:
         res = ask_core({"session_key": os.environ.get("LAB_SESSION_KEY", ""), "label": label,
                         "command": command, "cwd": data.get("cwd", ""),
-                        "why": data.get("tool_input", {}).get("description", "")})  # the agent's own words
+                        "why": data.get("tool_input", {}).get("description", ""),  # the agent's own words
+                        "timeout": max_wait}, wait=max_wait + 20)
     except Exception:
         decide("deny", f"这条命令属于「{label}」，需要用户确认，但 Lab Supervisor 后台没有运行，无法请示，已拒绝。")
     if res.get("decision") == "allow":

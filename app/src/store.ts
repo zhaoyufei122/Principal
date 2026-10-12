@@ -129,6 +129,29 @@ function liveStep(live: Live | undefined, ev: any): Live {
     }
     return L;
   }
+  // Kimi --print stream-json: whole messages (thinking, text, tool calls), then tool results
+  if (ev?.role === "assistant" && (Array.isArray(ev.content) || typeof ev.content === "string")) {
+    for (const c of typeof ev.content === "string" ? [{ type: "text", text: ev.content }] : ev.content) {
+      if (c?.type === "think" && c.think?.trim()) L.steps.push({ role: "thinking", text: c.think, ts: now });
+      if (c?.type === "text" && c.text?.trim()) L.steps.push({ role: "assistant", text: c.text, ts: now });
+    }
+    for (const tc of ev.tool_calls ?? []) {
+      let args: any = {};
+      try { args = JSON.parse(tc.function?.arguments || "{}"); } catch { /* partial */ }
+      const cmd = tc.function?.name === "Shell" ? args.command : undefined;
+      L.steps.push({ role: "tool", ts: now, turn_id: tc.id, pending: true,
+                     text: cmd ? `运行：${cmd}` : `使用 ${tc.function?.name}`,
+                     detail: { input: cmd ?? JSON.stringify(args, null, 1) } });
+    }
+    return L;
+  }
+  if (ev?.role === "tool" && ev.tool_call_id) {
+    const i = L.steps.findIndex((s) => s.turn_id === ev.tool_call_id);
+    const out = typeof ev.content === "string" ? ev.content : (ev.content ?? []).map((c: any) => c?.text ?? "").join("\n");
+    if (i >= 0) put(i, { pending: false, detail: { ...L.steps[i].detail, output: out.replace(/^<system>.*?<\/system>\n?/, ""),
+                                                  ok: !out.includes("<system>ERROR") && !out.includes("Blocked by") } });
+    return L;
+  }
   // agy stream-json: step_update with text deltas and tool steps (no thinking in its stream)
   if (ev?.event === "step_update") {
     const b = ev.step_update || {};
@@ -166,6 +189,7 @@ function liveStep(live: Live | undefined, ev: any): Live {
 
 /** One line describing what an agent is doing right now, from its raw stream event. */
 export function describe(ev: any): string | null {
+  if (ev?.type === "principal_wait_external") return "等你在终端里的这一轮结束，再把消息送进去…";
   if (ev?.type === "principal_retry") return `网络中断，${ev.wait} 秒后重试（第 ${ev.attempt}/${ev.of} 次）`;
   if (ev?.type === "system" && ev.subtype === "init") return "准备中…";
   if (ev?.type !== "assistant") return null;

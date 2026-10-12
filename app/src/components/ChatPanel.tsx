@@ -215,6 +215,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
                   buttonClass="rounded-lg px-1.5 py-0.5 text-[14px] font-semibold text-ink hover:bg-sunken"
                   options={p.targets.map((t) => ({ value: t.key, label: t.label, group: t.group }))} />
           {working && <div className="px-0.5 text-[11px] text-accent">工作中…</div>}
+          {p.session?.state === "external" && <div className="px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>}
         </div>
         {isLab && (
           <div className="relative">

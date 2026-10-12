@@ -69,9 +69,10 @@ function AccountCard({ a }: { a: Account }) {
       )}
       {a.balance && (
         <div className="mt-2.5 flex items-baseline justify-between">
-          <span className="text-[11.5px] text-ink2">余额</span>
+          <span className="text-[11.5px] text-ink2">{a.balance.label ?? "余额"}</span>
           <span className="text-[15px] font-semibold">
             {a.balance.currency === "CNY" ? "¥" : ""}{a.balance.amount.toFixed(2)}
+            {a.balance.total ? <span className="ml-1 text-[11px] font-normal text-muted">/ ¥{a.balance.total.toFixed(2)}</span> : null}
           </span>
         </div>
       )}

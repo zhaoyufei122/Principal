@@ -284,7 +284,7 @@ class Labs:
             members,
             "长期记忆在 .lab/ 里：decisions.md（决策记录）、tasks.json（任务板）、notes.md（项目笔记）。新会话开工前先读这几个文件。",
         ]
-        if role["provider"] in ("claude", "agy"):
+        if role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
                          '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。')
         else:

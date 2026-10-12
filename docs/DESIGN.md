@@ -78,7 +78,8 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 | Gemini（agy） | `agy --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=<消息>`；会话 ID 在第一个 `init` 事件里 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
-| API 类（DeepSeek 等） | 直接调 HTTP 接口，历史由本 APP 自己保存 | `data/api_sessions/<ID>.jsonl` |
+| DeepSeek | Claude Code + 环境变量 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_AUTH_TOKEN=<key>`：DeepSeek 没有自己的 agent CLI，借 Claude Code 跑，工具、拦截 hook、会话文件都和 Claude 一样 | 同 Claude |
+| Kimi（CLI） | `kimi --print --output-format stream-json -m <M> --thinking/--no-thinking -w <目录> --config-file <生成的配置> [-r <ID>] --prompt=<消息>`；会话 ID 在 stderr 的 `kimi -r <ID>` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 
 这个模式在 `smolvla_realsense/.claude_tools/codex_ask.sh`（Opus 调用 Astra 6）和 `kimi_ask.sh` 里已经用过，可靠。
 
@@ -87,7 +88,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 - 同一个会话**一次只跑一轮**。忙的时候新消息排队，按顺序处理。
 - 换模型或 effort：同一个会话继续用，下一轮带新参数即可。
 - 换厂商（比如秘书从 Claude 换成 Gemini）：只能开新会话。默认先让旧的一位写交接摘要（`POST /api/sessions/{key}/switch`），作为系统通知交给新的一位；旧会话的历史保留可查。
-- 不要在终端里同时打开同一个会话，否则两边会打架。APP 里要提示这一点。
+- **你在终端里用同一个会话时**：后台每 2 秒看一次各会话文件，发现不是自己发起的变化，就把岗位标成"你在终端里用它"并实时刷新历史；判断这一轮是否结束看文件末尾（Claude 的回复标着 end_turn、Codex 的 task_complete），工具长时间运行也算在忙。这期间要发给它的消息先排队，等终端那一轮结束再送进去。
 
 ---
 
@@ -120,6 +121,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 - 实现方式：
   - **Claude**：PreToolUse hook（`core/hooks/guard.py`）。
   - **agy**：后台模式下既不能请示也不执行 hooks.json（已实测：项目级、全局都不生效），所以用**命令门卫**：`data/gate/` 里放 `rm`、`sudo`、`git`、`kill` 等同名链接，指向 `core/hooks/gate.py`，并放在 agent 的 PATH 最前面。规则和 Claude 共用 `guard_rules.json`。
+  - **Kimi**：Kimi 自己的 PreToolUse hook（`config.toml` 的 `[[hooks]]`）。不改你的配置文件：每轮把你的配置加上 hook 写成 `data/kimi_config.json` 再交给它。Kimi 的 hook 最多等 600 秒、超时会放行，所以它的确认最多等 540 秒，超时一律拒绝。实测：没有 hook 只靠门卫时，Kimi 会主动绕过；有 hook 后拦得住。
   - **Codex**：只读岗位用只读沙箱，执行岗位只能写实验室文件夹。
   - 两种拦截都只挡常见命令，挡不住 agent 自己写脚本去删文件。
   - 规则按"真正执行的程序"判断（`guard_rules.json` 里写程序名和参数）：先把命令拆成一条条子命令，识别 `sudo`/`xargs`/`timeout`/`bash -c` 这类包装，引号里的文字不算命令，所以 `grep "rm"` 不会被当成删除。

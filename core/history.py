@@ -10,6 +10,7 @@ turned back into sources. Files can be tens of MB, so each is parsed once and th
 
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -230,12 +231,107 @@ def codex_file(session_id: str) -> Path | None:
     return hits[-1] if hits else None
 
 
+def kimi_file(session_id: str) -> Path | None:
+    hits = sorted((Path.home() / ".kimi/sessions").glob(f"*/{session_id}/context.jsonl"))
+    return hits[-1] if hits else None
+
+
+def native_path(provider: str, cwd: str, session_id: str) -> Path | None:
+    """The CLI's own file for this session, if it exists (agy keeps none the APP can read)."""
+    if not session_id:
+        return None
+    if provider in ("claude", "deepseek"):  # DeepSeek runs on Claude Code
+        f = claude_file(cwd, session_id)
+        return f if f.exists() else None
+    if provider == "codex":
+        return codex_file(session_id)
+    if provider == "kimi":
+        return kimi_file(session_id)
+    return None
+
+
+PARSERS = {"claude": "_claude_rows", "deepseek": "_claude_rows", "codex": "_codex_rows", "kimi": "_kimi_rows"}
+
+
 def native(provider: str, cwd: str, session_id: str) -> list[dict] | None:
     """Full history from the CLI's files, or None when this session has no file yet."""
-    if provider == "claude":
-        f = claude_file(cwd, session_id)
-        return _parse(f, _claude_rows) if f.exists() else None
+    f = native_path(provider, cwd, session_id)
+    return _parse(f, globals()[PARSERS[provider]]) if f else None
+
+
+# ---------------------------------------------------------------- Kimi
+
+def _kimi_rows(line: str, state: dict) -> list[dict]:
+    """context.jsonl has no timestamps: a row takes the time in Principal's own tag, else the one before it."""
+    d = json.loads(line)
+    role, content = d.get("role"), d.get("content")
+    parts = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
+    ts = state.get("kimi_ts", 0.0)
+    if role == "user":
+        text = "\n".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
+        m = re.search(r"· (\d\d)-(\d\d) (\d\d):(\d\d)\]", text)
+        if m:
+            year = datetime.now().year
+            ts = datetime(year, *map(int, m.groups())).timestamp()
+            state["kimi_ts"] = ts
+        return split_prompt(text, ts) if text and not text.startswith("<") else []
+    if role == "assistant":
+        rows = []
+        for p in parts:
+            if p.get("type") == "think" and p.get("think", "").strip():
+                rows.append({"role": "thinking", "text": p["think"], "ts": ts})
+            elif p.get("type") == "text" and p.get("text", "").strip():
+                rows.append({"role": "assistant", "text": p["text"], "ts": ts})
+        for tc in d.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            cmd = args.get("command") if fn.get("name") == "Shell" else None
+            row = {"role": "tool", "text": f"运行：{cmd[:200]}" if cmd else f"使用 {fn.get('name', '')}", "ts": ts,
+                   "detail": {"input": _clip(cmd or json.dumps(args, ensure_ascii=False, indent=1), IN_MAX)}}
+            state["tools"][tc.get("id")] = row
+            rows.append(row)
+        return rows
+    if role == "tool":
+        out = content if isinstance(content, str) else "\n".join(p.get("text", "") for p in parts)
+        _attach(state, d.get("tool_call_id"), re.sub(r"^<system>.*?</system>\n?", "", out), "<system>ERROR" not in out)
+    return []
+
+
+# ---------------------------------------------------------------- is someone using this session elsewhere?
+
+def _tail(path: Path, nbytes: int = 400_000) -> list[str]:
+    with path.open("rb") as f:
+        f.seek(max(0, path.stat().st_size - nbytes))
+        return f.read().decode("utf-8", errors="replace").splitlines()[1:]  # first line may be cut
+
+
+def busy_elsewhere(provider: str, path: Path) -> bool:
+    """Is a turn in progress in this session file (typically you, in a terminal)? A long tool run counts as
+    busy; an interrupted turn (your message last, nothing for 3 minutes) does not."""
+    idle_for = time.time() - path.stat().st_mtime
+    if provider in ("claude", "deepseek"):
+        for line in reversed(_tail(path)):
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if d.get("type") not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta"):
+                continue
+            if d["type"] == "assistant":
+                return (d.get("message") or {}).get("stop_reason") not in ("end_turn", "stop_sequence", "max_tokens")
+            content = (d.get("message") or {}).get("content")
+            text = content if isinstance(content, str) else ""
+            return idle_for < 180 and not text.startswith("[Request interrupted")
+        return False
     if provider == "codex":
-        f = codex_file(session_id)
-        return _parse(f, _codex_rows) if f else None
-    return None
+        for line in reversed(_tail(path)):
+            p = (json.loads(line) if line.strip().startswith("{") else {}).get("payload") or {}
+            if p.get("type") in ("task_complete", "turn_aborted"):
+                return False
+            if p.get("type") == "task_started":
+                return idle_for < 7200
+        return False
+    return idle_for < 30  # kimi: no clear end marker, go by quiet time

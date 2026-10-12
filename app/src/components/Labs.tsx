@@ -18,7 +18,7 @@ const short = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
 
 export function LabCard({ lab, catalog, onOpen }: { lab: Lab; catalog: Catalog; onOpen: () => void }) {
   const pi = lab.roles.find((r) => r.kind === "pi");
-  const working = lab.roles.filter((r) => r.state === "working").length;
+  const working = lab.roles.filter((r) => r.state === "working" || r.state === "external").length;
   return (
     <button onClick={onOpen}
             className="flex h-32 w-full min-w-0 flex-col justify-between rounded-2xl border border-line bg-panel p-4 text-left shadow-card transition hover:-translate-y-0.5 hover:border-accent/40">
@@ -167,13 +167,14 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
   onSelect: () => void; onRotate: () => void; onRemove?: () => void;
 }) {
   const working = role.state === "working";
+  const external = role.state === "external";
   return (
     <div onClick={onSelect}
          className={`group relative w-[210px] cursor-pointer rounded-2xl border bg-panel p-3.5 shadow-card transition ${selected ? "border-accent ring-2 ring-accent/30" : "border-line hover:border-accent/40"}`}>
       <div className="flex items-center gap-2.5">
         <div className="relative">
           <ProviderIcon provider={VENDOR_ICON[role.provider] ?? role.provider} />
-          {working && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-accent ring-2 ring-panel" />}
+          {(working || external) && <span className={`absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full ring-2 ring-panel ${external ? "bg-human" : "bg-accent"}`} />}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -184,7 +185,8 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
         </div>
       </div>
       <div className="mt-2 truncate text-[11.5px] text-ink2" title={role.duty}>
-        {working ? <span className="text-accent">{activity ?? "工作中…"}</span> : role.duty || "—"}
+        {working ? <span className="text-accent">{activity ?? "工作中…"}</span>
+          : external ? <span className="text-human">你在终端里用它</span> : role.duty || "—"}
       </div>
       <div className="absolute right-2 top-2 hidden gap-0.5 group-hover:flex">
         <button title="开新会话（旧会话保留）" onClick={(e) => { e.stopPropagation(); onRotate(); }}
