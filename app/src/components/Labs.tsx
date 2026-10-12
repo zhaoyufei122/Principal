@@ -202,11 +202,16 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
   );
 }
 
-function AddRoleModal({ lab, catalog, onClose }: { lab: Lab; catalog: Catalog; onClose: () => void }) {
+function AddRoleModal({ lab, catalog, initialKind, onClose }: { lab: Lab; catalog: Catalog; initialKind: "worker" | "reviewer"; onClose: () => void }) {
   const [title, setTitle] = useState("");
-  const [kind, setKind] = useState<"worker" | "reviewer">("reviewer");
+  const [kind, setKind] = useState<"worker" | "reviewer">(initialKind);
   const [duty, setDuty] = useState("");
-  const [brain, setBrain] = useState<Brain>({ provider: "codex", model: "gpt-6-astra", effort: "max" });
+  // a reviewer is best a different vendor from the PI; an engineer, whatever does the work well
+  const first = (p: string) => catalog[p]?.models[0]?.id;
+  const [brain, setBrain] = useState<Brain>(
+    initialKind === "reviewer" && first("codex") ? { provider: "codex", model: first("codex")!, effort: "high" }
+      : first("claude") ? { provider: "claude", model: "claude-sonnet-5-5", effort: "high" }
+      : { provider: Object.keys(catalog)[0] ?? "claude", model: first(Object.keys(catalog)[0] ?? "claude") ?? "", effort: "high" });
   const [err, setErr] = useState("");
   const submit = async () => {
     try {
@@ -223,7 +228,7 @@ function AddRoleModal({ lab, catalog, onClose }: { lab: Lab; catalog: Catalog; o
         {(["reviewer", "worker"] as const).map((k) => (
           <button key={k} onClick={() => setKind(k)}
                   className={`flex-1 rounded-md py-1.5 ${kind === k ? "bg-panel font-medium shadow-sm" : "text-muted"}`}>
-            {k === "reviewer" ? "复核（只读，只给意见）" : "执行（可以改文件）"}
+            {k === "reviewer" ? "复核（和 PI 平级，只读，只给意见）" : "执行（PI 派活，可以改文件）"}
           </button>
         ))}
       </div>
@@ -429,12 +434,13 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
   lab: Lab; catalog: Catalog; target: string; activity: Record<string, string | null>;
   rows: LabRow[]; tasks: Task[]; runs: Run[]; onBack: () => void; onSelect: (key: string) => void;
 }) {
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"worker" | "reviewer" | null>(null);
   const [protecting, setProtecting] = useState(false);
   const [tab, setTab] = useState<"tasks" | "feed" | "runs">("feed");
   const running = runs.filter((r) => r.status === "running").length;
   const pi = lab.roles.find((r) => r.kind === "pi")!;
-  const members = lab.roles.filter((r) => r.kind !== "pi");
+  const reviewers = lab.roles.filter((r) => r.kind === "reviewer");
+  const workers = lab.roles.filter((r) => r.kind === "worker");
   const rotate = (r: Role) => {
     if (confirm(`给「${r.title}」开一个新会话？\n旧会话会保留，随时可以翻看；新会话会先读实验室的 .lab/ 记忆。`)) api.rotate(lab.id, r.id);
   };
@@ -461,15 +467,32 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
           </button>
         </header>
 
-        {/* org chart: PI on top, roles below — same hierarchy as the logo */}
-        <section className="mt-7 flex flex-col items-center">
-          {card(pi)}
-          <div className="h-6 w-px bg-line" />
+        {/* org chart: the PI in the middle; reviewers beside it (independent, read-only, dashed line);
+            engineers below it (the PI hands them work, solid line). The PI may also do the work itself. */}
+        <section className="mt-7">
+          <div className="grid grid-cols-[1fr_auto_1fr]">
+            <div />
+            <div className="flex flex-col items-center">
+              {card(pi)}
+              <div className="min-h-6 w-px flex-1 bg-line" />{/* down to the engineers, however tall the reviewers get */}
+            </div>
+            <div className="flex min-w-0 items-start self-start">
+              <div className="mt-[49px] w-7 shrink-0 border-t-2 border-dashed border-line" />
+              <div className={`flex flex-col gap-2.5 ${reviewers.length > 1 ? "border-l-2 border-dashed border-line pl-3" : ""}`}>
+                {reviewers.map(card)}
+                <button onClick={() => setAdding("reviewer")} title="复核和 PI 平级：独立核对方案、代码和结论，只读"
+                        className={`flex items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-line text-muted hover:border-accent/40 hover:text-ink ${
+                          reviewers.length ? "h-9 w-[210px] text-[11.5px]" : "h-[98px] w-[210px] flex-col text-[12px]"}`}>
+                  <PlusIcon className={reviewers.length ? "h-3.5 w-3.5" : "h-4 w-4"} />加复核
+                </button>
+              </div>
+            </div>
+          </div>
           <div className="relative flex flex-wrap justify-center gap-3 pt-3 before:absolute before:left-[105px] before:right-[105px] before:top-0 before:h-px before:bg-line">
-            {members.map(card)}
-            <button onClick={() => setAdding(true)}
+            {workers.map(card)}
+            <button onClick={() => setAdding("worker")} title="执行岗位由 PI 派活、做完交回验收"
                     className="flex h-[98px] w-[210px] flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-line text-muted hover:border-accent/40 hover:text-ink">
-              <PlusIcon /><span className="text-[12px]">加岗位</span>
+              <PlusIcon /><span className="text-[12px]">加执行</span>
             </button>
           </div>
         </section>
@@ -489,7 +512,7 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
           </div>
         </section>
       </div>
-      {adding && <AddRoleModal lab={lab} catalog={catalog} onClose={() => setAdding(false)} />}
+      {adding && <AddRoleModal lab={lab} catalog={catalog} initialKind={adding} onClose={() => setAdding(null)} />}
       {protecting && <ProtectModal lab={lab} onClose={() => setProtecting(false)} />}
     </main>
   );

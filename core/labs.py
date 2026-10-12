@@ -52,7 +52,8 @@ PI_RULES = """你对本实验室的技术问题有决策权，可以自己做，
 - 任何对外发布的内容"""
 
 ROLE_RULES = {
-    "reviewer": "你只读：只给意见，不改任何文件。",
+    "reviewer": "你和 PI 平级，独立于 PI：核对 PI 和执行岗位的方案、代码和结论，只读，只给意见，不改任何文件。"
+                "看到问题直接说清楚，不必迁就 PI；你和 PI 意见不一致、PI 又无法裁决时，PI 会请示用户。",
     "worker": "你负责执行分给你的任务。做完直接回复结果，结果会自动交回给派任务的人。",
 }
 
@@ -184,7 +185,7 @@ class Labs:
                 (d / fname).write_text(head, encoding="utf-8")
         if not (d / "tasks.json").exists():
             write_json(d / "tasks.json", [])
-        roles = [{"id": "pi", "title": "PI", "kind": "pi", "duty": "本实验室的最高技术负责人：定方案、拆任务、协调成员、验收结果。",
+        roles = [{"id": "pi", "title": "PI", "kind": "pi", "duty": "本实验室的最高技术负责人：定方案、拆任务、验收结果；可以自己动手，也可以派给执行岗位。",
                   "provider": pi.get("provider", "claude"), "model": pi.get("model", "claude-opus-5-5"),
                   "effort": pi.get("effort", "max")}]
         roles += [dict(r) for r in TEMPLATES.get(template, [])]
@@ -287,7 +288,7 @@ class Labs:
         members = "\n".join(
             f"- {r['id']}：{r['title']}（{KIND_CN[r['kind']]} · {model_name(r['provider'], r['model'])}"
             f"{' · 只读' if r['kind'] == 'reviewer' else ''}）{'← 你' if r is role else ''}" for r in lab["roles"])
-        boss = "用户（经秘书）" if role["kind"] == "pi" else "PI"
+        boss = {"pi": "用户（经秘书）", "reviewer": "用户（你独立于 PI）"}.get(role["kind"], "PI")
         lines = [
             "[岗位说明 · 系统]",
             f"你是「{lab['name']}」实验室的 {role['title']}（{KIND_CN[role['kind']]}）。",
