@@ -92,8 +92,11 @@ export function Select({ value, options, onChange, compact = false, up = false, 
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div style={pos} className="z-50 max-h-72 w-max max-w-[300px] overflow-y-auto rounded-xl bg-panel p-1 shadow-2xl ring-1 ring-line">
+          {/* preventDefault: inside a <label> (form fields), a click on empty space is passed on to the label's
+              first button, which is this one, and would open the list again right after closing it */}
+          <div className="fixed inset-0 z-40" onMouseDown={(e) => e.preventDefault()} onClick={(e) => { e.preventDefault(); setOpen(false); }} />
+          <div style={pos} onClick={(e) => e.preventDefault()}
+               className="z-50 max-h-72 w-max max-w-[300px] overflow-y-auto rounded-xl bg-panel p-1 shadow-2xl ring-1 ring-line">
             {groups.map((g) => (
               <div key={g}>
                 {g && <div className="px-2.5 pb-0.5 pt-1.5 text-[10.5px] font-medium text-muted">{g}</div>}

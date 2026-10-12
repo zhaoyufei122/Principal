@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { api, consoleUrl } from "../api";
 import type { ConsoleInfo } from "../types";
@@ -24,12 +25,19 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
   useEffect(() => {
     if (!live || !box.current) return;
     const term = new Terminal({
-      fontFamily: '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace',
+      fontFamily: '"DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace',
       fontSize: 12.5, lineHeight: 1.12, cursorBlink: true, scrollback: 4000, theme: THEME,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(box.current);
+    // GPU drawing puts every glyph in its own cell: Chinese (two cells each) and box-drawing lines come from
+    // fallback fonts of other widths, which the default renderer let drift (spaced-out Chinese, short lines)
+    try {
+      const gl = new WebglAddon();
+      gl.onContextLoss(() => gl.dispose());
+      term.loadAddon(gl);
+    } catch { /* no WebGL: the default renderer */ }
     // core answers "which terminal are you?" itself (the CLI runs even with no tab open): stay quiet here
     term.parser.registerCsiHandler({ final: "c" }, () => true);
     term.parser.registerCsiHandler({ prefix: ">", final: "c" }, () => true);
