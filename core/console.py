@@ -95,6 +95,27 @@ def typeable(text: str) -> str:
     return text + " " if re.search(r"@\S*$", text) else text
 
 
+def terminal_status(session_id: str, ours: set[int]) -> str | None:
+    """What Claude Code itself says about this session when you have it open in a terminal of your own:
+    busy | idle | waiting | blocked (it rewrites ~/.claude/sessions/<pid>.json at every change). None: not open."""
+    for f in REGISTRY.glob("*.json"):
+        try:
+            d = json.loads(f.read_text())
+            pid = int(d.get("pid") or 0)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if d.get("sessionId") != session_id or d.get("kind") != "interactive" or pid in ours:
+            continue
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            pass
+        return str(d.get("status") or "busy")
+    return None
+
+
 def held_elsewhere(session_id: str, ours: set[int]) -> int | None:
     """pid of a Claude Code you opened yourself on this session: two processes must not write one session."""
     for f in REGISTRY.glob("*.json"):

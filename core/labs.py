@@ -629,7 +629,10 @@ class Labs:
         for l in labs:
             out.append(f"# {l['name']}（{l['id']}） {l['path']}")
             for r in l["roles"]:
-                st = "工作中" if self.sessions.state.get(key_of(l["id"], r["id"])) == "working" else "空闲"
+                k = key_of(l["id"], r["id"])
+                state, by = self.sessions.state.get(k), self.sessions.external_by.get(k)
+                st = ("工作中" if state == "working" else "定时任务运行中" if state == "external" and by == "auto"
+                      else "在用户自己的终端里工作" if state == "external" else "空闲")
                 out.append(f"- {r['id']}：{r['title']} · {model_name(r['provider'], r['model'])} · {st}")
             open_tasks = [t for t in self.tasks(l["id"]) if t["status"] in ("todo", "doing", "review")]
             for t in open_tasks:

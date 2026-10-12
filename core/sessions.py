@@ -356,11 +356,21 @@ class SessionManager:
         changed = prev is not None and sig != prev
         if changed and time.time() - self._turn_end.get(key, 0) < 5:  # the tail of our own turn
             return
-        if not changed and not self.external.get(key):
-            return
         if changed:
             self.bus.publish("history_changed", key=key)
-        busy = await asyncio.to_thread(busy_elsewhere, spec["provider"], path)
+        # Claude Code says itself whether a session open in your terminal is busy; a long think writes nothing
+        # to the file for minutes, so the file alone would call it idle
+        status = None
+        if spec.get("provider") in ("claude", "deepseek"):
+            from core.console import terminal_status
+            ours = {c.pid for c in self.consoles.live.values()} if self.consoles else set()
+            status = await asyncio.to_thread(terminal_status, spec["session_id"], ours)
+        if status is not None:
+            busy = status != "idle"
+        elif not changed and not self.external.get(key):
+            return
+        else:
+            busy = await asyncio.to_thread(busy_elsewhere, spec["provider"], path)
         if busy != self.external.get(key, False):
             self.external[key] = busy
             self.external_by[key] = "terminal"
