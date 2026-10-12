@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from core import tgformat
-from core.relay import INBOX, SECRETARY, Channel, Relay
+from core.relay import INBOX, SECRETARY, Relay, Streaming
 
 log = logging.getLogger("telegram")
 
@@ -125,10 +125,11 @@ async def retry_forever(coro_fn, what: str):
             delay = min(delay * 2, 60)
 
 
-class TelegramChannel(Channel):
+class TelegramChannel(Streaming):
     name, label = "telegram", "Telegram"
 
     def __init__(self, tg: Telegram, admin_id: int, relay: Relay):
+        super().__init__()
         self.tg, self.admin, self.relay = tg, admin_id, relay
         self.offset = None
         self._approval_msgs: dict[str, int] = {}
@@ -214,8 +215,23 @@ class TelegramChannel(Channel):
 
     # ---- out ----
     async def reply(self, text: str):
-        if text:
+        if text and not self.already_sent(text):  # usually its last words already went out as it said them
             await self.send_text(text)
+
+    # ---- the turn as it happens (relay.Streaming): words as messages, commands in monospace lines ----
+    async def words(self, text: str):
+        await self.send_text(text)
+
+    async def steps(self, handle: int | None, lines: list[str], since: float, running: bool) -> int | None:
+        shown = ([f"…前面还有 {len(lines) - 8} 条"] if len(lines) > 8 else []) + \
+                [f"`▸ {line.replace('`', "'")}`" for line in lines[-8:]]
+        if running:
+            shown.append(f"⏳ {int(time.time() - since)} 秒")
+        text = "\n".join(shown)
+        if handle is None:
+            return (await self.tg.send_text(self.admin, text))[-1]["message_id"]
+        await self.tg.edit_text(self.admin, handle, text)
+        return handle
 
     async def send_text(self, text: str, reply_markup: dict | None = None):
         return await self.tg.send_text(self.admin, text, reply_markup)

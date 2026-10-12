@@ -24,7 +24,7 @@ import httpx
 
 from core import tgformat
 from core.config import load_config, save_config
-from core.relay import INBOX, Channel, Progress, Relay
+from core.relay import INBOX, Progress, Relay, Streaming
 
 log = logging.getLogger("feishu")
 
@@ -179,15 +179,6 @@ def activity_card(lines: list[str], since: float, running: bool) -> dict:
                 "tag": "plain_text", "content": "\n".join(shown), "text_size": "notation", "text_color": "grey"}}]}}
 
 
-def covered(final: str, sent: list[str]) -> bool:
-    """Has the final answer already gone out piece by piece?"""
-    norm = lambda s: re.sub(r"[\s*_`#>|-]+", "", s)
-    rest = norm(final)
-    for t in sent:
-        rest = rest.replace(norm(t), "")
-    return len(rest) <= max(8, len(norm(final)) // 20)
-
-
 def approval_card(aid: str, ask: dict, verdict: str = "", ok: bool = False) -> dict:
     why = f"\n它的说明：{ask['why']}" if ask["why"] else ""
     elements = [{"tag": "markdown", "content": f"**{ask['who']}** 想执行（{ask['label']}）{why}\n```bash\n{ask['command']}\n```"}]
@@ -225,10 +216,11 @@ def _post_text(content: dict) -> tuple[str, list[str]]:
     return "\n".join(lines).strip(), images
 
 
-class FeishuChannel(Channel):
+class FeishuChannel(Streaming):
     name, label = "feishu", "飞书"
 
     def __init__(self, app_id: str, app_secret: str, owner: str, relay: Relay):
+        super().__init__()
         self.app_id, self.app_secret, self.owner, self.relay = app_id, app_secret, owner, relay
         self.api = FeishuAPI(app_id, app_secret)
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -237,10 +229,6 @@ class FeishuChannel(Channel):
         self._seen: deque[str] = deque(maxlen=300)  # Feishu may deliver an event twice
         self._typing: list[tuple[str, str]] = []    # (message, reaction) shown while the secretary works
         self._asks: dict[str, tuple[str, dict]] = {}  # approval id -> (card message, what was asked)
-        self._st: dict | None = None                 # the turn being shown: how far, its open command card, its words
-        self._streamed: list[str] = []               # what of the last turn already went out piece by piece
-        self._rlock = asyncio.Lock()
-        self._timer: asyncio.Task | None = None
 
     def _set(self, connected: bool):
         if self.connected != connected:
@@ -385,8 +373,7 @@ class FeishuChannel(Channel):
 
     async def reply(self, text: str):
         await self._clear_typing()
-        sent, self._streamed = self._streamed, []
-        if text and not covered(text, sent):  # usually its last words already went out as it said them
+        if text and not self.already_sent(text):  # usually its last words already went out as it said them
             await self.send_text(text)
 
     def _owner(self) -> str:
@@ -418,71 +405,19 @@ class FeishuChannel(Channel):
         if caption:
             await self.send_text(caption)
 
-    # ---- the turn as it happens, like the CLI: what it says as messages, its commands as small grey lines ----
-    async def progress(self, prog: Progress):
-        if not self.owner:
-            return
-        if self._st is None or self._st["prog"] is not prog:  # joining mid-turn: from the newest step on
-            self._st = {"prog": prog, "done": max(0, len(prog.items) - 1), "card": None, "texts": []}
-        await self._render()
+    # ---- the turn as it happens (relay.Streaming): words as messages, commands in a small grey card ----
+    def can_stream(self) -> bool:
+        return bool(self.owner)
 
-    async def _render(self, final: bool = False):
-        st = self._st
-        if not st:
-            return
-        async with self._rlock:
-            prog = st["prog"]
-            upto = prog.ready(time.time(), everything=final)
-            while st["done"] < upto:
-                item = prog.items[st["done"]]
-                st["done"] += 1
-                if item["kind"] == "text":  # it speaks: the commands so far stay as they are, the words go out
-                    await self._close_card(st)
-                    await self.send_text(item["text"])
-                    st["texts"].append(item["text"])
-                else:
-                    st["card"] = st["card"] or {"mid": None, "lines": [], "shown": 0.0, "since": time.time()}
-                    st["card"]["lines"].append(item["text"])
-            card = st["card"]
-            if final:
-                await self._close_card(st)
-            elif card and (card["mid"] is None or time.time() - card["shown"] >= 1.5):
-                await self._show_card(card, prog, running=True)
-            elif card:
-                self._later(card["shown"] + 1.5 - time.time())  # at most one update per 1.5 s
-            if not final and upto < len(prog.items):
-                self._later(Progress.SETTLE)
+    async def words(self, text: str):
+        await self.send_text(text)
 
-    def _later(self, delay: float):
-        if self._timer is None or self._timer.done():
-            async def again():
-                await asyncio.sleep(max(delay, 0.1))
-                await self._render()
-            self._timer = asyncio.create_task(again())
-
-    async def _show_card(self, card: dict, prog: Progress, running: bool):
-        body = activity_card(card["lines"], card["since"], running)
-        try:
-            if card["mid"] is None:
-                card["mid"] = await self.api.send(self.owner, "interactive", body)
-            else:
-                await self.api.patch_card(card["mid"], body)
-        except (FeishuError, httpx.HTTPError) as e:
-            log.info("activity card failed: %s", e)
-        card["shown"] = time.time()
-
-    async def _close_card(self, st: dict):
-        if card := st["card"]:
-            st["card"] = None
-            await self._show_card(card, st["prog"], running=False)
-
-    async def progress_end(self, prog: Progress, final: str):
-        if self._st and self._st["prog"] is prog:
-            if self._timer and not self._timer.done():
-                self._timer.cancel()
-            await self._render(final=True)
-            self._streamed = self._st["texts"]
-            self._st = None
+    async def steps(self, handle: str | None, lines: list[str], since: float, running: bool) -> str | None:
+        body = activity_card(lines, since, running)
+        if handle is None:
+            return await self.api.send(self.owner, "interactive", body)
+        await self.api.patch_card(handle, body)
+        return handle
 
     # ---- approvals ----
     async def ask(self, aid: str, ask: dict):

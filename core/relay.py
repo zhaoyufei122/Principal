@@ -4,12 +4,13 @@ Each chat app is a channel (core/telegram.py, core/feishu.py); any number may be
 to the channel the message came from. Things the secretary sends on its own (lab reports, `lab send`) go to the
 channel you used last; approvals go to every channel, and whichever you answer first counts.
 
-While the secretary works on your message, a channel may show its progress like the CLI does: what it says along
-the way and each tool it runs, as they happen (Progress). Only its own words and real steps, nothing made up.
+While the secretary works on your message, Telegram and Feishu show it like the CLI does (Streaming): what it says
+goes out as it says it, the commands it runs in small lines between (Progress). Only its own words and real steps.
 """
 
 import asyncio
 import logging
+import re
 import time
 
 from core.approvals import Approvals
@@ -138,6 +139,100 @@ class Channel:
     async def progress(self, prog: Progress): ...                 # the turn so far (called on every change)
     async def progress_end(self, prog: Progress, final: str): ...  # the turn is over; `final` is its answer
     async def close(self): ...
+
+
+def covered(final: str, sent: list[str]) -> bool:
+    """Has the final answer already gone out piece by piece?"""
+    norm = lambda s: re.sub(r"[\s*_`#>|-]+", "", s)
+    rest = norm(final)
+    for t in sent:
+        rest = rest.replace(norm(t), "")
+    return len(rest) <= max(8, len(norm(final)) // 20)
+
+
+class Streaming(Channel):
+    """A channel that shows a turn like the CLI: what it says goes out as messages as it says them; the commands
+    it runs between two things it says gather in one small block, updated in place at most every 1.5 s and left
+    as it is once it speaks again. The final answer is not sent again if it already went out this way.
+    A subclass says how: words(text), steps(handle, lines, since, running) -> handle, can_stream()."""
+
+    def __init__(self):
+        self._st: dict | None = None    # the turn being shown: how far, its open block of commands, its words
+        self._streamed: list[str] = []  # what of the last turn already went out piece by piece
+        self._rlock = asyncio.Lock()
+        self._timer: asyncio.Task | None = None
+
+    def can_stream(self) -> bool:
+        return True
+
+    async def words(self, text: str): ...
+
+    async def steps(self, handle, lines: list[str], since: float, running: bool): ...
+
+    def already_sent(self, final: str) -> bool:
+        sent, self._streamed = self._streamed, []
+        return covered(final, sent)
+
+    async def progress(self, prog: Progress):
+        if not self.can_stream():
+            return
+        if self._st is None or self._st["prog"] is not prog:  # joining mid-turn: from the newest step on
+            self._st = {"prog": prog, "done": max(0, len(prog.items) - 1), "block": None, "texts": []}
+        await self._render()
+
+    async def _render(self, final: bool = False):
+        st = self._st
+        if not st:
+            return
+        async with self._rlock:
+            prog = st["prog"]
+            upto = prog.ready(time.time(), everything=final)
+            while st["done"] < upto:
+                item = prog.items[st["done"]]
+                st["done"] += 1
+                if item["kind"] == "text":  # it speaks: the commands so far stay as they are, the words go out
+                    await self._close_block(st)
+                    await self.words(item["text"])
+                    st["texts"].append(item["text"])
+                else:
+                    st["block"] = st["block"] or {"handle": None, "lines": [], "shown": 0.0, "since": time.time()}
+                    st["block"]["lines"].append(item["text"])
+            block = st["block"]
+            if final:
+                await self._close_block(st)
+            elif block and (block["handle"] is None or time.time() - block["shown"] >= 1.5):
+                await self._show_block(block, running=True)
+            elif block:
+                self._later(block["shown"] + 1.5 - time.time())
+            if not final and upto < len(prog.items):
+                self._later(Progress.SETTLE)
+
+    def _later(self, delay: float):
+        if self._timer is None or self._timer.done():
+            async def again():
+                await asyncio.sleep(max(delay, 0.1))
+                await self._render()
+            self._timer = asyncio.create_task(again())
+
+    async def _show_block(self, block: dict, running: bool):
+        try:
+            block["handle"] = await self.steps(block["handle"], block["lines"], block["since"], running)
+        except Exception as e:
+            log.info("%s: commands block failed: %s", self.name, e)
+        block["shown"] = time.time()
+
+    async def _close_block(self, st: dict):
+        if block := st["block"]:
+            st["block"] = None
+            await self._show_block(block, running=False)
+
+    async def progress_end(self, prog: Progress, final: str):
+        if self._st and self._st["prog"] is prog:
+            if self._timer and not self._timer.done():
+                self._timer.cancel()
+            await self._render(final=True)
+            self._streamed = self._st["texts"]
+            self._st = None
 
 
 class Relay:
