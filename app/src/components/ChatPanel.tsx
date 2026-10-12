@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import type { Approval, Catalog, Msg, SessionInfo } from "../types";
+import type { Approval, Catalog, Command, Msg, SessionInfo } from "../types";
 import { clock, VENDOR_ICON } from "../util";
 import { ApprovalCard } from "./HQ";
 import { fileUrl, upload } from "../api";
@@ -218,6 +218,18 @@ function Changes({ m }: { m: Msg }) {
 
 function Message({ m, onOpen }: { m: Msg; onOpen: (src: string) => void }) {
   if (m.role === "changes") return <Changes m={m} />;
+  if (m.role === "command") { // a slash command you ran: its output, never seen by the model
+    return (
+      <div>
+        <div className="mb-1 flex items-center gap-1.5 font-mono text-[11.5px] text-muted">
+          <span className="text-human">›</span><span className="text-ink2">{m.command}</span><span className="font-sans">· {clock(m.ts)}</span>
+        </div>
+        <div className="md rounded-xl bg-sunken/70 px-3.5 py-2.5 text-[12.5px] leading-5 ring-1 ring-line">
+          <Markdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{m.text}</Markdown>
+        </div>
+      </div>
+    );
+  }
   if (m.role === "user") {
     const fromAgent = m.via === "lab"; // another role talking to this one
     const Icon = m.via === "telegram" ? PhoneIcon : MonitorIcon;
@@ -296,6 +308,9 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [tabs, setTabs] = useState<Record<string, "chat" | "term">>({}); // which tab each conversation shows
+  const [cmds, setCmds] = useState<Command[]>([]);   // slash commands this role offers
+  const [pick, setPick] = useState(0);
+  const [menuOff, setMenuOff] = useState(false);     // Esc closed the menu until the text changes
   const con = p.session?.console;
   const tab = con?.capable && !p.viewing ? tabs[p.sessionKey] ?? "chat" : "chat";
   const setTab = (t: "chat" | "term") => setTabs((cur) => ({ ...cur, [p.sessionKey]: t }));
@@ -336,10 +351,37 @@ export const ChatPanel = forwardRef<ChatHandle, {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [text]);
 
+  // slash commands, as in a CLI: a menu while typing "/", run without asking the model
+  const termUp = con?.state === "ready" || con?.state === "busy";
+  useEffect(() => {
+    api.commands(p.sessionKey).then(setCmds).catch(() => setCmds([]));
+  }, [p.sessionKey, p.session?.provider, termUp]);
+  const q = text.toLowerCase();
+  const menuOpen = !p.viewing && !menuOff && /^\/\S*$/.test(text);
+  const matches = menuOpen ? [
+    ...cmds.filter((c) => c.name.toLowerCase().startsWith(q)),
+    ...cmds.filter((c) => !c.name.toLowerCase().startsWith(q) && q.length > 1 && c.name.toLowerCase().includes(q.slice(1))),
+  ] : [];
+  useEffect(() => setPick(0), [text]);
+  const isCommand = (t: string) => /^\/[A-Za-z][\w:.-]*$/.test(t.split(/\s/)[0]); // not a path like /home/...
+  const runCommand = async (t: string) => {
+    if (sending) return;
+    setSending(true);
+    try {
+      const r = await api.command(p.sessionKey, t);
+      setText("");
+      if (r.switch === "term") setTab("term");
+      stick.current = true;
+    } catch { /* the error shows as a row */ } finally {
+      setSending(false);
+    }
+  };
+
   const send = async () => {
     const t = text.trim();
     const ready = files.filter((f) => f.path).map((f) => f.path!);
     if ((!t && !ready.length) || sending || uploading) return;
+    if (!ready.length && isCommand(t)) return runCommand(t);
     setSending(true);
     try {
       await p.onSend(t, ready);
@@ -356,7 +398,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const placeholder = p.viewing ? "这是旧会话，只能查看"
     : working ? "这一轮结束后处理…"
     : isLab ? (isPI ? "给 PI 下指示（最高优先级）" : "直接下指示（最高优先级，PI 会收到通知）")
-    : "给秘书发消息…";
+    : "给秘书发消息…（输入 / 看命令）";
 
   return (
     <section className="relative flex min-h-0 flex-1 flex-col bg-panel"
@@ -478,7 +520,20 @@ export const ChatPanel = forwardRef<ChatHandle, {
         ))}
       </div>
 
-      <div className="shrink-0 border-t border-line p-3">
+      <div className="relative shrink-0 border-t border-line p-3">
+        {matches.length > 0 && (
+          <div className="absolute inset-x-3 bottom-full z-30 mb-1.5 max-h-72 overflow-y-auto rounded-xl bg-panel py-1 shadow-2xl ring-1 ring-line">
+            {matches.map((c, i) => (
+              <button key={c.name} ref={i === pick ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
+                      onMouseDown={(e) => { e.preventDefault(); runCommand(c.name); }} onMouseEnter={() => setPick(i)}
+                      className={`flex w-full items-baseline gap-3 px-3 py-1.5 text-left ${i === pick ? "bg-sunken" : ""}`}>
+                <span className="shrink-0 font-mono text-[12.5px] text-ink">{c.name}</span>
+                <span className="min-w-0 truncate text-[11.5px] text-muted">{c.desc}</span>
+                {c.kind === "terminal" && <span className="ml-auto shrink-0 text-[10px] text-muted">终端</span>}
+              </button>
+            ))}
+          </div>
+        )}
         <div className={`rounded-2xl bg-sunken px-3 pb-2 pt-2.5 ring-1 ring-line focus-within:ring-accent ${p.viewing ? "opacity-60" : ""}`}>
           {files.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5">
@@ -502,9 +557,20 @@ export const ChatPanel = forwardRef<ChatHandle, {
                       const pasted = Array.from(e.clipboardData.files);
                       if (pasted.length) { e.preventDefault(); addFiles(pasted); }  // screenshots arrive as files
                     }}
-                    onChange={(e) => setText(e.target.value)}
+                    onChange={(e) => { setText(e.target.value); setMenuOff(false); }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+                      if (e.nativeEvent.isComposing) return;
+                      if (matches.length) {
+                        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setPick((i) => (i + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length);
+                          return;
+                        }
+                        if (e.key === "Tab") { e.preventDefault(); setText(matches[pick].name + " "); return; }
+                        if (e.key === "Escape") { e.preventDefault(); setMenuOff(true); return; }
+                        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runCommand(matches[pick].name); return; }
+                      }
+                      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
                     }}
                     className="block max-h-[180px] min-h-[24px] w-full resize-none bg-transparent text-[13.5px] leading-6 outline-none placeholder:text-muted" />
           <div className="mt-1.5 flex items-center gap-2">

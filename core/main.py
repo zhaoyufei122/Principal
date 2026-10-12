@@ -29,6 +29,7 @@ from core import providers
 from core.approvals import Approvals
 from core.bus import EventBus
 from core.checkpoints import Checkpoints
+from core.commands import Commands
 from core.console import Consoles
 from core.protect import Protect
 from core.runs import Runs
@@ -185,7 +186,8 @@ async def amain(args):
     sessions.checkpoints = Checkpoints(labs)
     protect = Protect(labs)
     labs.approvals = approvals
-    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs)),
+    server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs,
+                                                       Commands(sessions, accounts, labs))),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()

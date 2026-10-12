@@ -1,4 +1,4 @@
-import type { Account, Catalog, CoreInfo, Lab, LabRow, Msg, Role, Run, Task } from "./types";
+import type { Account, Catalog, Command, CoreInfo, Lab, LabRow, Msg, Role, Run, Task } from "./types";
 
 declare global {
   interface Window {
@@ -40,6 +40,9 @@ export const api = {
     req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=${limit}${sessionId ? `&session_id=${sessionId}` : ""}`),
   send: (key: string, text: string, attachments: string[] = []) =>
     req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text, attachments }),
+  commands: (key: string) => req<Command[]>("GET", `/api/sessions/${encodeURIComponent(key)}/commands`),
+  command: (key: string, text: string) =>
+    req<{ text?: string; switch?: "term" }>("POST", `/api/sessions/${encodeURIComponent(key)}/command`, { text }),
   cancel: (key: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/cancel`),
   patch: (key: string, body: { model?: string; effort?: string }) =>
     req("PATCH", `/api/sessions/${encodeURIComponent(key)}`, body),

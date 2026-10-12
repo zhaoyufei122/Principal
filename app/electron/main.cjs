@@ -122,6 +122,12 @@ function createWindow() {
           ev("mouseUp", x2);
           await new Promise((r) => setTimeout(r, 200));
         }
+        // dev aid: PRINCIPAL_SCREENSHOT_TYPE="/us" types these characters into whatever has focus
+        for (const ch of process.env.PRINCIPAL_SCREENSHOT_TYPE || "") {
+          win.webContents.sendInputEvent({ type: "char", keyCode: ch });
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        if (process.env.PRINCIPAL_SCREENSHOT_TYPE) await new Promise((r) => setTimeout(r, 500));
         // dev aid: PRINCIPAL_SCREENSHOT_SCROLL="1200,400,-1500" scrolls at x,y by deltaY before capturing
         if (process.env.PRINCIPAL_SCREENSHOT_SCROLL) {
           const [x, y, dy] = process.env.PRINCIPAL_SCREENSHOT_SCROLL.split(",").map(Number);

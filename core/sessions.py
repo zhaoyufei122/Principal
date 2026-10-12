@@ -414,6 +414,6 @@ class SessionManager:
             return own[-limit:]
         last = full[-1]["ts"] if full else 0
         # what the CLI never wrote down: errors, stops, notices, and your messages still waiting in the queue
-        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system", "changes")
+        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system", "changes", "command")
                  or (r.get("role") == "user" and r.get("ts", 0) > last + 1)]
         return sorted(full + extra, key=lambda r: r.get("ts", 0))[-limit:]

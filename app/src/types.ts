@@ -37,7 +37,8 @@ export type SessionInfo = {
 };
 
 export type Msg = {
-  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking" | "changes";
+  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking" | "changes" | "command";
+  command?: string;                                           // role "command": what was typed (its output is text)
   text: string;
   via?: string;
   label?: string | null;
@@ -130,3 +131,6 @@ export type Task = {
   verdict?: string | null;     // the last acceptance note or rejection reason
   rejected?: number;
 };
+
+/** A slash command the chat box offers (core/commands.py). */
+export type Command = { name: string; desc: string; kind: "principal" | "cli" | "terminal" };

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from core.accounts import Accounts
 from core.approvals import Approvals
 from core.config import DATA
+from core.commands import Commands
 from core.console import Consoles
 from core.runs import Runs
 from core.labs import LabError, Labs, parse_key
@@ -36,6 +37,7 @@ class Ctx:
     labs: Labs
     consoles: Consoles
     runs: Runs
+    commands: Commands
 
 
 class ApprovalIn(BaseModel):
@@ -317,6 +319,19 @@ def create_app(ctx: Ctx) -> FastAPI:
         ctx.labs.log(lab, {"kind": "system", "text": f"你撤销了 {len(r['undone'])} 个文件的改动"
                                                      + (f"，{len(r['kept'])} 个之后又被改过，没动" if r["kept"] else "")})
         return r
+
+    # ---- slash commands typed in the chat box (core/commands.py) ----
+    @app.get("/api/sessions/{key}/commands", dependencies=[Depends(auth)])
+    async def commands(key: str):
+        session_or_404(key)
+        return await ctx.commands.listing(key)
+
+    @app.post("/api/sessions/{key}/command", dependencies=[Depends(auth)])
+    async def command(key: str, body: MessageIn):
+        session_or_404(key)
+        if not body.text.strip().startswith("/"):
+            raise HTTPException(400, "命令以 / 开头")
+        return await ctx.commands.run(key, body.text)
 
     # ---- always-on terminals (core/console.py) ----
     @app.post("/api/sessions/{key}/console", dependencies=[Depends(auth)])
