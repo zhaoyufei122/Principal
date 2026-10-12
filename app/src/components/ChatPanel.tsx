@@ -416,7 +416,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
 
   const mine = p.approvals.filter((a) => a.info.session_key === p.sessionKey);
   const placeholder = p.viewing ? "这是前任的记录，只能查看"
-    : working ? "这一轮结束后处理…"
+    : working ? (con?.state === "busy" || con?.state === "ready" ? "插话：它下一步就会看到…" : "这一轮结束后处理…")
     : isLab ? (isPI ? "给 PI 下指示（最高优先级）" : "直接下指示（最高优先级，PI 会收到通知）")
     : "给秘书发消息…（输入 / 看命令）";
 

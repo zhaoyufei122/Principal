@@ -8,6 +8,11 @@ Claude Code's hooks (core/hooks/console_hook.py) say what happens inside:
   SessionStart        which session it is on (also after /clear or /resume typed in the terminal)
   UserPromptSubmit    a turn began: one Principal typed, one you typed in the terminal, or a scheduled task
   PreToolUse          a tool is starting: shown at once (the session file has it only once the step is done)
+
+A message for a role whose terminal is mid-turn is typed in at once, as you would in the CLI: Claude Code
+queues it and hands it to the model at its next step, which answers it and carries on (the session file says
+"queue-operation remove"). If no step is left, Claude Code runs it as a turn of its own right after (no new
+UserPromptSubmit then); Principal follows that turn too, so the answer still goes back where it was asked.
   Stop, StopFailure   the turn ended, with its last message or the error
   PermissionRequest   a tool needs approval; for turns that did not come from the terminal it is asked in the APP
                       and in your chat app, since nobody may be at the terminal
@@ -117,6 +122,14 @@ def terminal_status(session_id: str, ours: set[int]) -> str | None:
     return None
 
 
+def own_status(pid: int) -> str | None:
+    """What one Claude Code process says about itself: busy | idle | waiting | blocked; None if it says nothing."""
+    try:
+        return str(json.loads((REGISTRY / f"{pid}.json").read_text()).get("status") or "") or None
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
 def held_elsewhere(session_id: str, ours: set[int]) -> int | None:
     """pid of a Claude Code you opened yourself on this session: two processes must not write one session."""
     for f in REGISTRY.glob("*.json"):
@@ -159,13 +172,16 @@ class Turn:
     source: str            # principal (typed by Principal) | terminal (you typed it there) | auto (scheduled task)
     head: str = ""         # start and end of the text Principal typed, to recognise it when Claude Code takes it
     tail: str = ""
-    pos: int = 0           # how far into the session file this turn has been read
-    partial: bytes = b""
+    pos: int = 0           # how far into the session file this turn has been read (whole lines only)
+    closed: bool = False   # its end-of-turn line is read: what follows belongs to the next turn
+    skip_end: bool = False # starts before the previous turn's end-of-turn line (written late): pass over that one
     started: float = field(default_factory=time.time)
     taken: asyncio.Event = field(default_factory=asyncio.Event)
     end: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
     texts: list = field(default_factory=list)
     actions: dict = field(default_factory=dict)
+    absorbed: list = field(default_factory=list)  # ids of Principal's interjections the model got within this turn
+    carried: list = field(default_factory=list)   # ids left over: Claude Code runs them as the next turn
 
     def finish(self, kind: str, data=None):
         if not self.end.done():
@@ -173,6 +189,21 @@ class Turn:
 
     def matches(self, prompt: str) -> bool:
         p = _squash(prompt)
+        return bool(self.head) and (p.startswith(self.head) or p.endswith(self.tail))
+
+
+@dataclass
+class Queued:
+    """A message typed into the terminal while a turn was running; Claude Code holds it for the model."""
+    id: str
+    head: str
+    tail: str
+    principal: bool          # typed by Principal (an interjection) rather than by you in the terminal
+    confirmed: bool = False  # Claude Code took it into its queue (UserPromptSubmit)
+    consumed: bool = False   # handed to the model within the running turn
+
+    def matches(self, text: str) -> bool:
+        p = _squash(text)
         return bool(self.head) and (p.startswith(self.head) or p.endswith(self.tail))
 
 
@@ -203,6 +234,9 @@ class Console:
         self.waiter: asyncio.Task | None = None
         self.asking = False               # a permission question of this terminal is out in the APP / chat app
         self.dialog_seen: tuple[str, float] | None = None  # a menu on screen nobody answered: (its text, since)
+        self.queued: list[Queued] = []    # messages typed in during the running turn
+        self.next_turn: Turn | None = None  # the turn Claude Code started by itself for Principal's leftover interjections
+        self.typing = asyncio.Lock()
 
     # ---- process ----
     def start(self, cmd: list[str], env: dict, cwd: str):
@@ -414,25 +448,57 @@ class Console:
         return bool(last) and last in self.text(16)
 
     def read_new(self, turn: Turn) -> list[dict]:
-        """Session-file lines written since the turn was last read (the same shape as stream-json events)."""
+        """Session-file lines written since the turn was last read (the same shape as stream-json events), up to
+        the turn's own end: Claude Code may go straight on with a queued message, and those lines are the next turn's."""
+        if turn.closed:
+            return []
         try:
             with open(self.transcript, "rb") as f:
                 f.seek(turn.pos)
                 chunk = f.read()
         except OSError:
             return []
-        turn.pos += len(chunk)
-        lines = (turn.partial + chunk).split(b"\n")
-        turn.partial = lines.pop()
         out = []
-        for raw in lines:
+        for raw in chunk.split(b"\n")[:-1]:  # whole lines; a half-written last one waits for the next read
+            turn.pos += len(raw) + 1
             try:
                 d = json.loads(raw)
             except ValueError:
                 continue
+            if d.get("type") == "system" and d.get("subtype") == "turn_duration":
+                if turn.skip_end:
+                    turn.skip_end = False
+                    continue
+                turn.closed = True
+                break
             if d.get("type") in ("user", "assistant") and not d.get("isSidechain"):
                 out.append(d)
+            elif d.get("type") == "queue-operation" and d.get("operation") == "remove":
+                self.took(d.get("content") or "")  # an interjection handed to the model within the turn
         return out
+
+    def scan_queue(self, pos: int):
+        """Look ahead for interjections the model took, without moving the turn's reading position."""
+        try:
+            with open(self.transcript, "rb") as f:
+                f.seek(pos)
+                rest = f.read()
+        except OSError:
+            return
+        for raw in rest.split(b"\n"):
+            if b"queue-operation" in raw:
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if d.get("operation") == "remove":
+                    self.took(d.get("content") or "")
+
+    def took(self, text: str):
+        for q in self.queued:
+            if not q.consumed and q.matches(text):
+                q.consumed = True
+                return
 
 
 class _Interrupt:
@@ -632,11 +698,15 @@ class Consoles:
         t = c.turn
         if not t or t.source == "principal" or time.time() - t.started < 30:
             return
+        if (status := own_status(c.pid)) is not None:  # Claude Code says so itself: trust that over the file
+            if status != "idle":
+                return
         try:
             quiet = time.time() - c.transcript.stat().st_mtime
         except OSError:
             return
-        if quiet > 30 and not busy_elsewhere("claude", c.transcript):
+        # without its word: a quiet file whose last line ends the turn (long tools, compaction and big files can mislead)
+        if quiet > 30 and (status == "idle" or not busy_elsewhere("claude", c.transcript)):
             log.info("%s: the turn ended without a Stop hook", c.key)
             t.finish("lost")
             c.set_turn(None)
@@ -689,12 +759,40 @@ class Consoles:
         finally:
             c.asking = False
 
+    # ---- an interjection: typed in while its turn runs, as you would in the CLI ----
+    def inject(self, key: str, text: str) -> str | None:
+        """Type a message into a turn Principal is running; Claude Code hands it to the model at the next step.
+        The id to follow it by, or None when it cannot go in now (no such turn, or a question is on screen)."""
+        c = self.live.get(key)
+        if not c or not c.alive or c.turn is None or c.turn.source != "principal" or not c.turn.taken.is_set() \
+                or c.expect is not None or c.asking or c.dialog_seen:
+            return None
+        text = typeable(text)
+        s = _squash(text)
+        q = Queued(secrets.token_hex(4), s[:60], s[-60:], principal=True)
+        c.queued.append(q)
+
+        async def type_in():
+            async with c.typing:
+                await c.type(text)
+                await asyncio.sleep(0.3)
+                c.write(b"\r")
+        asyncio.create_task(type_in())
+        log.info("%s: interjection typed into the running turn", key)
+        return q.id
+
     # ---- a message from Principal (SessionManager calls this in place of the adapter) ----
-    async def run_turn(self, spec: dict, prompt: str, on_event, on_proc) -> TurnResult:
+    async def run_turn(self, spec: dict, prompt: str, on_event, on_proc, attach: bool = False) -> TurnResult:
+        """attach: the message was already typed in as an interjection and Claude Code is running it as a turn of
+        its own (Console.next_turn); follow that turn instead of typing anything."""
         key = spec["key"]
         c = await self.ensure(key)  # one that failed to start is retried from its tab, not on every message
         if c is None:  # held by your own terminal, or would not start: a one-off run as before
             return await self.adapters[spec["provider"]].run_turn(spec, prompt, on_event, on_proc)
+        if attach and c.next_turn is not None:
+            turn, c.next_turn = c.next_turn, None
+            on_proc(_Interrupt(c, turn))
+            return await self._finish_turn(c, turn, on_event)
         while c.busy and c.alive:  # a turn of yours or a scheduled one is running in it
             on_event({"type": "principal_wait_external"})
             try:
@@ -716,6 +814,9 @@ class Consoles:
                         c.expect = None
                     turn.finish("untaken")
             await asyncio.sleep(0.3)
+        return await self._finish_turn(c, turn, on_event)
+
+    async def _finish_turn(self, c: Console, turn: Turn, on_event) -> TurnResult:
         reader = asyncio.create_task(self._follow(c, turn, on_event))
         kind, data = await turn.end
         await asyncio.sleep(0.4)  # the last lines of the session file
@@ -723,8 +824,10 @@ class Consoles:
         for d in c.read_new(turn):
             on_event(d)
             record_event(d, turn.texts, turn.actions)
+        if c.next_turn is not None and turn.carried:  # Claude Code's own next turn begins after this one's end
+            c.next_turn.pos, c.next_turn.skip_end = turn.pos, not turn.closed
         rec = {"texts": turn.texts, "actions": list(turn.actions.values()),
-               "progressed": bool(turn.texts or turn.actions)}
+               "progressed": bool(turn.texts or turn.actions), "absorbed": turn.absorbed, "carried": turn.carried}
         if kind == "stop" or (kind == "lost" and turn.texts):
             text = (data or {}).get("last_assistant_message") or (turn.texts[-1] if turn.texts else "")
             return TurnResult(True, text, c.session_id, extra=rec)
@@ -772,6 +875,17 @@ class Consoles:
                 if data.get("source") == "clear":  # a new person: the one who left still writes a handover
                     asyncio.create_task(self._handover_after_clear(key, old))
             c.hooked.set()
+        elif event == "UserPromptSubmit" and c.turn is not None and c.expect is None:
+            # typed while a turn runs (an interjection, or you in the terminal): Claude Code queues it for the model
+            prompt = data.get("prompt") or ""
+            q = next((q for q in c.queued if q.principal and not q.confirmed and q.matches(prompt)), None)
+            if q is None:
+                s = _squash(prompt)
+                q = Queued(secrets.token_hex(4), s[:60], s[-60:], principal=False)
+                c.queued.append(q)
+                log.info("%s: typed in the terminal during a turn, queued: %r", key, prompt[:120])
+            q.confirmed = True
+            return {}
         elif event == "UserPromptSubmit":
             prompt = data.get("prompt") or ""
             t = c.expect
@@ -779,7 +893,8 @@ class Consoles:
                 c.expect = None
                 t.pos = min(t.pos, c.size())
             else:
-                t = Turn("terminal" if data.get("source") in (None, "user") else "auto", pos=c.size())
+                auto = data.get("source") not in (None, "user") or prompt.lstrip().startswith("<task-notification>")
+                t = Turn("auto" if auto else "terminal", pos=c.size())  # a finished background task wakes it too
                 self.sessions.console_busy(key, t.source)
                 if t.source == "terminal" and self.labs and not prompt.lstrip().startswith("/"):
                     self.labs.terminal_prompt(key, prompt)
@@ -790,10 +905,27 @@ class Consoles:
         elif event in ("Stop", "StopFailure"):
             t = c.turn
             c.set_turn(None)
+            if t and t.taken.is_set():
+                c.scan_queue(t.pos)  # interjections it took that the reader has not reached yet
+            left = [q for q in c.queued if q.confirmed and not q.consumed] if event == "Stop" else []
+            if t:
+                t.absorbed = [q.id for q in c.queued if q.principal and q.consumed]
+                t.carried = [q.id for q in left if q.principal]
+            c.queued, nxt = [], None
+            if left:  # Claude Code goes straight on with what is still queued, as a turn of its own
+                nxt = Turn("principal" if any(q.principal for q in left) else "terminal", pos=t.pos if t else c.size())
+                nxt.taken.set()
+                c.set_turn(nxt)
+                c.next_turn = nxt if nxt.source == "principal" else None
+                log.info("%s: %d queued message(s) run as the next turn", key, len(left))
             if t:
                 t.finish("stop" if event == "Stop" else "fail", data)
-                if t.source != "principal":
-                    self.sessions.console_idle(key)
+            was_yours = t is not None and t.source != "principal"
+            now_yours = nxt is not None and nxt.source != "principal"
+            if was_yours and not now_yours:
+                self.sessions.console_idle(key)
+            elif now_yours and not was_yours:
+                self.sessions.console_busy(key, "terminal")
         elif event == "PermissionRequest":
             return await self._permission(c, data)
         elif event == "PreToolUse":  # what it is doing right now, for the APP (the secretary's look, the activity line)

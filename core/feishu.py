@@ -168,33 +168,24 @@ def _took(seconds: float) -> str:
     return f"{s} 秒" if s < 60 else f"{s // 60} 分 {s % 60} 秒"
 
 
-def _steps(items: list[dict], keep: int) -> list[dict]:
-    """Its words as text, its tools as small grey lines, like the CLI; only the latest `keep` while it works."""
-    grey = lambda text: {"tag": "div", "text": {"tag": "plain_text", "content": text, "text_size": "notation",
-                                                "text_color": "grey"}}
-    out = [grey(f"…前面还有 {len(items) - keep} 条")] if len(items) > keep else []
-    for i in items[-keep:]:
-        text = i["text"] if len(i["text"]) <= 800 else i["text"][:800] + "…"
-        out.append(grey(f"▸ {text}") if i["kind"] == "tool" else {"tag": "markdown", "content": _tame_headings(text)})
-    return out
+def activity_card(lines: list[str], since: float, running: bool) -> dict:
+    """The commands it runs between two things it says, in small grey lines, like the CLI; ⏳ and how long while
+    they run."""
+    shown = ([f"…前面还有 {len(lines) - 8} 条"] if len(lines) > 8 else []) + [f"▸ {line}" for line in lines[-8:]]
+    if running:
+        shown.append(f"⏳ {_took(time.time() - since)}")
+    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": f"运行 {lines[-1]}"[:60]}},
+            "body": {"padding": "8px 12px 8px 12px", "elements": [{"tag": "div", "text": {
+                "tag": "plain_text", "content": "\n".join(shown), "text_size": "notation", "text_color": "grey"}}]}}
 
 
-def progress_card(prog: Progress, final: str | None = None) -> dict:
-    """The turn so far; once it is over (`final` given), folded into one line you can open."""
-    if final is None:
-        elements = _steps(prog.items, 14) + [{"tag": "div", "text": {
-            "tag": "plain_text", "content": f"⏳ 进行中 · {_took(time.time() - prog.started)}", "text_size": "notation",
-            "text_color": "grey"}}]
-        return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "秘书正在处理…"}},
-                "body": {"elements": elements}}
-    title = f"过程 · {prog.tools()} 个操作 · 用时 {_took(time.time() - prog.started)}"
-    return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": title}},
-            "body": {"elements": [{
-                "tag": "collapsible_panel", "expanded": False,
-                "header": {"title": {"tag": "plain_text", "content": title, "text_size": "notation", "text_color": "grey"},
-                           "vertical_align": "center", "icon_position": "right", "icon_expanded_angle": -180,
-                           "icon": {"tag": "standard_icon", "token": "down-small-ccm_outlined", "size": "16px 16px"}},
-                "elements": _steps(prog.without(final), 40)}]}}
+def covered(final: str, sent: list[str]) -> bool:
+    """Has the final answer already gone out piece by piece?"""
+    norm = lambda s: re.sub(r"[\s*_`#>|-]+", "", s)
+    rest = norm(final)
+    for t in sent:
+        rest = rest.replace(norm(t), "")
+    return len(rest) <= max(8, len(norm(final)) // 20)
 
 
 def approval_card(aid: str, ask: dict, verdict: str = "", ok: bool = False) -> dict:
@@ -246,10 +237,10 @@ class FeishuChannel(Channel):
         self._seen: deque[str] = deque(maxlen=300)  # Feishu may deliver an event twice
         self._typing: list[tuple[str, str]] = []    # (message, reaction) shown while the secretary works
         self._asks: dict[str, tuple[str, dict]] = {}  # approval id -> (card message, what was asked)
-        self._prog: Progress | None = None           # the turn being shown, its card, and pending changes
-        self._pmid: str | None = None
-        self._pdirty, self._pcreating, self._pnext = False, False, 0.0
-        self._ptask: asyncio.Task | None = None
+        self._st: dict | None = None                 # the turn being shown: how far, its open command card, its words
+        self._streamed: list[str] = []               # what of the last turn already went out piece by piece
+        self._rlock = asyncio.Lock()
+        self._timer: asyncio.Task | None = None
 
     def _set(self, connected: bool):
         if self.connected != connected:
@@ -394,7 +385,8 @@ class FeishuChannel(Channel):
 
     async def reply(self, text: str):
         await self._clear_typing()
-        if text:
+        sent, self._streamed = self._streamed, []
+        if text and not covered(text, sent):  # usually its last words already went out as it said them
             await self.send_text(text)
 
     def _owner(self) -> str:
@@ -426,48 +418,71 @@ class FeishuChannel(Channel):
         if caption:
             await self.send_text(caption)
 
-    # ---- the turn as it happens: one card, updated at most every 1.5 s, folded when the answer comes ----
+    # ---- the turn as it happens, like the CLI: what it says as messages, its commands as small grey lines ----
     async def progress(self, prog: Progress):
-        if not self.owner or not prog.tools():  # a plain answer needs no progress card
+        if not self.owner:
             return
-        self._prog, self._pdirty = prog, True
-        if self._pmid is None:
-            if self._pcreating:
-                return
-            self._pcreating, self._pdirty = True, False
-            try:
-                self._pmid = await self.api.send(self.owner, "interactive", progress_card(prog))
-            except (FeishuError, httpx.HTTPError) as e:
-                log.info("progress card failed: %s", e)
-            finally:
-                self._pcreating = False
-            self._pnext = time.time() + 1.5
-        if self._pmid and self._pdirty and (not self._ptask or self._ptask.done()):
-            self._ptask = asyncio.create_task(self._push())
+        if self._st is None or self._st["prog"] is not prog:  # joining mid-turn: from the newest step on
+            self._st = {"prog": prog, "done": max(0, len(prog.items) - 1), "card": None, "texts": []}
+        await self._render()
 
-    async def _push(self):
-        while self._pdirty and self._pmid and self._prog:
-            await asyncio.sleep(max(0.0, self._pnext - time.time()))
-            self._pdirty = False
-            try:
-                await self.api.patch_card(self._pmid, progress_card(self._prog))
-            except (FeishuError, httpx.HTTPError) as e:
-                log.info("progress update failed: %s", e)
-            self._pnext = time.time() + 1.5
+    async def _render(self, final: bool = False):
+        st = self._st
+        if not st:
+            return
+        async with self._rlock:
+            prog = st["prog"]
+            upto = prog.ready(time.time(), everything=final)
+            while st["done"] < upto:
+                item = prog.items[st["done"]]
+                st["done"] += 1
+                if item["kind"] == "text":  # it speaks: the commands so far stay as they are, the words go out
+                    await self._close_card(st)
+                    await self.send_text(item["text"])
+                    st["texts"].append(item["text"])
+                else:
+                    st["card"] = st["card"] or {"mid": None, "lines": [], "shown": 0.0, "since": time.time()}
+                    st["card"]["lines"].append(item["text"])
+            card = st["card"]
+            if final:
+                await self._close_card(st)
+            elif card and (card["mid"] is None or time.time() - card["shown"] >= 1.5):
+                await self._show_card(card, prog, running=True)
+            elif card:
+                self._later(card["shown"] + 1.5 - time.time())  # at most one update per 1.5 s
+            if not final and upto < len(prog.items):
+                self._later(Progress.SETTLE)
+
+    def _later(self, delay: float):
+        if self._timer is None or self._timer.done():
+            async def again():
+                await asyncio.sleep(max(delay, 0.1))
+                await self._render()
+            self._timer = asyncio.create_task(again())
+
+    async def _show_card(self, card: dict, prog: Progress, running: bool):
+        body = activity_card(card["lines"], card["since"], running)
+        try:
+            if card["mid"] is None:
+                card["mid"] = await self.api.send(self.owner, "interactive", body)
+            else:
+                await self.api.patch_card(card["mid"], body)
+        except (FeishuError, httpx.HTTPError) as e:
+            log.info("activity card failed: %s", e)
+        card["shown"] = time.time()
+
+    async def _close_card(self, st: dict):
+        if card := st["card"]:
+            st["card"] = None
+            await self._show_card(card, st["prog"], running=False)
 
     async def progress_end(self, prog: Progress, final: str):
-        if self._ptask and not self._ptask.done():
-            self._ptask.cancel()
-        mid, self._pmid, self._prog, self._pdirty = self._pmid, None, None, False
-        if not mid:
-            return
-        try:
-            await self.api.patch_card(mid, progress_card(prog, final))
-        except FeishuError as e:  # the folding panel refused: leave the steps open, marked as done
-            log.info("folded progress card refused (%s), leaving it open", e)
-            card = progress_card(prog)
-            card["body"]["elements"][-1]["text"]["content"] = f"✓ 用时 {_took(time.time() - prog.started)}"
-            await self.api.patch_card(mid, card)
+        if self._st and self._st["prog"] is prog:
+            if self._timer and not self._timer.done():
+                self._timer.cancel()
+            await self._render(final=True)
+            self._streamed = self._st["texts"]
+            self._st = None
 
     # ---- approvals ----
     async def ask(self, aid: str, ask: dict):

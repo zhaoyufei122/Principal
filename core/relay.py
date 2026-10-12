@@ -48,7 +48,10 @@ class Progress:
 
     An always-on terminal reports each tool the moment it starts (principal_tool, with the tool's id); its session
     file brings the words and the same tools a little later. Words then go in before the first tool the file has
-    not caught up with, so the order is what the CLI shows."""
+    not caught up with, so the order is what the CLI shows. A channel shows items only up to such a tool (ready()),
+    and a tool the file has not reached within SETTLE seconds is shown anyway."""
+
+    SETTLE = 3.0  # the session file is usually 0.5 s behind the hook, sometimes 2-3 s
 
     def __init__(self):
         self.items: list[dict] = []   # {"kind": "text" | "tool", "text": ..., "id": tool id or ""}
@@ -65,14 +68,23 @@ class Progress:
             return False
         at = next((n for n, i in enumerate(self.items) if i["kind"] == "tool" and i["id"] and i["id"] not in self._filed),
                   len(self.items)) if self.live else len(self.items)
-        self.items.insert(at, {"kind": "text", "text": text, "id": ""})
+        self.items.insert(at, {"kind": "text", "text": text, "id": "", "at": time.time()})
         return True
 
     def _tool(self, name: str, inp, tid: str = "") -> bool:
         if tid and any(i["id"] == tid for i in self.items):
             return False
-        self.items.append({"kind": "tool", "text": tool_line(name, inp), "id": tid})
+        self.items.append({"kind": "tool", "text": tool_line(name, inp), "id": tid, "at": time.time()})
         return True
+
+    def ready(self, now: float, everything: bool = False) -> int:
+        """How many items can be shown in order now: up to a tool whose words may still be on their way."""
+        for n, i in enumerate(self.items):
+            if i["kind"] == "tool" and self.live and i["id"] and i["id"] not in self._filed:
+                if not everything and now - i["at"] < self.SETTLE:
+                    return n
+                self._filed.add(i["id"])  # waited long enough: words that come now go after it
+        return len(self.items)
 
     def add(self, ev: dict) -> bool:
         """Take one agent event; True if there is something new to show."""
@@ -89,8 +101,11 @@ class Progress:
                     changed |= self._text(c.get("text", ""))
                 elif c.get("type") == "tool_use":
                     tid = c.get("id", "")
-                    self._filed.add(tid)
-                    if not self.live:
+                    if self.live:
+                        changed |= tid not in self._filed  # the tool held back for its words can show now
+                        self._filed.add(tid)
+                    else:
+                        self._filed.add(tid)
                         changed |= self._tool(c.get("name", ""), c.get("input"), tid)
             return changed
         item = ev.get("item") or {}
@@ -106,13 +121,6 @@ class Progress:
                 cmd = (b.get("tool_info") or {}).get("parameters", {}).get("CommandLine")
                 return self._tool("Bash" if cmd else b.get("tool_name", ""), {"command": cmd} if cmd else {})
         return False
-
-    def without(self, final: str) -> list[dict]:
-        """The steps, minus the final answer itself (it is sent as a message of its own)."""
-        items = list(self.items)
-        if items and items[-1]["kind"] == "text" and final.strip().startswith(items[-1]["text"]):
-            items.pop()
-        return items
 
 
 class Channel:

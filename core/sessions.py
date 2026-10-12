@@ -22,6 +22,7 @@ TRANSCRIPTS = DATA / "transcripts"
 USAGE_DIR = DATA / "usage"
 
 VIA_LABEL = {"telegram": "Telegram", "feishu": "飞书", "app": "APP"}
+INTERJECT = {"app", "telegram", "feishu"}  # messages from you go into a running turn; other roles' wait their turn
 
 # Errors that mean the network or the vendor hiccupped, not that the request was wrong: worth retrying.
 TRANSIENT = re.compile(r"EOF\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Connection (dropped|reset|refused|closed|aborted|error)"
@@ -43,6 +44,7 @@ class Item:
     label: str | None = None  # e.g. "DOA · PI 上报" for via=lab
     chain: tuple[str, ...] = ()  # sessions waiting (lab ask) on this turn, to refuse ask-back deadlocks
     notify: bool = False      # send this turn's reply to your chat app even though it did not come from there
+    typed: str = ""           # an interjection: typed into the running turn (its id in the terminal), see Consoles.inject
     ts: float = field(default_factory=time.time)
     future: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
@@ -64,6 +66,7 @@ class SessionManager:
         self.adapters = adapters
         self.specs: dict[str, dict] = read_json(SPECS_PATH, {})
         self.queues: dict[str, list[Item]] = {}
+        self.injected: dict[str, list[Item]] = {}       # interjections typed into the running turn
         self.wake: dict[str, asyncio.Event] = {}
         self.workers: dict[str, asyncio.Task] = {}
         self.procs: dict[str, asyncio.subprocess.Process] = {}
@@ -170,11 +173,17 @@ class SessionManager:
         if key not in self.specs:
             raise KeyError(key)
         item = Item(text, via, label, chain=chain, notify=notify)
-        q = self.queues.setdefault(key, [])
-        q.insert(0, item) if priority else q.append(item)  # your direct instructions jump the queue
         self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts,
                            "session_id": self.specs[key]["session_id"]})
         self.bus.publish("message", key=key, role="user", text=text, via=via, label=label)
+        # you, while it works: straight into the running turn, as in the CLI (it answers at its next step)
+        if via in INTERJECT and self.state.get(key) == "working" and self.consoles \
+                and (qid := self.consoles.inject(key, item.as_prompt())):
+            item.typed = qid
+            self.injected.setdefault(key, []).append(item)
+            return item.future
+        q = self.queues.setdefault(key, [])
+        q.insert(0, item) if priority else q.append(item)  # your direct instructions jump the queue
         if key not in self.workers or self.workers[key].done():
             self.wake[key] = asyncio.Event()
             self.workers[key] = asyncio.create_task(self._worker(key))
@@ -191,7 +200,19 @@ class SessionManager:
             batch, self.queues[key] = self.queues.get(key, []), []
             if not batch:
                 continue
-            result = await self._run(key, batch)
+            if any(it.typed for it in batch):  # interjections Claude Code is already running: follow those first
+                self.queues[key] = [it for it in batch if not it.typed] + self.queues[key]
+                batch = [it for it in batch if it.typed]
+            result = await self._run(key, batch, attach=all(it.typed for it in batch))
+            if injected := self.injected.pop(key, []):
+                absorbed, carried = set(result.extra.get("absorbed") or ()), set(result.extra.get("carried") or ())
+                batch += [it for it in injected if it.typed in absorbed]  # answered within this turn
+                later = [it for it in injected if it.typed not in absorbed]
+                for it in later:  # left over: Claude Code runs it next by itself; or it never got in, so type it
+                    it.typed = it.typed if it.typed in carried else ""
+                if later:
+                    self.queues[key] = later + self.queues.get(key, [])
+                    self.wake[key].set()
             for it in batch:
                 if not it.future.done():
                     it.future.set_result(result)
@@ -213,21 +234,21 @@ class SessionManager:
         parts += [it.as_prompt() for it in batch]
         return "\n\n".join(parts)
 
-    async def _run(self, key: str, batch: list[Item]) -> TurnResult:
+    async def _run(self, key: str, batch: list[Item], attach: bool = False) -> TurnResult:
         spec = self.specs[key]
         adapter = self.adapters.get(spec["provider"])
         turn_id = uuid.uuid4().hex[:12]
         chain = tuple(dict.fromkeys(k for it in batch for k in it.chain))
         self.running_chain[key] = chain
         self._set_state(key, "working")
-        prompt = self._prompt(key, spec, batch)
+        prompt = "\n\n".join(it.as_prompt() for it in batch) if attach else self._prompt(key, spec, batch)
         session_at_start = spec["session_id"]
         checkpoint = await self.checkpoints.begin(key) if self.checkpoints else None
         try:
             if adapter is None:
                 result = TurnResult(False, "", error=f"暂不支持的厂商：{spec['provider']}")
             else:
-                result = await self._run_with_retry(key, spec, adapter, prompt, chain, turn_id)
+                result = await self._run_with_retry(key, spec, adapter, prompt, chain, turn_id, attach)
         except Exception as e:  # never let one bad turn kill the worker
             log.exception("turn failed for %s", key)
             result = TurnResult(False, "", error=f"{type(e).__name__}: {e}")
@@ -265,15 +286,17 @@ class SessionManager:
             self.bus.publish("usage", provider=spec["provider"], info=result.usage)
         return result
 
-    async def _run_with_retry(self, key, spec, adapter, prompt, chain, turn_id) -> TurnResult:
+    async def _run_with_retry(self, key, spec, adapter, prompt, chain, turn_id, attach=False) -> TurnResult:
         """Run a turn; on a network hiccup check the proxy and retry. A turn that never got going is sent again
         as is; one that was cut off midway gets "continue from where you stopped", so nothing is done twice."""
         emit = lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev)
         for attempt in range(len(RETRY_WAIT) + 1):
             # roles with an always-on terminal get the message typed into it; the rest run one CLI call per turn
             runner = self.consoles if self.consoles and self.consoles.wanted(key) else adapter
+            more = {"attach": True} if attach and runner is self.consoles else {}
+            attach = False  # a retry types the message afresh
             result = await runner.run_turn({**spec, "call_chain": chain + (key,)}, prompt, on_event=emit,
-                                           on_proc=lambda p: self.procs.__setitem__(key, p))
+                                           on_proc=lambda p: self.procs.__setitem__(key, p), **more)
             if result.ok or key in self.cancelled or not TRANSIENT.search(result.error or ""):
                 return result
             if attempt == len(RETRY_WAIT):
