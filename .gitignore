@@ -16,6 +16,9 @@ node_modules/
 app/dist/
 app/out/
 
+# 秘书形象的原图（约 30 MB）；界面用的是 tools/secretary_assets.py 处理后的 app/src/assets/secretary/
+assets/secretary/source/
+
 # 第三方品牌素材原包（商标归各公司；界面用的副本在 app/src/assets/providers）
 AI_Product_Logos_*/
 

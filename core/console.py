@@ -7,6 +7,7 @@ tab where you can use it directly, and messages from your chat app (Telegram, é£
 Claude Code's hooks (core/hooks/console_hook.py) say what happens inside:
   SessionStart        which session it is on (also after /clear or /resume typed in the terminal)
   UserPromptSubmit    a turn began: one Principal typed, one you typed in the terminal, or a scheduled task
+  PreToolUse          a tool is starting: shown at once (the session file has it only once the step is done)
   Stop, StopFailure   the turn ended, with its last message or the error
   PermissionRequest   a tool needs approval; for turns that did not come from the terminal it is asked in the APP
                       and in your chat app, since nobody may be at the terminal
@@ -68,7 +69,7 @@ def write_settings() -> str:
     quick = [{"hooks": [{"type": "command", "command": report, "timeout": 10}]}]
     settings = {"hooks": {
         "PreToolUse": [{"matcher": "Bash", "hooks": [
-            {"type": "command", "command": f"{py} {ROOT / 'core/hooks/guard.py'}", "timeout": 900}]}],
+            {"type": "command", "command": f"{py} {ROOT / 'core/hooks/guard.py'}", "timeout": 900}]}, *quick],
         "SessionStart": quick, "UserPromptSubmit": quick, "Stop": quick, "StopFailure": quick,
         "PermissionRequest": [{"hooks": [{"type": "command", "command": report, "timeout": 900}]}]}}
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
@@ -795,6 +796,10 @@ class Consoles:
                     self.sessions.console_idle(key)
         elif event == "PermissionRequest":
             return await self._permission(c, data)
+        elif event == "PreToolUse":  # what it is doing right now, for the APP (the secretary's look, the activity line)
+            self.bus.publish("agent_event", key=key, turn_id="", event={
+                "type": "principal_tool", "name": data.get("tool_name") or "", "input": data.get("tool_input") or {}})
+            return {}
         self.publish(key)
         return {}
 

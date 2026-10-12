@@ -1,3 +1,4 @@
+import { trackPhase, type PhaseTrack } from "./secretary";
 import type { Account, Approval, Catalog, Channels, Lab, LabRow, Msg, Run, SessionInfo, Task } from "./types";
 
 export type State = {
@@ -15,6 +16,8 @@ export type State = {
   labTasks: Record<string, Task[]>;
   labRuns: Record<string, Run[]>;
   turns: Record<string, Live>; // the turn in progress per session, built from streamed events
+  phase: Record<string, PhaseTrack>;                     // what the running turn is doing, by kind (secretary.ts)
+  turnEnd: Record<string, { role: string; ts: number }>; // how each session's last turn ended, and when
 };
 
 /** The running turn: thinking, text and tool steps in order, with stream block index -> step. */
@@ -35,6 +38,8 @@ export const initialState: State = {
   labTasks: {},
   labRuns: {},
   turns: {},
+  phase: {},
+  turnEnd: {},
 };
 
 export type Action =
@@ -49,6 +54,8 @@ export type Action =
   | { type: "labTasks"; lab: string; tasks: Task[] }
   | { type: "labRuns"; lab: string; runs: Run[] }
   | { type: "event"; event: any };
+
+const TURN_END = new Set(["assistant", "error", "cancelled"]);
 
 const base = (p?: string) => (p ? p.split("/").pop() || p : "");
 
@@ -193,6 +200,7 @@ function liveStep(live: Live | undefined, ev: any): Live {
 /** One line describing what an agent is doing right now, from its raw stream event. */
 export function describe(ev: any): string | null {
   if (ev?.type === "principal_wait_external") return "等终端里正在进行的这一轮结束，再把消息送进去…";
+  if (ev?.type === "principal_tool") return toolSummary(ev.name, ev.input); // a terminal's tool, as it starts
   if (ev?.type === "principal_retry") return `网络中断，${ev.wait} 秒后重试（第 ${ev.attempt}/${ev.of} 次）`;
   if (ev?.type === "system" && ev.subtype === "init") return "准备中…";
   if (ev?.type !== "assistant") return null;
@@ -255,7 +263,10 @@ export function reducer(s: State, a: Action): State {
       // the finished turn is now in the real history: drop its live copy
       const turns = { ...s.turns };
       if (s.sessions[a.key]?.state !== "working") delete turns[a.key];
-      return { ...s, turns, messages: { ...s.messages, [a.key]: a.rows } };
+      const end = [...a.rows].reverse().find((m) => TURN_END.has(m.role));
+      const known = s.turnEnd[a.key];
+      const turnEnd = end && (!known || end.ts > known.ts) ? { ...s.turnEnd, [a.key]: { role: end.role, ts: end.ts } } : s.turnEnd;
+      return { ...s, turns, turnEnd, messages: { ...s.messages, [a.key]: a.rows } };
     }
     case "live":
       return { ...s, live: a.value };
@@ -277,6 +288,7 @@ export function reducer(s: State, a: Action): State {
 function onEvent(s: State, e: any): State {
   switch (e.type) {
     case "message": {
+      if (TURN_END.has(e.role)) s = { ...s, turnEnd: { ...s.turnEnd, [e.key]: { role: e.role, ts: e.ts } } };
       if (e.role === "assistant" && s.turns[e.key]?.steps.length) return s; // already on screen live; history reload brings it
       const row: Msg = { role: e.role, text: e.text, via: e.via, label: e.label, ts: e.ts, turn_id: e.turn_id };
       return { ...s, messages: { ...s.messages, [e.key]: [...(s.messages[e.key] ?? []), row] } };
@@ -289,6 +301,7 @@ function onEvent(s: State, e: any): State {
         labs,
         sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state, by: e.by } } : s.sessions,
         activity: e.state === "idle" ? { ...s.activity, [e.key]: null } : s.activity,
+        phase: { ...s.phase, [e.key]: { phase: null, live: false } },
         turns: e.state === "working" ? { ...s.turns, [e.key]: { steps: [], idx: {}, started: e.started ?? e.ts } } : s.turns,
       };
     }
@@ -303,7 +316,8 @@ function onEvent(s: State, e: any): State {
     case "agent_event": {
       const line = describe(e.event) ?? describeCodex(e.event);
       const turns = { ...s.turns, [e.key]: liveStep(s.turns[e.key], e.event) };
-      return line ? { ...s, turns, activity: { ...s.activity, [e.key]: line } } : { ...s, turns };
+      const phase = { ...s.phase, [e.key]: trackPhase(s.phase[e.key], e.event) };
+      return line ? { ...s, turns, phase, activity: { ...s.activity, [e.key]: line } } : { ...s, turns, phase };
     }
     case "approval":
       if (e.status === "pending") {

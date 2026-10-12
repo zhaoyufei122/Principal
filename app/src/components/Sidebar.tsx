@@ -82,7 +82,7 @@ function AccountCard({ a }: { a: Account }) {
   );
 }
 
-const THEMES: { id: Theme; label: string; Icon: (p: { className?: string }) => JSX.Element }[] = [
+export const THEMES: { id: Theme; label: string; Icon: (p: { className?: string }) => JSX.Element }[] = [
   { id: "light", label: "浅色", Icon: SunIcon },
   { id: "dark", label: "深色", Icon: MoonIcon },
   { id: "system", label: "跟随系统", Icon: AutoIcon },

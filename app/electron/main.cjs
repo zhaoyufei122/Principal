@@ -98,7 +98,8 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
   if (DEV_URL) win.loadURL(DEV_URL);
-  else win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  // PRINCIPAL_PAGE=avatar.html opens the secretary's preview page instead of the APP (needs no core)
+  else win.loadFile(path.join(__dirname, "..", "dist", process.env.PRINCIPAL_PAGE || "index.html"));
 
   if (SCREENSHOT) {
     win.webContents.once("did-finish-load", () => {

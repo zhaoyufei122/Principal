@@ -3,7 +3,7 @@ import { PROVIDER_ICON } from "../util";
 import type { Catalog } from "../types";
 import { XIcon } from "./icons";
 
-export function Modal({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode }) {
+export function Modal({ title, onClose, children, footer, wide = false }: { title: string; onClose: () => void; children: ReactNode; footer: ReactNode; wide?: boolean }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -11,7 +11,7 @@ export function Modal({ title, onClose, children, footer }: { title: string; onC
   }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-6" onMouseDown={onClose}>
-      <div className="w-full max-w-[520px] rounded-2xl bg-panel shadow-2xl ring-1 ring-line" onMouseDown={(e) => e.stopPropagation()}>
+      <div className={`w-full ${wide ? "max-w-[900px]" : "max-w-[520px]"} rounded-2xl bg-panel shadow-2xl ring-1 ring-line`} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 pb-1 pt-4">
           <h3 className="text-[15px] font-semibold">{title}</h3>
           <button onClick={onClose} className="rounded-md p-1 text-muted hover:bg-sunken hover:text-ink"><XIcon /></button>

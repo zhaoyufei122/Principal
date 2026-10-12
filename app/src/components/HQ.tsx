@@ -1,10 +1,13 @@
 import { useState } from "react";
 import type { Approval, Catalog, Channels, Lab, Msg, SessionInfo } from "../types";
+import { CORE_OF, STATE_LABEL, useSecretaryState, type PhaseTrack, type SecState } from "../secretary";
+import { AvatarPreview } from "./AvatarPreview";
+import { SecretaryAvatar } from "./SecretaryAvatar";
+import { Button, Modal } from "./ui";
 import { api } from "../api";
-import { clock, VENDOR_ICON } from "../util";
+import { clock } from "../util";
 import { CheckIcon, PlusIcon, XIcon } from "./icons";
 import { CreateLabModal, LabCard } from "./Labs";
-import { ProviderIcon } from "./Sidebar";
 
 export function ApprovalCard({ a, who, onDecide, compact = false }: { a: Approval; who: string; onDecide: (ok: boolean) => void; compact?: boolean }) {
   return (
@@ -43,33 +46,57 @@ function Pill({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   );
 }
 
-/** One compact row: who the secretary is, what it is doing; click to talk to it. */
-function SecretaryCard({ s, activity, last, catalog, selected, onSelect }: {
-  s?: SessionInfo; activity: string | null; last?: Msg; catalog: Catalog; selected: boolean; onSelect: () => void;
+const PILL: Record<SecState, string> = {
+  idle: "bg-sunken text-muted", thinking: "bg-accent-soft text-accent", working: "bg-accent-soft text-accent",
+  searching: "bg-accent-soft text-accent", delegating: "bg-accent-soft text-accent",
+  waiting_approval: "bg-human-soft text-human", completed: "bg-good/10 text-good", error: "bg-critical/10 text-critical",
+};
+const BUSY = new Set<SecState>(["thinking", "working", "searching", "delegating"]);
+
+/** The secretary herself: her state shown by the character, the model she runs on by the core beside her,
+ *  what she is doing or last said. Click to talk to her; click her picture to see all her states. */
+function SecretaryCard({ s, state, activity, last, catalog, selected, onSelect }: {
+  s?: SessionInfo; state: SecState; activity: string | null; last?: Msg; catalog: Catalog; selected: boolean; onSelect: () => void;
 }) {
-  const working = s?.state === "working";
+  const [preview, setPreview] = useState(false);
+  const working = s?.state === "working" || s?.state === "external";
   const model = s ? catalog[s.provider]?.models.find((m) => m.id === s.model)?.name ?? s.model : "";
   return (
-    <button onClick={onSelect}
-            className={`flex w-full items-center gap-3 rounded-2xl border bg-panel px-4 py-3 text-left shadow-card transition ${
-              selected ? "border-accent ring-2 ring-accent/25" : "border-line hover:border-accent/40"}`}>
-      <div className="relative">
-        <ProviderIcon provider={VENDOR_ICON[s?.provider ?? "claude"] ?? "claude"} />
-        {working && <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-accent ring-2 ring-panel" />}
-      </div>
+    <div role="button" tabIndex={0} onClick={onSelect} onKeyDown={(e) => e.key === "Enter" && onSelect()}
+         className={`flex w-full cursor-pointer items-center gap-4 rounded-2xl border bg-panel py-2 pl-3 pr-4 text-left shadow-card transition ${
+           selected ? "border-accent ring-2 ring-accent/25" : "border-line hover:border-accent/40"}`}>
+      <button onClick={(e) => { e.stopPropagation(); setPreview(true); }} title="看看秘书的各种状态"
+              className="sa-stage relative shrink-0 rounded-xl px-3 pt-1 transition hover:bg-sunken/60">
+        <SecretaryAvatar state={state} core={CORE_OF[s?.provider ?? "claude"] ?? "claude"} size={136} />
+      </button>
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <span className="text-[14px] font-semibold">秘书</span>
-          <span className="truncate text-[11.5px] text-muted">{s ? `${model} · ${s.effort}` : "未就绪"}</span>
+        <div className="flex items-center gap-2">
+          <span className="text-[15px] font-semibold">秘书</span>
+          <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${PILL[state]}`}>
+            {BUSY.has(state) && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />}
+            {STATE_LABEL[state]}
+          </span>
         </div>
-        <div className="truncate text-[12.5px] text-ink2">
+        <div className="mt-0.5 truncate text-[11.5px] text-muted">{s ? `${model} · ${s.effort}` : "未就绪"}</div>
+        <div className="mt-2 line-clamp-2 text-[12.5px] leading-5 text-ink2">
           {working ? <span className="text-accent">{activity ?? "思考中…"}</span>
             : last ? last.text.replace(/\s+/g, " ") : "还没有对话，点这里开始"}
         </div>
       </div>
-      <span className="shrink-0 text-[11px] text-muted">{last && !working ? clock(last.ts) : ""}</span>
-      <span className="shrink-0 text-muted">›</span>
-    </button>
+      <div className="flex shrink-0 flex-col items-end gap-1 self-stretch py-2 text-[11px] text-muted">
+        <span>{last && !working ? clock(last.ts) : ""}</span>
+        <span className="mt-auto text-[13px]">›</span>
+      </div>
+      {preview && (
+        <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="cursor-default">
+          <Modal wide title="秘书形象预览" onClose={() => setPreview(false)}
+                 footer={<><span className="mr-auto text-[11.5px] text-muted">这里可以手动切换；平时秘书只随真实事件变化。</span>
+                           <Button onClick={() => setPreview(false)}>关闭</Button></>}>
+            <AvatarPreview />
+          </Modal>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -80,6 +107,8 @@ export function HQ(props: {
   approvals: Approval[];
   channels: Channels;
   live: boolean;
+  phase: Record<string, PhaseTrack>;
+  turnEnd: Record<string, { role: string; ts: number }>;
   labs: Lab[];
   catalog: Catalog;
   target: string;
@@ -105,6 +134,7 @@ export function HQ(props: {
     setDragging(null);
   };
   const sec = props.sessions.secretary;
+  const secState = useSecretaryState(sec, props.phase.secretary?.phase, props.approvals, props.turnEnd.secretary);
   const last = [...(props.messages.secretary ?? [])].reverse().find((m) => m.role === "assistant");
   return (
     <main className="min-h-0 overflow-y-auto">
@@ -136,7 +166,7 @@ export function HQ(props: {
         )}
 
         <section className="mt-6">
-          <SecretaryCard s={sec} activity={props.activity.secretary ?? null} last={last} catalog={props.catalog}
+          <SecretaryCard s={sec} state={secState} activity={props.activity.secretary ?? null} last={last} catalog={props.catalog}
                          selected={props.target === "secretary"} onSelect={() => props.onSelect("secretary")} />
         </section>
 

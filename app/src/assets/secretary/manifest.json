@@ -1,0 +1,108 @@
+{
+  "states": {
+    "idle": {
+      "file": "states/idle.webp",
+      "source": "Status/IDLE/Chibi Lavender Tech Idol with Tablet.png",
+      "shift": [
+        0,
+        0
+      ]
+    },
+    "thinking": {
+      "file": "states/thinking.webp",
+      "source": "Status/Thinking/Lavender Chibi Tech Assistant.png",
+      "shift": [
+        -20,
+        0
+      ]
+    },
+    "working": {
+      "file": "states/working.webp",
+      "source": "Status/Working/Chibi Lavender Tech Desk Girl.png",
+      "shift": [
+        0,
+        0
+      ]
+    },
+    "searching": {
+      "file": "states/searching.webp",
+      "source": "Status/Searching/Chibi Lavender Detective Researcher.png",
+      "shift": [
+        -4,
+        0
+      ]
+    },
+    "delegating": {
+      "file": "states/delegating.webp",
+      "source": "Status/Delivery/Chibi Lavender Office Mascot with Documents.png",
+      "shift": [
+        4,
+        0
+      ]
+    },
+    "waiting_approval": {
+      "file": "states/waiting_approval.webp",
+      "source": "Status/Wait/Chibi Secretary Holding Approval Document.png",
+      "shift": [
+        -12,
+        0
+      ]
+    },
+    "completed": {
+      "file": "states/completed.webp",
+      "source": "Status/Complete/Chibi Lavender Tech Star Cheerleader.png",
+      "shift": [
+        -20,
+        4
+      ]
+    },
+    "error": {
+      "file": "states/error.webp",
+      "source": "Status/Confusion/Chibi Lavender-Haired Tech Girl in Confusion.png",
+      "shift": [
+        -4,
+        4
+      ]
+    }
+  },
+  "alt": {
+    "idle-with-core": {
+      "file": "alt/idle-with-core.webp",
+      "source": "Status/IDLE/Chibi Tech Academy Girl with Floating Orb.png",
+      "shift": [
+        32,
+        0
+      ]
+    },
+    "thinking-bubble": {
+      "file": "alt/thinking-bubble.webp",
+      "source": "Status/Thinking/Lavender Chibi Girl Thinking with Tablet.png",
+      "shift": [
+        -8,
+        0
+      ]
+    }
+  },
+  "cores": {
+    "claude": {
+      "file": "cores/claude.webp",
+      "source": "Status/Agent_Logo/Futuristic Orange Starburst Gadget.png"
+    },
+    "chatgpt": {
+      "file": "cores/chatgpt.webp",
+      "source": "Status/Agent_Logo/Futuristic Teal AI Device Icon.png"
+    },
+    "gemini": {
+      "file": "cores/gemini.webp",
+      "source": "Status/Agent_Logo/Neon Starship Tech Badge.png"
+    },
+    "deepseek": {
+      "file": "cores/deepseek.webp",
+      "source": "Status/Agent_Logo/Neon Whale Cyber Badge.png"
+    },
+    "kimi": {
+      "file": "cores/kimi.webp",
+      "source": "Status/Agent_Logo/Futuristic Illuminated K-Tech Module.png"
+    }
+  }
+}

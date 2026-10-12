@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code hook of Principal's always-on terminals (core/console.py).
 
-Reports SessionStart, UserPromptSubmit, Stop and StopFailure to core, and for PermissionRequest prints core's
+Reports SessionStart, UserPromptSubmit, PreToolUse, Stop and StopFailure to core, and for PermissionRequest prints core's
 decision. Standard library only (runs under /usr/bin/python3). Prints nothing else: whatever a SessionStart or
 UserPromptSubmit hook prints is added to the conversation.
 """
