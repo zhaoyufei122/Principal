@@ -108,12 +108,12 @@ def main(argv: list[str]):
         need(args, 1, f'lab {cmd} "<内容>"')
         lab(cmd, text=" ".join(args))
     elif cmd == "send" and args:
-        post("/api/channels/send", {"kind": "text", "text": " ".join(args)})
+        post("/api/channels/send", {"kind": "text", "text": " ".join(args), "caller": CALLER})
         print("已发送")
     elif cmd in ("send-photo", "send-file") and args:
         path = str(Path(args[0]).expanduser().resolve())
         post("/api/channels/send", {"kind": "photo" if cmd == "send-photo" else "file",
-                                    "path": path, "caption": " ".join(args[1:])}, timeout=180)
+                                    "path": path, "caption": " ".join(args[1:]), "caller": CALLER}, timeout=180)
         print("已发送")
     else:
         sys.exit(__doc__.strip())

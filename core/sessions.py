@@ -420,6 +420,13 @@ class SessionManager:
             t.cancel()
 
     # ---- transcript (what the APP shows as history) ----
+    def record_sent(self, key: str, text: str, where: str):
+        """Something this role sent to your phone (`lab send`): in its conversation, so the APP shows it too."""
+        row = {"role": "sent", "text": text, "label": where, "ts": time.time(),
+               "session_id": self.specs.get(key, {}).get("session_id")}
+        self._append(key, row)
+        self.bus.publish("message", key=key, role="sent", text=text, label=where)
+
     def _append(self, key: str, row: dict):
         TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
         with open(TRANSCRIPTS / f"{_safe(key)}.jsonl", "a", encoding="utf-8") as f:
@@ -450,6 +457,6 @@ class SessionManager:
             return own[-limit:]
         last = full[-1]["ts"] if full else 0
         # what the CLI never wrote down: errors, stops, notices, and your messages still waiting in the queue
-        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system", "changes", "command")
+        extra = [r for r in own if r.get("role") in ("error", "cancelled", "system", "changes", "command", "sent")
                  or (r.get("role") == "user" and r.get("ts", 0) > last + 1)]
         return sorted(full + extra, key=lambda r: r.get("ts", 0))[-limit:]

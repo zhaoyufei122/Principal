@@ -38,7 +38,7 @@ export type SessionInfo = {
 };
 
 export type Msg = {
-  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking" | "changes" | "command";
+  role: "user" | "assistant" | "error" | "cancelled" | "system" | "tool" | "thinking" | "changes" | "command" | "sent"; // sent: `lab send` to your phone
   command?: string;                                           // role "command": what was typed (its output is text)
   text: string;
   via?: string;

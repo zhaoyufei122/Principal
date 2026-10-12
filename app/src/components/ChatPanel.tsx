@@ -119,10 +119,10 @@ function splitAttachments(text: string): { body: string; files: string[] } {
 
 const baseName = (p: string) => p.split("/").pop()?.replace(/^\d{8}_\d{6}_(?:[0-9a-f]{4}_)?/, "") ?? p;
 
-function Attachments({ files, onOpen }: { files: string[]; onOpen: (src: string) => void }) {
+function Attachments({ files, onOpen, start = false }: { files: string[]; onOpen: (src: string) => void; start?: boolean }) {
   if (!files.length) return null;
   return (
-    <div className="mt-1.5 flex max-w-[88%] flex-wrap justify-end gap-1.5">
+    <div className={`mt-1.5 flex max-w-[88%] flex-wrap gap-1.5 ${start ? "justify-start" : "justify-end"}`}>
       {files.map((f) => IMAGE.test(f) ? (
         <button key={f} onClick={() => onOpen(fileUrl(f))} className="overflow-hidden rounded-xl ring-1 ring-line hover:ring-accent/50">
           <img src={fileUrl(f)} alt={baseName(f)} className="h-32 max-w-[220px] object-cover" loading="lazy" />
@@ -251,6 +251,22 @@ function Message({ m, onOpen }: { m: Msg; onOpen: (src: string) => void }) {
           </div>
         )}
         <Attachments files={files} onOpen={onOpen} />
+      </div>
+    );
+  }
+  if (m.role === "sent") { // what it sent to your phone with `lab send`: shown here as well
+    const { body, files } = splitAttachments(m.text);
+    return (
+      <div>
+        <div className="mb-1 flex items-center gap-1 text-[10.5px] text-muted">
+          <PhoneIcon className="h-3 w-3" /> 已发到{m.label ?? "手机"} · {clock(m.ts)}
+        </div>
+        {body && (
+          <div className="md max-w-[88%] rounded-2xl rounded-tl-md bg-sunken/70 px-3.5 py-2 text-[13.5px] leading-6 ring-1 ring-line">
+            <Markdown remarkPlugins={[remarkGfm, remarkBreaks]} components={MD_COMPONENTS}>{body}</Markdown>
+          </div>
+        )}
+        <Attachments files={files} onOpen={onOpen} start />
       </div>
     );
   }

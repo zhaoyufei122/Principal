@@ -3,9 +3,14 @@
 Each chat app is a channel (core/telegram.py, core/feishu.py); any number may be on at once. A reply goes back
 to the channel the message came from. Things the secretary sends on its own (lab reports, `lab send`) go to the
 channel you used last; approvals go to every channel, and whichever you answer first counts.
+
+While the secretary works on your message, a channel may show its progress like the CLI does: what it says along
+the way and each tool it runs, as they happen (Progress). Only its own words and real steps, nothing made up.
 """
 
+import asyncio
 import logging
+import time
 
 from core.approvals import Approvals
 from core.bus import EventBus
@@ -17,6 +22,97 @@ log = logging.getLogger("relay")
 SECRETARY = "secretary"
 INBOX = DATA / "inbox"
 LAST = DATA / "channel.json"  # which channel you used last, so a restart still knows where to reach you
+
+
+def tool_line(name: str, inp: dict) -> str:
+    """One step in a line: a command as it was typed (like the CLI), other tools in a few words."""
+    inp = inp if isinstance(inp, dict) else {}
+    base = lambda p: str(p or "").rstrip("/").split("/")[-1]
+    line = {
+        "Bash": lambda: str(inp.get("command") or "").strip().split("\n")[0] or inp.get("description", ""),  # as typed
+        "Read": lambda: f"读取 {base(inp.get('file_path'))}",
+        "Write": lambda: f"修改 {base(inp.get('file_path'))}",
+        "Edit": lambda: f"修改 {base(inp.get('file_path'))}",
+        "Grep": lambda: f"搜索 {inp.get('pattern', '')}",
+        "Glob": lambda: f"查找 {inp.get('pattern', '')}",
+        "WebSearch": lambda: f"搜索网页 {inp.get('query', '')}",
+        "WebFetch": lambda: f"打开网页 {inp.get('url', '')}",
+        "Task": lambda: f"派出子任务 {inp.get('description', '')}",
+    }.get(name, lambda: f"使用 {name}")()
+    line = " ".join(line.split())
+    return line if len(line) <= 120 else line[:119] + "…"
+
+
+class Progress:
+    """One secretary turn as it happens: its words along the way and the steps it takes, in order.
+
+    An always-on terminal reports each tool the moment it starts (principal_tool, with the tool's id); its session
+    file brings the words and the same tools a little later. Words then go in before the first tool the file has
+    not caught up with, so the order is what the CLI shows."""
+
+    def __init__(self):
+        self.items: list[dict] = []   # {"kind": "text" | "tool", "text": ..., "id": tool id or ""}
+        self.started = time.time()
+        self.live = False             # tools come from the terminal's hook
+        self._filed: set[str] = set()  # tool ids the session file has reached
+
+    def tools(self) -> int:
+        return sum(i["kind"] == "tool" for i in self.items)
+
+    def _text(self, text: str) -> bool:
+        text = text.strip()
+        if not text or any(i["kind"] == "text" and i["text"] == text for i in self.items):
+            return False
+        at = next((n for n, i in enumerate(self.items) if i["kind"] == "tool" and i["id"] and i["id"] not in self._filed),
+                  len(self.items)) if self.live else len(self.items)
+        self.items.insert(at, {"kind": "text", "text": text, "id": ""})
+        return True
+
+    def _tool(self, name: str, inp, tid: str = "") -> bool:
+        if tid and any(i["id"] == tid for i in self.items):
+            return False
+        self.items.append({"kind": "tool", "text": tool_line(name, inp), "id": tid})
+        return True
+
+    def add(self, ev: dict) -> bool:
+        """Take one agent event; True if there is something new to show."""
+        t = ev.get("type")
+        if t == "principal_tool":
+            self.live = True
+            return self._tool(ev.get("name", ""), ev.get("input"), ev.get("id", ""))
+        if t == "assistant":  # Claude (the terminal's session file, or a one-off run's stream)
+            changed = False
+            for c in (ev.get("message") or {}).get("content") or []:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "text":
+                    changed |= self._text(c.get("text", ""))
+                elif c.get("type") == "tool_use":
+                    tid = c.get("id", "")
+                    self._filed.add(tid)
+                    if not self.live:
+                        changed |= self._tool(c.get("name", ""), c.get("input"), tid)
+            return changed
+        item = ev.get("item") or {}
+        if t == "item.completed" and item.get("type") == "agent_message":  # Codex
+            return self._text(item.get("text", ""))
+        if t == "item.started" and item.get("type") == "command_execution":
+            return self._tool("Bash", {"command": item.get("command", "")}, item.get("id", ""))
+        if t == "item.started" and item.get("type") == "web_search":
+            return self._tool("WebSearch", {"query": item.get("query", "")}, item.get("id", ""))
+        if ev.get("event") == "step_update":  # Gemini (agy)
+            b = ev.get("step_update") or {}
+            if b.get("step_type") == "tool":
+                cmd = (b.get("tool_info") or {}).get("parameters", {}).get("CommandLine")
+                return self._tool("Bash" if cmd else b.get("tool_name", ""), {"command": cmd} if cmd else {})
+        return False
+
+    def without(self, final: str) -> list[dict]:
+        """The steps, minus the final answer itself (it is sent as a message of its own)."""
+        items = list(self.items)
+        if items and items[-1]["kind"] == "text" and final.strip().startswith(items[-1]["text"]):
+            items.pop()
+        return items
 
 
 class Channel:
@@ -31,6 +127,8 @@ class Channel:
     async def send_file(self, path: str, caption: str = "", as_photo: bool = False): ...
     async def ask(self, aid: str, ask: dict): ...          # an approval: who, label, why, command
     async def asked_done(self, aid: str, ok: bool, via: str, verdict: str): ...
+    async def progress(self, prog: Progress): ...                 # the turn so far (called on every change)
+    async def progress_end(self, prog: Progress, final: str): ...  # the turn is over; `final` is its answer
     async def close(self): ...
 
 
@@ -40,6 +138,9 @@ class Relay:
         self.channels: dict[str, Channel] = {}
         self.waiting: dict[str, int] = {}  # messages per channel whose reply has not been sent yet
         self.last = (read_json(LAST, {}) or {}).get("last")
+        self._prog: Progress | None = None          # the secretary's turn in progress
+        self._showing: set[str] = set()             # channels showing it
+        self._events: asyncio.Queue | None = None
         sessions.on_turn.append(self._on_turn)
 
     def add(self, ch: Channel):
@@ -63,10 +164,54 @@ class Relay:
     def resolve(self, aid: str, ok: bool, via: str) -> bool:
         return self.approvals.resolve(aid, ok, via)
 
+    # ---- the turn as it happens ----
+    async def watch(self):
+        """Follow the secretary's turns on the event bus, for channels whose message it is working on."""
+        self._events = q = self.bus.subscribe()
+        while True:
+            ev = await q.get()
+            try:
+                if ev.get("type") == "_turn_over":  # queued behind the turn's last events, so none is missed
+                    await self._finish(ev["final"])
+                    ev["done"].set_result(None)
+                elif ev.get("key") != SECRETARY:
+                    continue
+                elif ev["type"] == "session_state" and ev.get("state") == "working":
+                    self._prog, self._showing = Progress(), set()
+                elif ev["type"] == "agent_event" and self._prog and self._prog.add(ev.get("event") or {}):
+                    for ch in self.channels.values():
+                        if ch.name in self._showing or self.waiting[ch.name] > 0:
+                            self._showing.add(ch.name)
+                            await ch.progress(self._prog)
+            except Exception:
+                log.exception("progress: could not handle %s", ev.get("type"))
+                if ev.get("type") == "_turn_over" and not ev["done"].done():
+                    ev["done"].set_result(None)
+
+    async def _finish(self, final: str):
+        prog, showing, self._prog, self._showing = self._prog, self._showing, None, set()
+        for name in showing:
+            try:
+                await self.channels[name].progress_end(prog, final)
+            except Exception as e:
+                log.warning("%s: could not close the progress: %s", name, e)
+
+    async def _turn_over(self, final: str):
+        """Close the progress shown for this turn, after every event it published has been handled."""
+        if self._events is None:
+            return
+        done = asyncio.get_running_loop().create_future()
+        self._events.put_nowait({"type": "_turn_over", "final": final, "done": done})
+        try:
+            await asyncio.wait_for(done, 15)
+        except asyncio.TimeoutError:
+            log.warning("progress: the turn's end was not handled in time")
+
     async def _on_turn(self, key, batch, result):
         """After each secretary turn: answer where the message came from; a lab report goes where you are."""
         if key != SECRETARY:
             return
+        await self._turn_over(result.text if result.ok else "")
         asked = {it.via for it in batch if it.via in self.channels}
         for name in asked:
             self.waiting[name] -= sum(it.via == name for it in batch)
@@ -95,23 +240,23 @@ class Relay:
             return [last]
         return [c for c in self.channels.values() if c.connected] or list(self.channels.values())
 
-    async def send_text(self, text: str):
-        await self._each(lambda ch: ch.send_text(text))
+    async def send_text(self, text: str) -> str:
+        return await self._each(lambda ch: ch.send_text(text))
 
-    async def send_file(self, path: str, caption: str = "", as_photo: bool = False):
-        await self._each(lambda ch: ch.send_file(path, caption, as_photo))
+    async def send_file(self, path: str, caption: str = "", as_photo: bool = False) -> str:
+        return await self._each(lambda ch: ch.send_file(path, caption, as_photo))
 
-    async def _each(self, send):
+    async def _each(self, send) -> str:
+        """Send through the first channel that works; the name of the chat app it went to."""
         errors = []
         for ch in self._reach():
             try:
                 await send(ch)
-                return
+                return ch.label
             except Exception as e:
                 log.warning("%s: send failed: %s", ch.name, e)
                 errors.append(f"{ch.label}：{e}")
-        if errors:
-            raise RuntimeError("；".join(errors))
+        raise RuntimeError("；".join(errors) or "没有可用的聊天工具")
 
     # ---- approvals (Approvals.notifier) ----
     async def on_approval_request(self, aid: str, info: dict):

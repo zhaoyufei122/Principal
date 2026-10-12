@@ -5,6 +5,7 @@ import hmac
 import os
 import re
 import secrets
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,7 @@ class SendIn(BaseModel):
     text: str = ""
     path: str = ""
     caption: str = ""
+    caller: str = ""    # the session that ran `lab send`: what went out shows in its conversation too
 
 
 class MessageIn(BaseModel):
@@ -279,12 +281,22 @@ def create_app(ctx: Ctx) -> FastAPI:
             raise HTTPException(400, f"文件不存在：{body.path}")
         try:
             if body.kind == "text":
-                await ctx.relay.send_text(body.text)
+                where = await ctx.relay.send_text(body.text)
             else:
-                await ctx.relay.send_file(body.path, body.caption, as_photo=body.kind == "photo")
+                where = await ctx.relay.send_file(body.path, body.caption, as_photo=body.kind == "photo")
         except Exception as e:
             raise HTTPException(502, f"没发出去：{e}")
-        return {"ok": True}
+        if body.caller in ctx.sessions.specs:
+            if body.kind == "text":
+                text = body.text
+            else:  # a copy: the original is often overwritten (the camera's snapshot.jpg is reused every time)
+                src = Path(body.path)
+                copy = INBOX / f"{time.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}_{src.name}"
+                INBOX.mkdir(parents=True, exist_ok=True)
+                await asyncio.to_thread(shutil.copy2, src, copy)
+                text = with_attachments(body.caption, [str(copy)])
+            ctx.sessions.record_sent(body.caller, text, where)
+        return {"ok": True, "to": where}
 
     # ---- sessions ----
     @app.post("/api/sessions/{key}/message", dependencies=[Depends(auth)])

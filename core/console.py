@@ -798,7 +798,8 @@ class Consoles:
             return await self._permission(c, data)
         elif event == "PreToolUse":  # what it is doing right now, for the APP (the secretary's look, the activity line)
             self.bus.publish("agent_event", key=key, turn_id="", event={
-                "type": "principal_tool", "name": data.get("tool_name") or "", "input": data.get("tool_input") or {}})
+                "type": "principal_tool", "name": data.get("tool_name") or "", "input": data.get("tool_input") or {},
+                "id": data.get("tool_use_id") or ""})
             return {}
         self.publish(key)
         return {}

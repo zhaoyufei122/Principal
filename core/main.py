@@ -218,6 +218,8 @@ async def amain(args):
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
             asyncio.create_task(protect.run_forever()), asyncio.create_task(updates.run_forever())]
     side += [asyncio.create_task(ch.run_forever()) for ch in relay.channels.values()]
+    if relay.channels:
+        side.append(asyncio.create_task(relay.watch()))
     if args.exit_with_parent:
         side.append(asyncio.create_task(watch_parent(server)))
     try:
