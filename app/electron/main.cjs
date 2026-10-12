@@ -122,6 +122,13 @@ function createWindow() {
           ev("mouseUp", x2);
           await new Promise((r) => setTimeout(r, 200));
         }
+        // dev aid: PRINCIPAL_SCREENSHOT_HOVER="x,y" rests the mouse there (hover hints) before capturing
+        if (process.env.PRINCIPAL_SCREENSHOT_HOVER) {
+          const [hx, hy] = process.env.PRINCIPAL_SCREENSHOT_HOVER.split(",").map(Number);
+          win.webContents.sendInputEvent({ type: "mouseMove", x: hx - 3, y: hy });
+          win.webContents.sendInputEvent({ type: "mouseMove", x: hx, y: hy });
+          await new Promise((r) => setTimeout(r, 1000));
+        }
         // dev aid: PRINCIPAL_SCREENSHOT_TYPE="/us" types these characters into whatever has focus
         for (const ch of process.env.PRINCIPAL_SCREENSHOT_TYPE || "") {
           win.webContents.sendInputEvent({ type: "char", keyCode: ch });

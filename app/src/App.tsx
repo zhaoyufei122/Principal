@@ -7,6 +7,7 @@ import { SwitchModal, type Brain } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import { Splash } from "./components/Splash";
 import { SettingsModal } from "./components/Settings";
+import { TooltipLayer } from "./components/Tooltip";
 import { NewPersonModal } from "./components/NewPerson";
 import { tenure } from "./util";
 import { UpdateModal, VersionBar } from "./components/Update";
@@ -231,6 +232,7 @@ export default function App() {
       )}
     </div>
     )}
+    <TooltipLayer />
     {!splashGone && <Splash leaving={ready} error={coreError} />}
     </>
   );
