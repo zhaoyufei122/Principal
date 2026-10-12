@@ -43,7 +43,7 @@ def main():
         except Exception:
             res = {"decision": "deny", "via": "core"}
         if res.get("decision") != "allow":
-            why = {"timeout": "用户超时未答", "core": "Lab Supervisor 后台没有运行，无法请示"}.get(res.get("via"), "用户拒绝了")
+            why = {"timeout": "用户超时未答", "core": "Principal 后台没有运行，无法请示"}.get(res.get("via"), "用户拒绝了")
             print(f"这条命令属于「{label}」，{why}，没有执行。不要换别的方式绕过；确实需要的话，先向用户说明原因。",
                   file=sys.stderr)
             sys.exit(126)

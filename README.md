@@ -1,38 +1,108 @@
-# Principal
+<p align="center">
+  <img src="assets/brand/principal-128.png" width="88" alt="Principal">
+</p>
 
-**One principal. Many agents.**
+<h1 align="center">Principal</h1>
 
-> A Linux desktop app where you are the one decision maker and a team of AI agents (Claude Code, Codex, Gemini, Kimi, DeepSeek) works for you: a secretary you can talk to from Telegram, and labs (project folders) each run by a PI agent with its own members. It uses the AI CLIs already logged in on your machine. MIT licensed. The interface and docs are in Chinese for now.
+<p align="center">
+  <b>One principal. Many agents.</b><br>
+  你是唯一的决策者，一群 AI 替你干活。
+</p>
 
-一个 Linux 桌面 APP：**你是唯一的决策者，一组 AI 替你干活。**
+<p align="center">
+  <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-555">
+  <img alt="MIT" src="https://img.shields.io/badge/license-MIT-2ea44f">
+  <img alt="v0.5.0" src="https://img.shields.io/badge/version-0.5.0-3b82f6">
+  <img alt="Claude · Codex · Gemini · Kimi · DeepSeek" src="https://img.shields.io/badge/agents-Claude%20·%20Codex%20·%20Gemini%20·%20Kimi%20·%20DeepSeek-f59e0b">
+</p>
 
-- **秘书**：一个一直在的 AI 会话。你在 Telegram 或 APP 里说的话原样交给它，它的回复原样发回。
-- **实验室**：一个项目文件夹，由一位 PI（AI）负责，下面有执行、复核等岗位。岗位之间用 `lab` 命令协作，派任务、验收、上报都有记录。
-- **员工栏**：本机已登录的 AI 工具和它们剩余的额度。
-- **你随时介入**：直接对任何岗位下指示（最高优先级），随时叫停；危险操作先请示你。
+<p align="center">
+  <img src="docs/images/hero.png" alt="Principal：总部、待你批准的事、和秘书的对话" width="100%">
+</p>
 
-它不需要另外的账号或服务器：用的是你电脑上已经登录好的 AI 工具，额度也是你自己的。APP 打开时一切运行，关掉就全停（交给后台运行的长任务除外）。
-
-设计和原理：[docs/DESIGN.md](docs/DESIGN.md) · 给别人看的概览：[docs/Principal_设计概览.md](docs/Principal_设计概览.md) · 版本记录：[CHANGELOG.md](CHANGELOG.md)
+> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app or from Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. MIT licensed; the interface is in Chinese for now.
 
 ---
 
-## 安装
+## 为什么做它
 
-**需要**：
-- Linux 桌面（在 Ubuntu 24.04 上开发）
-- [uv](https://docs.astral.sh/uv/)（Python 环境工具）：`curl -LsSf https://astral.sh/uv/install.sh | sh`
-- 至少一个 AI 命令行工具，装好并登录：
+同时用好几家 AI 时，它们是散的：每个开在各自的终端里，彼此不知道对方在干什么；离开电脑就管不了；额度分散在各家网站；AI 在后台删文件、`git push`、占满 GPU，没人把关。
+
+Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、转达；每个项目一位 **PI** 带几位成员分工；**你**随时介入、拍板。它不需要另外的账号或服务器，用的就是你电脑上已经登录好的 AI 工具和你自己的额度。
+
+## 看看它
+
+### 实验室：AI 按岗位分工
+
+<img src="docs/images/lab.png" alt="实验室：PI 在上，成员在下；动态、任务、后台运行" width="100%">
+
+每个项目文件夹是一个实验室：一位 PI 负责定方案、拆任务、验收，下面有执行、复核等岗位，各自选厂商、模型和思考强度。岗位之间用 `lab` 命令协作——问、派任务、上报、记决定——每次往来都记在"动态"里，长期记忆放在项目的 `.lab/` 文件夹，换模型、换会话都不丢。
+
+<table>
+<tr>
+<td width="44%" valign="top">
+<img src="docs/images/chat.png" alt="和 PI 的对话：每一步操作、实际改动、待批准的命令">
+</td>
+<td valign="top">
+<h3>看得到每一步，也能撤销</h3>
+<p>点任何岗位，右边就是和它的完整对话。它的思考和每个操作折叠成一行，点开看命令和输出；正在进行的一轮实时显示。</p>
+<p>每一轮结束后，Principal <b>自己对比</b>这一轮前后的项目文件，显示"改动了 2 个文件 · +4 −1"，不靠 AI 的自述。改错了，一键撤销。</p>
+<p>你直接对任何岗位说的话是<b>最高优先级</b>，PI 也会知道；任何一轮都能随时叫停。</p>
+</td>
+</tr>
+</table>
+
+### 危险操作先问你
+
+<img src="docs/images/approval.png" alt="确认卡片：删除文件，等你批准" width="78%">
+
+删除、`sudo`、`git push`、结束进程、启动训练……先在 APP 和 Telegram 上请你确认，10 分钟没回应就按拒绝处理。原始数据可以设成**受保护的文件夹**：操作系统级只读，AI 自己写脚本也删不掉。
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/images/terminal.png" alt="常开终端：真正的 Claude Code">
+</td>
+<td valign="top">
+<h3>真正的 CLI，一直开着</h3>
+<p>Claude 或 DeepSeek 担任的秘书和 PI 常开一个<b>真正的 Claude Code</b>，右栏切到"终端"就能直接用：定时任务、后台监控、连接器、<code>/</code> 命令都照常。</p>
+<p>Telegram 和其他岗位发来的消息会打进这个终端，回复照常交回给发消息的人；你自己在终端里打字也行，两边不打架。</p>
+<img src="docs/images/commands.png" alt="输入 / 弹出命令菜单">
+<p>对话框里输入 <code>/</code> 也会像 CLI 一样弹出命令菜单，比如 <code>/usage</code> 看额度。</p>
+</td>
+</tr>
+</table>
+
+### 任务验收，长任务在后台跑
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/images/tasks.png" alt="任务板：验收标准、待验收、通过或退回"></td>
+<td width="50%" valign="top"><img src="docs/images/runs.png" alt="后台运行：训练日志实时滚动"></td>
+</tr>
+<tr>
+<td valign="top">派任务时可以带<b>验收标准</b>，做完先"待验收"，核对后通过或退回。任务板上能看到每个任务在等什么：正在做、等你批准、在等谁回复。</td>
+<td valign="top">训练、评测用 <code>lab run</code> 交给后台：AI 的这一轮结束、断网、关掉 APP 都不影响，跑完结果自动交回给启动它的岗位。</td>
+</tr>
+</table>
+
+### 深色模式
+
+<img src="docs/images/dark.png" alt="深色模式" width="100%">
+
+---
+
+## 快速开始
+
+**需要**：Linux 桌面（在 Ubuntu 24.04 上开发），[uv](https://docs.astral.sh/uv/)（`curl -LsSf https://astral.sh/uv/install.sh | sh`），以及至少一个装好并登录的 AI 命令行工具：
 
 | 工具 | 担任什么 | 说明 |
 |---|---|---|
-| [Claude Code](https://docs.claude.com/en/docs/claude-code) | 任何岗位，支持常开终端 | 用 Claude 订阅或 API 登录 |
-| [Codex CLI](https://github.com/openai/codex) | 任何岗位 | 用 ChatGPT 账号登录 |
+| [Claude Code](https://docs.claude.com/en/docs/claude-code) | 任何岗位，支持常开终端 | Claude 订阅或 API |
+| [Codex CLI](https://github.com/openai/codex) | 任何岗位 | ChatGPT 账号 |
 | Antigravity CLI（`agy`） | 任何岗位 | Gemini 等模型 |
 | [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) | 任何岗位 | Kimi Code 订阅 |
 | DeepSeek | 任何岗位 | 借 Claude Code 运行，在 APP 设置里填 API key |
-
-然后：
 
 ```bash
 git clone git@github.com:zhaoyufei122/Principal.git    # 或 https://github.com/zhaoyufei122/Principal.git
@@ -40,59 +110,41 @@ cd Principal
 ./install.sh
 ```
 
-仓库目前是私有的：需要作者把你加为协作者，并且你的 git 能登录 GitHub（推荐用 SSH 地址克隆；用 HTTPS 的话先 `gh auth login`）。APP 检查更新时用的就是这份登录。
+`install.sh` 不需要 sudo：建 Python 环境、装依赖、准备 Node 22（没有就下载到 `~/.local/opt`，只用来构建界面）、下载 Electron、构建界面、加到应用菜单。国内网络先 `export https_proxy=…`；Electron 下载慢可以加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。
 
-`install.sh` 不需要 sudo：建 Python 环境、装依赖、准备 Node 22（没有就下载到 `~/.local/opt`，只用来构建界面）、下载 Electron、构建界面、加到应用菜单。
+> 仓库目前是私有的：需要作者把你加为协作者，并且你的 git 能登录 GitHub（推荐用 SSH 地址克隆；用 HTTPS 的话先 `gh auth login`）。APP 检查更新时用的就是这份登录。
 
-国内网络：先 `export https_proxy=http://127.0.0.1:7890`（换成你的代理），Electron 下载慢可以加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。
+**第一次打开**：从应用菜单打开 **Principal**（或 `./principal.sh`），会弹出设置，都可以以后在左下角 ⚙ 里改：
 
-## 第一次打开
+- **Telegram**（可选）：想在手机上和秘书说话时填。找 @BotFather 新建 bot 拿 token，问 @userinfobot 拿你的 chat id，只有这个 id 的消息会被理会。
+- **DeepSeek API key**（可选）：想让 DeepSeek 担任岗位时填。
+- **代理**（可选）：连不上 Telegram 或各家 AI 时填，AI 工具也会走这个代理。
 
-从应用菜单打开 **Principal**，或者运行 `./principal.sh`。第一次会弹出设置，都是可选的，以后在左下角 ⚙ 里改：
+设置存在 `config.json`（只有你的用户能读，不进 git）。秘书说明里你本机的部分（工具、项目在哪）写在 `secretary/local.md`，参考 `secretary/local.example.md`。
 
-- **Telegram**：想在手机上和秘书说话时填。找 @BotFather 新建一个 bot 拿 token，找 @userinfobot 拿你的 chat id。只有这个 chat id 的消息会被理会。
-- **DeepSeek API key**：想让 DeepSeek 担任岗位时填。
-- **代理**：连不上 Telegram 或各家 AI 时填，AI 工具也会走这个代理。
+## 用起来
 
-设置存在 `config.json`（只有你的用户能读，不进 git）。秘书说明里你本机特有的部分（工具、项目在哪）写在 `secretary/local.md`，参考 `secretary/local.example.md`，也不进 git。
-
-## 用法
-
-- **和秘书说话**：右栏的对话框，或 Telegram。输入 `/` 看能用的命令（比如 `/usage` 看额度）。
-- **实验室**：总部点"新建实验室"，新建文件夹或导入已有项目。每个实验室有一位 PI，可以加执行和复核岗位，各自选厂商、模型、effort。
-  - 点任何岗位，右栏就切到和它的对话；你在这里说的话是最高优先级，PI 也会知道。
-  - "接续…"：让岗位接着你在终端里开过的 Claude Code / Codex 会话干。
-  - 实验室的长期记忆在项目里的 `.lab/` 文件夹（决策记录、任务板、笔记、动态）。
-- **常开终端**：Claude 或 DeepSeek 担任的秘书和 PI 默认常开一个真正的 Claude Code，右栏切到"终端"就能直接用，定时任务、后台监控、连接器、`/` 命令都照常。
-- **后台运行**：训练、评测让岗位用 `lab run` 交给后台，APP 关了也继续跑，结束后结果自动交回。
-- **检查点**：每一轮前后自动记录项目文件，对话里显示这一轮实际改了什么，可以撤销。
-- **受保护的文件夹**：实验室页右上角，把原始数据设成只读，任何程序都删不掉、改不了。
-- **验收**：派任务时可以带验收标准，做完先"待验收"，核对后通过或退回。
-
-岗位之间的命令见 `bin/lab --help`。
+- **和秘书说话**：右栏对话框或 Telegram。秘书能查各实验室的状态、替你派任务、把 PI 的请示报给你。
+- **建实验室**：总部点"新建实验室"，新建文件夹或导入已有项目；选协作模板（单人、主导 + 复核、主导 + 分工），之后随时加岗位。
+- **接续已有会话**：岗位可以接着你在终端里开过的 Claude Code / Codex 会话干，原来的上下文都在。
+- **岗位之间的命令**：`bin/lab --help`。
 
 ## 安全
 
-AI 岗位能在你的电脑上执行命令。Principal 做了几层防护，但请清楚它们的边界：
+AI 岗位能在你的电脑上执行命令。Principal 做了几层防护，也请清楚它们的边界：
 
-- 删除、`sudo`、`git push`、结束进程、启动训练这类命令会先请你确认（Telegram 和 APP 都能点），10 分钟没回应按拒绝处理。规则在 `core/hooks/guard_rules.json`。这只认得常见命令，挡不住 AI 自己写脚本去删。
-- 所以重要的原始数据请设成**受保护的文件夹**（操作系统级只读）；代码改错了可以用**检查点**撤销。
-- Codex 岗位在它自己的沙箱里运行。
+- **危险命令先请示**：规则在 `core/hooks/guard_rules.json`。它只认得常见命令，挡不住 AI 自己写脚本去删。
+- **受保护的文件夹**：操作系统级只读，挡得住脚本；但同一个用户能把权限改回来，所以防的是误操作，不是恶意。
+- **检查点**：代码改错了能按轮撤销（数据、权重、超过 10 MB 的文件不记）。
+- **授权只看你**：其他岗位说什么都批不了，确认只能由你在 Telegram 或 APP 里点。Codex 岗位在它自己的沙箱里运行。
 - 后台只监听本机地址，带随机令牌。
 
-## 更新
+## 更新与反馈
 
-左下角会提示新版本，点"更新"就会拉取新版本、重装需要的依赖并重启。也可以手动：
+- **更新**：左下角会提示新版本，点开能看更新说明，"更新并重启"一键完成。你改过的文件不会被覆盖。也可以手动：`git pull && ./install.sh --update`。设置、对话记录、检查点都在 `config.json`、`data/` 和各项目的 `.lab/`，更新不会动。
+- **反馈**：左下角的反馈按钮会打开 GitHub 新建 Issue 的页面，自动带上版本、系统和最近的警告（不带任何对话内容，提交前你能看到全部）。也可以直接在 [Issues](../../issues) 里提。
 
-```bash
-git pull && ./install.sh --update
-```
-
-你的设置、对话记录、检查点都在 `config.json`、`data/` 和各项目的 `.lab/` 里，不在 git 里，更新不会动它们。
-
-## 反馈
-
-左下角的"反馈"会打开 GitHub 新建 Issue 的页面，自动带上版本、系统和最近的错误日志（不带任何对话内容，提交前你能看到全部）。也可以直接在 [Issues](../../issues) 里提。
+完整设计见 [docs/DESIGN.md](docs/DESIGN.md)，给别人看的概览见 [docs/Principal_设计概览.md](docs/Principal_设计概览.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 开发
 
@@ -102,11 +154,12 @@ cd app && npm run build                       # 改了界面后重新构建
 ./principal.sh                                # 打开 APP
 ```
 
-- 隔离测试：`LAB_SUPERVISOR_DATA=/tmp/p-data PRINCIPAL_CONFIG=/tmp/p-data/config.json`，不碰你的真实数据和配置。
-- 截图检查界面：`PRINCIPAL_SCREENSHOT=/tmp/shot.png PRINCIPAL_THEME=dark ./principal.sh`
-- 发新版本：改 `app/package.json` 的 version，在 `CHANGELOG.md` 写更新说明，提交后打 tag（`git tag v0.6.0 && git push --tags`）。APP 只认 tag，平时的提交不会推给别人。
+- **隔离测试**：`LAB_SUPERVISOR_DATA=/tmp/p-data PRINCIPAL_CONFIG=/tmp/p-data/config.json`，不碰你的真实数据和配置。
+- **截图**：`PRINCIPAL_SCREENSHOT=/tmp/shot.png PRINCIPAL_THEME=dark ./principal.sh`；`PRINCIPAL_DEMO=<accounts.json>` 用演示额度代替你的真实账号（README 的图就是这样拍的）。
+- **发新版本**：改 `app/package.json` 的 version，在 `CHANGELOG.md` 最上面写一节 `## vX.Y.Z`，提交后打 tag（`git tag -a v0.6.0 -m … && git push && git push --tags`）。APP 只认 tag，平时的提交不会推给别人。
 
-### 打开 Chromium 沙箱（可选）
+<details>
+<summary>打开 Chromium 沙箱（可选）</summary>
 
 Ubuntu 24.04 限制了 Chromium 沙箱，所以 `principal.sh` 带着 `--no-sandbox`。APP 只加载自己的本地页面，风险不大；想打开的话用 AppArmor 单独放行（把路径换成你的安装目录）：
 
@@ -123,8 +176,10 @@ sudo apparmor_parser -r /etc/apparmor.d/principal-electron
 ```
 
 然后去掉 `principal.sh` 里的 `--no-sandbox`。
+</details>
 
-## 目录
+<details>
+<summary>目录</summary>
 
 | 路径 | 内容 |
 |---|---|
@@ -134,9 +189,10 @@ sudo apparmor_parser -r /etc/apparmor.d/principal-electron
 | `secretary/` | 秘书的工作目录：`CLAUDE.base.md` 是共用说明，`local.md` 是你本机的部分 |
 | `tools/` | 秘书默认会用的本机工具（GPU、磁盘） |
 | `examples/` | 作者实验室用的工具示例（相机、训练进度、机械臂），默认不启用 |
-| `docs/` | 设计文档 |
+| `docs/` | 设计文档和截图 |
 | `data/` | 运行数据，不进 git |
+</details>
 
 ## 许可与商标
 
-代码以 [MIT](LICENSE) 许可发布。界面里的 Claude、ChatGPT、Gemini、Kimi、DeepSeek 图标是各公司的商标，只用来标明是哪家的工具。
+代码以 [MIT](LICENSE) 许可发布。界面里的 Claude、ChatGPT、Gemini、Kimi、DeepSeek 图标是各公司的商标，只用来标明是哪家的工具。截图里的额度、项目和对话都是演示数据。

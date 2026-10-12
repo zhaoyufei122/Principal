@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import os
 import re
 import secrets
 import time
@@ -182,7 +183,7 @@ class LabCmd(BaseModel):
 def create_app(ctx: Ctx) -> FastAPI:
     # Every endpoint is async: they touch asyncio state (futures, queues) that is not thread-safe,
     # and FastAPI would run plain `def` endpoints in a worker thread.
-    app = FastAPI(title="Lab Supervisor core")
+    app = FastAPI(title="Principal core")
     # The APP page is loaded from file:// (origin "null"); the token, not the origin, is what protects the API.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -207,7 +208,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.get("/api/state", dependencies=[Depends(auth)])
     async def state():
         return {
-            "telegram": {"enabled": ctx.relay is not None, "connected": bool(ctx.relay and ctx.relay.connected)},
+            "telegram": {"enabled": True, "connected": True} if os.environ.get("PRINCIPAL_DEMO") else  # screenshots
+                        {"enabled": ctx.relay is not None, "connected": bool(ctx.relay and ctx.relay.connected)},
             "sessions": {k: {**v, "state": ctx.sessions.state.get(k, "idle"), "busy": ctx.sessions.busy(k),
                              "turn_started": ctx.sessions.turn_started.get(k),
                              "by": ctx.sessions.external_by.get(k), "console": ctx.consoles.info(k)}

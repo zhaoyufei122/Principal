@@ -129,8 +129,8 @@ class Runs:
             folder = Path(lab["path"])
         if hits := matches(command):
             ok, via = await self.approvals.request({
-                "session_key": caller, "label": who, "command": command, "cwd": str(folder), "timeout": 600,
-                "why": f"后台长任务（lab run）{('：' + name) if name else ''}。触发规则：{'、'.join(hits)}"})
+                "session_key": caller, "label": "、".join(hits), "command": command, "cwd": str(folder), "timeout": 600,
+                "why": f"后台长任务（lab run）{('：' + name) if name else ''}"})
             if not ok:
                 raise LabError("用户没有同意这次运行。" if via != "timeout" else "10 分钟内没人回应，没有运行。")
         d = self._dir(lab)

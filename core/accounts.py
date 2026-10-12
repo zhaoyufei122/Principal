@@ -4,6 +4,7 @@ Only credential files' presence and the providers' own usage endpoints are used;
 """
 
 import asyncio
+import os
 import json
 import logging
 import re
@@ -217,11 +218,17 @@ class Accounts:
         self.items: dict[str, dict] = {k: v for k, v in read_json(CACHE / "accounts.json", {}).items()}
         self._lock = asyncio.Lock()
         self._claude_at = 0.0
+        # dev aid for README screenshots: PRINCIPAL_DEMO=<file> shows these accounts instead of yours
+        self.demo = os.environ.get("PRINCIPAL_DEMO")
+        if self.demo:
+            self.items = {a["id"]: {**a, "updated_at": time.time()} for a in read_json(Path(self.demo), [])}
 
     def listing(self) -> list[dict]:
         return sorted(self.items.values(), key=lambda a: ORDER.index(a["id"]) if a["id"] in ORDER else 99)
 
     async def refresh(self, force: bool = False) -> list[dict]:
+        if self.demo:
+            return self.listing()
         async with self._lock:
             http = httpx.AsyncClient(timeout=15, trust_env=False, proxy=http_proxy_from_env())
             jobs = {"codex": codex(http), "kimi": kimi(http), "gemini": gemini(http)}

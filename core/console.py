@@ -647,7 +647,7 @@ class Consoles:
         start = max((i for i, line in enumerate(lines) if "Do you want to" in line), default=0)
         question = "\n".join(lines[max(0, start - 8):start + 1])
         spec = self.sessions.specs.get(c.key, {})
-        info = {"session_key": c.key, "label": spec.get("label") or c.key, "command": question[:900],
+        info = {"session_key": c.key, "label": "终端里的确认", "command": question[:900],
                 "cwd": spec.get("cwd", ""), "timeout": 600,
                 "why": "终端里弹出了 Claude Code 自己的确认框。同意 = 选第一项（Yes），拒绝 = 取消。"}
         ask = asyncio.create_task(self.approvals.request(info))
@@ -783,7 +783,7 @@ class Consoles:
         c.asking = True  # its menu may be on screen meanwhile: not a second question
         try:
             ok, via = await self.approvals.request({
-                "session_key": c.key, "label": spec.get("label") or c.key, "command": _tool_text(tool, data.get("tool_input")),
+                "session_key": c.key, "label": f"使用工具 {tool}", "command": _tool_text(tool, data.get("tool_input")),
                 "cwd": spec.get("cwd", ""), "why": f"它要用工具 {tool}，这个工具需要你同意。", "timeout": 600})
         finally:
             c.asking = False

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import type { Catalog, Lab, LabRow, Role, Run, Task } from "../types";
 import { clock, VENDOR_ICON } from "../util";
@@ -342,7 +342,12 @@ function RunList({ lab, runs }: { lab: string; runs: Run[] }) {
   const [open, setOpen] = useState<number | null>(null);
   const [log, setLog] = useState("");
   const [, tick] = useState(0);
+  const logBox = useRef<HTMLPreElement>(null);
   const shown = runs.find((r) => r.id === open);
+  useEffect(() => { // newest output in view, like `tail -f`
+    const el = logBox.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [log]);
   const live = shown?.status === "running";
   useEffect(() => { // durations of running jobs move on
     if (!runs.some((r) => r.status === "running")) return;
@@ -379,7 +384,7 @@ function RunList({ lab, runs }: { lab: string; runs: Run[] }) {
               <div className="text-[10.5px] text-muted">
                 {r.by_label} 启动 · {clock(r.started)}{r.finished ? ` · ${clock(r.finished)} 结束` : ""} · 进程 {r.pid} · {short(r.cwd)}
               </div>
-              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-[#111318] px-2.5 py-2 font-mono text-[11px] leading-[1.5] text-[#e3e6eb]">{log || "（还没有输出）"}</pre>
+              <pre ref={logBox} className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-[#111318] px-2.5 py-2 font-mono text-[11px] leading-[1.5] text-[#e3e6eb]">{log || "（还没有输出）"}</pre>
               {r.status === "running" && (
                 <button onClick={() => { if (confirm(`停止运行 #${r.id}（${r.name}）？`)) api.stopRun(lab, r.id).catch(() => {}); }}
                         className="rounded-full px-3 py-1 text-[11.5px] text-critical ring-1 ring-critical/40 hover:bg-critical/10">

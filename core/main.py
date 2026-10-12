@@ -1,4 +1,4 @@
-"""Lab Supervisor core. Started by the APP and stopped with it; never runs as a standalone daemon.
+"""Principal core. Started by the APP and stopped with it; never runs as a standalone daemon.
 
     python -m core.main [--port N] [--no-telegram] [--exit-with-parent]
 """

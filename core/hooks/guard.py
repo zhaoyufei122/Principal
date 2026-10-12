@@ -127,7 +127,7 @@ def main():
                         "why": data.get("tool_input", {}).get("description", ""),  # the agent's own words
                         "timeout": max_wait}, wait=max_wait + 20)
     except Exception:
-        decide("deny", f"这条命令属于「{label}」，需要用户确认，但 Lab Supervisor 后台没有运行，无法请示，已拒绝。")
+        decide("deny", f"这条命令属于「{label}」，需要用户确认，但 Principal 后台没有运行，无法请示，已拒绝。")
     if res.get("decision") == "allow":
         decide("allow", f"用户已确认（{label}）")
     why = "用户超时未答" if res.get("via") == "timeout" else "用户拒绝了"
