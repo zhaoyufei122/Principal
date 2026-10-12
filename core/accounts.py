@@ -64,6 +64,38 @@ def _account(id_, provider, name, kind, **kw) -> dict:
 
 # ---------------------------------------------------------------- providers
 
+_PLANS: dict[str, tuple[float, str]] = {}  # vendor -> (when asked, plan name): plans change rarely
+PLAN_EVERY = 6 * 3600
+
+
+def _plan_cached(vendor: str) -> str | None:
+    hit = _PLANS.get(vendor)
+    return hit[1] if hit and time.time() - hit[0] < PLAN_EVERY else None
+
+
+async def _claude_plan(http: httpx.AsyncClient, token: str) -> str | None:
+    """The plan as the account has it now. The credentials file keeps the one from the last login, so an
+    upgrade (Pro to Max) does not show there until you log in again."""
+    if plan := _plan_cached("claude"):
+        return plan
+    try:
+        r = await http.get("https://api.anthropic.com/api/oauth/profile",
+                           headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20"})
+        if r.status_code != 200:
+            return None
+        d = r.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    acc, org = d.get("account") or {}, d.get("organization") or {}
+    tier = org.get("rate_limit_tier") or ""
+    plan = ("Max 20x" if "max_20x" in tier else "Max 5x" if "max_5x" in tier else "Max" if acc.get("has_claude_max")
+            else "Pro" if acc.get("has_claude_pro") else {"claude_team": "Team", "claude_enterprise": "Enterprise"}.get(
+                org.get("organization_type") or ""))
+    if plan:
+        _PLANS["claude"] = (time.time(), plan)
+    return plan
+
+
 async def claude(http: httpx.AsyncClient) -> dict | None:
     cred_path = HOME / ".claude/.credentials.json"
     if not cred_path.exists():
@@ -81,6 +113,7 @@ async def claude(http: httpx.AsyncClient) -> dict | None:
     if r.status_code == 429:
         raise StaleError("查询太频繁，稍后自动再试")
     r.raise_for_status()
+    acc["plan"] = await _claude_plan(http, oauth.get("accessToken", "")) or acc["plan"]
     for lim in r.json().get("limits") or []:
         kind, scope = lim.get("kind"), lim.get("scope") or {}
         if kind == "session":
@@ -143,10 +176,19 @@ async def kimi(http: httpx.AsyncClient) -> dict | None:
     cred = read_json(cred_path, {})
     if (cred.get("expires_at") or 0) < time.time():
         raise StaleError("登录凭证已过期，用一次 Kimi 后刷新")
-    r = await http.get("https://api.kimi.com/coding/v1/usages",
-                       headers={"Authorization": f"Bearer {cred.get('access_token', '')}"})
+    auth = {"Authorization": f"Bearer {cred.get('access_token', '')}"}
+    r = await http.get("https://api.kimi.com/coding/v1/usages", headers=auth)
     r.raise_for_status()
     d = r.json()
+    if not (level := _plan_cached("kimi")):  # the membership tier: Andante, Moderato, Allegretto, ...
+        try:
+            me = await http.get("https://api.kimi.com/coding/v1/me", headers=auth)
+            level = me.json().get("user_level_name") if me.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            level = None
+        if level:
+            _PLANS["kimi"] = (time.time(), level)
+    acc["plan"] = level or acc["plan"]
     for key, label in (("limit_5h", "5 小时"), ("limit_7d", "每周")):
         u = (d.get("usages") or {}).get(key)
         if u:
