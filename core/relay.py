@@ -130,7 +130,8 @@ class TelegramRelay:
     async def on_approval_request(self, aid: str, info: dict):
         key = info.get("session_key", "")
         who = "秘书" if key == SECRETARY else self.sessions.specs.get(key, {}).get("label", key)
-        text = (f"⚠️ **需要你确认**\n{who} 想执行（{info.get('label', '危险操作')}）：\n"
+        why = f"\n它的说明：{info['why']}" if info.get("why") else ""
+        text = (f"⚠️ **需要你确认**\n{who} 想执行（{info.get('label', '危险操作')}）{why}\n"
                 f"```\n{info.get('command', '')[:1500]}\n```")
         markup = {"inline_keyboard": [[{"text": "✅ 确认", "callback_data": f"ap:{aid}:y"},
                                        {"text": "❌ 拒绝", "callback_data": f"ap:{aid}:n"}]]}

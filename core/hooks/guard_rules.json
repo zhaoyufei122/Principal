@@ -1,82 +1,180 @@
 [
   {
     "label": "管理员权限",
-    "pattern": "(?:^|[\\s;&|(`$])(sudo|su|pkexec|doas)\\b"
+    "cmd": [
+      "sudo",
+      "su",
+      "pkexec",
+      "doas"
+    ]
   },
   {
     "label": "删除文件",
-    "pattern": "(?:^|[\\s;&|(`$])(rm|rmdir|shred|unlink|trash-put|trash)\\b"
+    "cmd": [
+      "rm",
+      "rmdir",
+      "shred",
+      "unlink",
+      "trash-put",
+      "trash",
+      "srm"
+    ]
   },
   {
     "label": "删除文件",
-    "pattern": "\\bfind\\b[^;&|]*\\s-delete\\b"
+    "cmd": [
+      "find"
+    ],
+    "args": "(^|\\s)-delete(\\s|$)|-exec(dir)?\\s+rm\\b"
+  },
+  {
+    "label": "删除文件",
+    "cmd": [
+      "git"
+    ],
+    "args": "^rm\\b"
   },
   {
     "label": "推送到远程",
-    "pattern": "\\bgit\\s+push\\b"
+    "cmd": [
+      "git"
+    ],
+    "args": "^push\\b"
   },
   {
     "label": "丢弃改动",
-    "pattern": "\\bgit\\s+(reset\\s+--hard|clean\\b|restore\\b|checkout\\s+--\\s|stash\\s+(drop|clear)\\b|branch\\s+-D\\b)"
+    "cmd": [
+      "git"
+    ],
+    "args": "^(reset\\s+--hard|clean\\b|restore\\b|checkout\\s+--(\\s|$)|checkout\\s+\\.\\s*$|stash\\s+(drop|clear)\\b|branch\\s+-D\\b)"
   },
   {
     "label": "结束进程",
-    "pattern": "(?:^|[\\s;&|(`$])(kill|pkill|killall|xkill)\\b"
+    "cmd": [
+      "kill",
+      "pkill",
+      "killall",
+      "xkill"
+    ]
   },
   {
     "label": "关机或重启",
-    "pattern": "(?:^|[\\s;&|(`$])(shutdown|reboot|poweroff|halt)\\b"
+    "cmd": [
+      "shutdown",
+      "reboot",
+      "poweroff",
+      "halt"
+    ]
   },
   {
     "label": "停止系统服务",
-    "pattern": "\\bsystemctl\\s+(--user\\s+)?(stop|restart|disable|mask|kill|poweroff|reboot|suspend|hibernate)\\b"
+    "cmd": [
+      "systemctl"
+    ],
+    "args": "^(--user\\s+)?(stop|restart|disable|mask|kill|poweroff|reboot|suspend|hibernate)\\b"
   },
   {
     "label": "磁盘操作",
-    "pattern": "(?:^|[\\s;&|(`$])(dd|mkfs(\\.\\w+)?|fdisk|parted|wipefs|mkswap)\\b"
+    "cmd": [
+      "dd",
+      "fdisk",
+      "parted",
+      "wipefs",
+      "mkswap"
+    ]
   },
   {
     "label": "磁盘操作",
-    "pattern": ">\\s*/dev/(sd|nvme|hd|mmcblk)"
+    "cmd_re": "^mkfs(\\.\\w+)?$"
+  },
+  {
+    "label": "磁盘操作",
+    "raw": ">\\s*/dev/(sd|nvme|hd|mmcblk)"
   },
   {
     "label": "修改权限",
-    "pattern": "(?:^|[\\s;&|(`$])chown\\b"
+    "cmd": [
+      "chown"
+    ]
   },
   {
     "label": "修改权限",
-    "pattern": "\\bchmod\\s+(-\\w*R|--recursive)"
+    "cmd": [
+      "chmod"
+    ],
+    "args": "(^|\\s)(-\\w*R\\w*|--recursive)(\\s|$)"
   },
   {
     "label": "下载并执行脚本",
-    "pattern": "\\b(curl|wget)\\b[^;&]*\\|\\s*(sudo\\s+)?(ba|z|da)?sh\\b"
+    "raw": "\\b(curl|wget)\\b[^;&]*\\|\\s*(sudo\\s+)?(ba|z|da)?sh\\b"
   },
   {
     "label": "改动软件环境",
-    "pattern": "\\b(pip3?|uv\\s+pip|-m\\s+pip)\\s+uninstall\\b"
+    "cmd": [
+      "pip",
+      "pip3"
+    ],
+    "args": "^uninstall\\b"
   },
   {
     "label": "改动软件环境",
-    "pattern": "\\bconda\\s+(remove|uninstall|env\\s+remove)\\b"
+    "cmd": [
+      "uv"
+    ],
+    "args": "^pip\\s+uninstall\\b"
   },
   {
     "label": "改动软件环境",
-    "pattern": "\\b(apt|apt-get|snap|dpkg)\\s+(install|remove|purge|-i|-r)\\b"
+    "cmd_re": "^python[\\d.]*$",
+    "args": "(^|\\s)-m\\s+pip\\s+uninstall\\b"
+  },
+  {
+    "label": "改动软件环境",
+    "cmd": [
+      "conda",
+      "mamba"
+    ],
+    "args": "^(remove|uninstall|env\\s+remove)\\b"
+  },
+  {
+    "label": "改动软件环境",
+    "cmd": [
+      "apt",
+      "apt-get",
+      "snap",
+      "dpkg"
+    ],
+    "args": "^(install|remove|purge|-i|-r|--purge)\\b"
   },
   {
     "label": "删除定时任务",
-    "pattern": "\\bcrontab\\s+-r\\b"
+    "cmd": [
+      "crontab"
+    ],
+    "args": "(^|\\s)-r(\\s|$)"
   },
   {
     "label": "控制机械臂",
-    "pattern": "joint_position_ctrl|ip\\s+link\\s+set\\s+can|\\bcansend\\b|sdk_tests/"
+    "raw": "joint_position_ctrl|ip\\s+link\\s+set\\s+can|\\bcansend\\b|sdk_tests/"
   },
   {
     "label": "启动训练",
-    "pattern": "\\b(python[\\d.]*|torchrun|deepspeed|accelerate\\s+launch)\\b[^;&|]*\\btrain(_[\\w-]+)?\\.py\\b"
+    "cmd_re": "^python[\\d.]*$",
+    "args": "(^|\\s)\\S*\\btrain(_[\\w-]+)?\\.py\\b"
   },
   {
     "label": "启动训练",
-    "pattern": "\\btorchrun\\b|\\baccelerate\\s+launch\\b|\\blerobot-train\\b"
+    "cmd": [
+      "torchrun",
+      "deepspeed",
+      "lerobot-train"
+    ]
+  },
+  {
+    "label": "启动训练",
+    "cmd": [
+      "accelerate"
+    ],
+    "args": "^launch\\b"
   }
 ]

@@ -146,6 +146,8 @@ async def amain(args):
     sec = {**DEFAULT_SECRETARY, **cfg.get("secretary", {})}
     SECRETARY_DIR.mkdir(exist_ok=True)
     setup_secretary_files()
+    net = cfg.get("network", {})
+    sessions.network_check = lambda: ensure_proxy(http_proxy_from_env(), net.get("proxy_start_cmd", ""))
     sessions.ensure(SECRETARY, label="秘书", provider=sec["provider"], model=sec["model"], effort=sec["effort"],
                     cwd=str(SECRETARY_DIR), permission="write", add_dirs=[str(ROOT)])
 

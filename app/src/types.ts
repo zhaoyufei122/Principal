@@ -40,7 +40,7 @@ export type Msg = {
 
 export type Approval = {
   id: string;
-  info: { session_key: string; label: string; command: string; cwd: string };
+  info: { session_key: string; label: string; command: string; cwd: string; why?: string };
   ts: number;
 };
 

@@ -51,6 +51,16 @@ def _first_user_text(path: Path) -> str:
     return first or "（无标题）"
 
 
+def _action(block: dict) -> dict | None:
+    """What a tool call changed or ran, for the record handed to whoever asked (reads are left out)."""
+    name, i = block.get("name", ""), block.get("input") or {}
+    if name == "Bash":
+        return {"text": f"运行：{i.get('command', '')[:300]}", "ok": None}
+    if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return {"text": f"修改：{i.get('file_path') or i.get('notebook_path', '')}", "ok": None}
+    return None
+
+
 class ClaudeAdapter(Adapter):
     provider = "claude"
 
@@ -83,7 +93,7 @@ class ClaudeAdapter(Adapter):
                          "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}"})
         proc = await spawn(self.build_cmd(spec), spec["cwd"], env, stdin_text=prompt)
         on_proc(proc)
-        result, texts, usage = None, [], None
+        result, texts, usage, actions = None, [], None, {}
         async for raw in proc.stdout:
             try:
                 ev = json.loads(raw)
@@ -92,8 +102,15 @@ class ClaudeAdapter(Adapter):
             on_event(ev)
             t = ev.get("type")
             if t == "assistant":
-                texts += [c.get("text", "") for c in ev.get("message", {}).get("content", [])
-                          if c.get("type") == "text"]
+                for c in ev.get("message", {}).get("content", []):
+                    if c.get("type") == "text" and c.get("text", "").strip():
+                        texts.append(c["text"])
+                    elif c.get("type") == "tool_use" and (a := _action(c)):
+                        actions[c.get("id")] = a
+            elif t == "user" and isinstance((ev.get("message") or {}).get("content"), list):
+                for c in ev["message"]["content"]:
+                    if c.get("type") == "tool_result" and c.get("tool_use_id") in actions:
+                        actions[c["tool_use_id"]]["ok"] = not c.get("is_error")
             elif t == "rate_limit_event":
                 usage = ev.get("rate_limit_info")
             elif t == "result":
@@ -101,10 +118,10 @@ class ClaudeAdapter(Adapter):
         stderr = (await proc.stderr.read()).decode(errors="replace")[-2000:]
         await proc.wait()
 
+        record = {"texts": texts, "actions": list(actions.values()), "progressed": bool(texts or actions)}
         if result and not result.get("is_error"):
-            return TurnResult(True, result.get("result") or "\n\n".join(t for t in texts if t),
-                              result.get("session_id"), usage=usage,
+            return TurnResult(True, result.get("result") or "\n\n".join(texts), result.get("session_id"), usage=usage,
                               extra={"cost_usd": result.get("total_cost_usd"),
-                                     "duration_ms": result.get("duration_ms")})
+                                     "duration_ms": result.get("duration_ms"), **record})
         err = (result or {}).get("result") or stderr.strip() or f"claude 退出码 {proc.returncode}"
-        return TurnResult(False, "", spec["session_id"], error=err, usage=usage)
+        return TurnResult(False, "", spec["session_id"], error=err, usage=usage, extra=record)

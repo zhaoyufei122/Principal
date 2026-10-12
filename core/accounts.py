@@ -22,6 +22,7 @@ log = logging.getLogger("accounts")
 HOME = Path.home()
 CACHE = DATA / "usage"
 REFRESH_EVERY = 300
+CLAUDE_EVERY = 900
 
 PLAN_NAMES = {"pro": "Pro", "max": "Max", "free": "Free", "team": "Team", "enterprise": "Enterprise",
               "prolite": "Pro 100", "plus": "Plus", "business": "Business"}
@@ -68,9 +69,16 @@ async def claude(http: httpx.AsyncClient) -> dict | None:
         return None
     oauth = read_json(cred_path, {}).get("claudeAiOauth", {})
     acc = _account("claude", "claude", "Claude", "cli", plan=_plan(oauth.get("subscriptionType")))
+    if (oauth.get("expiresAt") or 0) / 1000 < time.time():
+        # Claude Code refreshes its own token the next time it runs; using an expired one only earns a 401
+        raise StaleError("登录凭证已过期，Claude 下次运行时会自动刷新")
     r = await http.get("https://api.anthropic.com/api/oauth/usage",
                        headers={"Authorization": f"Bearer {oauth.get('accessToken', '')}",
                                 "anthropic-beta": "oauth-2025-04-20"})
+    if r.status_code == 401:
+        raise StaleError("登录凭证已过期，Claude 下次运行时会自动刷新")
+    if r.status_code == 429:
+        raise StaleError("查询太频繁，稍后自动再试")
     r.raise_for_status()
     for lim in r.json().get("limits") or []:
         kind, scope = lim.get("kind"), lim.get("scope") or {}
@@ -202,14 +210,19 @@ class Accounts:
         self.cfg = cfg
         self.items: dict[str, dict] = {k: v for k, v in read_json(CACHE / "accounts.json", {}).items()}
         self._lock = asyncio.Lock()
+        self._claude_at = 0.0
 
     def listing(self) -> list[dict]:
         return sorted(self.items.values(), key=lambda a: ORDER.index(a["id"]) if a["id"] in ORDER else 99)
 
-    async def refresh(self) -> list[dict]:
+    async def refresh(self, force: bool = False) -> list[dict]:
         async with self._lock:
             http = httpx.AsyncClient(timeout=15, trust_env=False, proxy=http_proxy_from_env())
-            jobs = {"claude": claude(http), "codex": codex(http), "kimi": kimi(http), "gemini": gemini(http)}
+            jobs = {"codex": codex(http), "kimi": kimi(http), "gemini": gemini(http)}
+            # Anthropic rate-limits its usage endpoint (429 at a 5-minute pace): ask at most every 15 minutes
+            if force or time.time() - self._claude_at >= CLAUDE_EVERY:
+                self._claude_at = time.time()
+                jobs["claude"] = claude(http)
             for api in self.cfg.get("api_accounts", []):
                 if api.get("provider") == "deepseek":
                     jobs["deepseek"] = deepseek(http, api["key_file"])

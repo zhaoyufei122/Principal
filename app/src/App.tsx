@@ -46,10 +46,10 @@ export default function App() {
     return () => clearTimeout(t);
   }, [ready]);
 
-  const refreshAccounts = useCallback(async () => {
+  const refreshAccounts = useCallback(async (force = false) => {
     lastAccountsRefresh.current = Date.now();
     dispatch({ type: "refreshing", value: true });
-    try { dispatch({ type: "accounts", accounts: await api.refreshAccounts() }); }
+    try { dispatch({ type: "accounts", accounts: await api.refreshAccounts(force) }); }
     catch { /* keep last numbers */ }
     finally { dispatch({ type: "refreshing", value: false }); }
   }, []);
@@ -147,7 +147,7 @@ export default function App() {
     {ready && (
     <div className="flex h-screen bg-bg text-ink">
       <div style={{ width: panes.widths.left }} className="flex min-h-0 shrink-0 flex-col">
-        <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={refreshAccounts} theme={theme} setTheme={setTheme} />
+        <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={() => refreshAccounts(true)} theme={theme} setTheme={setTheme} />
       </div>
       <Divider onDrag={panes.dragLeft} onEnd={panes.commit} onReset={panes.resetLeft} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">

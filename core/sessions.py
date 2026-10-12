@@ -23,6 +23,14 @@ USAGE_DIR = DATA / "usage"
 
 VIA_LABEL = {"telegram": "Telegram", "app": "APP"}
 
+# Errors that mean the network or the vendor hiccupped, not that the request was wrong: worth retrying.
+TRANSIENT = re.compile(r"EOF\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Connection (dropped|reset|refused|closed|aborted|error)"
+                       r"|connection reset|Server disconnected|socket hang up|timed? ?out|overloaded|Eligibility check failed"
+                       r"|\b(429|500|502|503|504|529)\b|network|getaddrinfo|TLS handshake", re.I)
+RETRY_WAIT = [10, 30]  # seconds before the 1st and 2nd retry
+CONTINUE = "[系统 · 网络恢复] 上一轮因为网络中断没有做完。请检查刚才哪些已经完成，从中断处继续，不要重复已经做过的操作。"
+VENDOR = {"claude": "Anthropic", "codex": "OpenAI", "agy": "Google"}
+
 
 @dataclass
 class Item:
@@ -62,6 +70,7 @@ class SessionManager:
         self.turn_started: dict[str, float] = {}         # when the running turn began (APP de-duplicates live vs file)
         self.brief_for: Callable[[str], str | None] = lambda key: None  # role briefing for a fresh session
         self.on_turn: list[TurnHook] = []                 # called after every turn (relay, labs)
+        self.network_check: Callable[[], None] = lambda: None  # set by main: restart the proxy if it is down
 
     # ---- specs ----
     def _save(self):
@@ -182,10 +191,7 @@ class SessionManager:
             if adapter is None:
                 result = TurnResult(False, "", error=f"暂不支持的厂商：{spec['provider']}")
             else:
-                result = await adapter.run_turn(
-                    {**spec, "call_chain": chain + (key,)}, prompt,
-                    on_event=lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev),
-                    on_proc=lambda p: self.procs.__setitem__(key, p))
+                result = await self._run_with_retry(key, spec, adapter, prompt, chain, turn_id)
         except Exception as e:  # never let one bad turn kill the worker
             log.exception("turn failed for %s", key)
             result = TurnResult(False, "", error=f"{type(e).__name__}: {e}")
@@ -216,6 +222,36 @@ class SessionManager:
         if result.usage:
             write_json(USAGE_DIR / f"{spec['provider']}.json", {"ts": time.time(), "info": result.usage})
             self.bus.publish("usage", provider=spec["provider"], info=result.usage)
+        return result
+
+    async def _run_with_retry(self, key, spec, adapter, prompt, chain, turn_id) -> TurnResult:
+        """Run a turn; on a network hiccup check the proxy and retry. A turn that never got going is sent again
+        as is; one that was cut off midway gets "continue from where you stopped", so nothing is done twice."""
+        emit = lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev)
+        for attempt in range(len(RETRY_WAIT) + 1):
+            result = await adapter.run_turn({**spec, "call_chain": chain + (key,)}, prompt, on_event=emit,
+                                            on_proc=lambda p: self.procs.__setitem__(key, p))
+            if result.ok or key in self.cancelled or not TRANSIENT.search(result.error or ""):
+                return result
+            if attempt == len(RETRY_WAIT):
+                break
+            wait = RETRY_WAIT[attempt]
+            log.warning("%s: network error, retry %d in %ss: %s", key, attempt + 1, wait, (result.error or "")[:200])
+            emit({"type": "principal_retry", "attempt": attempt + 1, "of": len(RETRY_WAIT), "wait": wait})
+            await asyncio.to_thread(self.network_check)
+            await asyncio.sleep(wait)
+            if key in self.cancelled:
+                return result
+            if result.extra.get("progressed"):
+                if result.session_id and result.session_id != spec["session_id"]:  # Codex/agy named it mid-turn
+                    spec.setdefault("session_aliases", {})[result.session_id] = spec["session_id"]
+                    spec["session_id"] = result.session_id
+                spec["started"] = True
+                self._save()
+                prompt = CONTINUE
+        vendor = VENDOR.get(spec.get("provider"), spec.get("provider"))
+        result.error = (f"网络中断：连不上 {vendor} 的服务器，已自动重试 {len(RETRY_WAIT)} 次仍然失败。"
+                        f"请检查代理（clash）是否正常，恢复后再发一次。\n原始错误：{(result.error or '')[:300]}")
         return result
 
     def _set_state(self, key: str, state: str):

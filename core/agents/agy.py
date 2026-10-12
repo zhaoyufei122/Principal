@@ -57,7 +57,7 @@ class AgyAdapter(Adapter):
                          "PATH": f"{GATE_DIR}:{BIN_DIR}:{path}"})
         proc = await spawn(self.build_cmd(spec, prompt), spec["cwd"], env)
         on_proc(proc)
-        conv, result, steps = None, None, {}
+        conv, result, steps, texts = None, None, {}, {}
         async for raw in proc.stdout:
             try:
                 ev = json.loads(raw)
@@ -68,6 +68,8 @@ class AgyAdapter(Adapter):
             body = ev.get(kind) or {}
             if kind == "init":
                 conv = body.get("conversation_id") or ev.get("conversation_id")
+            elif kind == "step_update" and body.get("step_type") == "agent_response" and body.get("text_delta"):
+                texts[body.get("step_index")] = texts.get(body.get("step_index"), "") + body["text_delta"]
             elif kind == "step_update" and body.get("step_type") == "tool":
                 info = body.get("tool_info") or {}
                 text, shown = tool_summary(info.get("name", body.get("tool_name", "")), info.get("parameters"))
@@ -81,7 +83,11 @@ class AgyAdapter(Adapter):
         await proc.wait()
         conv = conv or (result or {}).get("conversation_id")
         # agy keeps no history file the APP can read: the steps go into Principal's own transcript
-        extra = {"steps": [steps[k] for k in sorted(steps)]}
+        ordered = [steps[k] for k in sorted(steps)]
+        extra = {"steps": ordered, "texts": [texts[k] for k in sorted(texts) if texts[k].strip()],
+                 "actions": [{"text": s["text"], "ok": s["detail"].get("ok")} for s in ordered
+                             if s["text"].startswith(("运行：", "修改："))],
+                 "progressed": bool(steps or texts)}
         if result and result.get("status") == "SUCCESS":
             return TurnResult(True, (result.get("response") or "").strip() or "（这一轮没有文字回复）", conv, extra=extra)
         err = (result or {}).get("error") or stderr.strip() or f"agy 退出码 {proc.returncode}"

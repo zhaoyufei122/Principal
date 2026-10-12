@@ -166,6 +166,7 @@ function liveStep(live: Live | undefined, ev: any): Live {
 
 /** One line describing what an agent is doing right now, from its raw stream event. */
 export function describe(ev: any): string | null {
+  if (ev?.type === "principal_retry") return `网络中断，${ev.wait} 秒后重试（第 ${ev.attempt}/${ev.of} 次）`;
   if (ev?.type === "system" && ev.subtype === "init") return "准备中…";
   if (ev?.type !== "assistant") return null;
   for (const c of ev.message?.content ?? []) {

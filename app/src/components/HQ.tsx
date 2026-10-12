@@ -16,6 +16,7 @@ export function ApprovalCard({ a, who, onDecide, compact = false }: { a: Approva
         </div>
         <span className="text-[11px] text-muted">{clock(a.ts)}</span>
       </div>
+      {a.info.why && <div className="mt-1.5 text-[12.5px] text-ink2">它的说明：{a.info.why}</div>}
       <pre className={`mt-2 overflow-x-auto rounded-lg bg-panel/80 px-3 py-2 font-mono text-[12px] leading-5 ring-1 ring-line ${compact ? "max-h-24" : "max-h-40"}`}>
         {a.info.command}
       </pre>

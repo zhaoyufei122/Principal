@@ -58,7 +58,7 @@ class CodexAdapter(Adapter):
                          "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}"})
         proc = await spawn(self.build_cmd(spec), spec["cwd"], env, stdin_text=prompt)
         on_proc(proc)
-        thread, messages, error, done = None, [], None, False
+        thread, messages, error, done, actions = None, [], None, False, []
         async for raw in proc.stdout:
             try:
                 ev = json.loads(raw)
@@ -70,15 +70,23 @@ class CodexAdapter(Adapter):
                 thread = ev.get("thread_id")
             elif t == "item.completed" and (ev.get("item") or {}).get("type") == "agent_message":
                 messages.append(ev["item"].get("text", ""))
+            elif t == "item.completed" and (ev.get("item") or {}).get("type") == "command_execution":
+                it = ev["item"]
+                actions.append({"text": f"运行：{(it.get('command') or '')[:300]}", "ok": it.get("exit_code") == 0})
+            elif t == "item.completed" and (ev.get("item") or {}).get("type") == "file_change":
+                for ch in ev["item"].get("changes") or []:
+                    actions.append({"text": f"修改：{ch.get('path', '')}", "ok": True})
             elif t == "turn.completed":
                 done = True
             elif t in ("turn.failed", "error"):
                 error = (ev.get("error") or {}).get("message") or ev.get("message") or "Codex 出错"
         stderr = (await proc.stderr.read()).decode(errors="replace")[-2000:]
         await proc.wait()
+        record = {"texts": [m for m in messages if m.strip()], "actions": actions, "progressed": bool(messages or actions)}
         if done and messages:
-            return TurnResult(True, messages[-1], thread)  # earlier agent messages are progress notes
-        return TurnResult(False, "", thread, error=_short(error) or stderr.strip() or f"codex 退出码 {proc.returncode}")
+            return TurnResult(True, messages[-1], thread, extra=record)  # earlier agent messages are progress notes
+        return TurnResult(False, "", thread, error=_short(error) or stderr.strip() or f"codex 退出码 {proc.returncode}",
+                          extra=record)
 
 
 def _first_user_text(path: Path) -> str:

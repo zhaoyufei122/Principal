@@ -35,6 +35,7 @@ class ApprovalIn(BaseModel):
     label: str = ""
     command: str = ""
     cwd: str = ""
+    why: str = ""
 
 
 class Decision(BaseModel):
@@ -153,8 +154,8 @@ def create_app(ctx: Ctx) -> FastAPI:
         return ctx.accounts.listing()
 
     @app.post("/api/accounts/refresh", dependencies=[Depends(auth)])
-    async def accounts_refresh():
-        return await ctx.accounts.refresh()
+    async def accounts_refresh(force: bool = False):
+        return await ctx.accounts.refresh(force=force)  # force only from the refresh button
 
     # ---- approvals (guard hook blocks on this call until you answer) ----
     @app.post("/api/approval", dependencies=[Depends(auth)])

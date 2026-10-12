@@ -61,6 +61,33 @@ class LabError(Exception):
     pass
 
 
+def full_record(r) -> str:
+    """What a role hands back to whoever asked it: its last reply, plus everything else it said and did in that
+    turn. A role often states facts mid-turn ("deleted X") and then writes a long final answer; the asker must
+    see both, and the commands actually run, to report truthfully."""
+    if not r.ok:
+        what = "被叫停了" if r.extra.get("cancelled") else f"出错了：{r.error}"
+        body = f"对方这一轮{what}"
+    else:
+        body = r.text
+    final = (r.text or "").strip()
+    said = [t.strip() for t in r.extra.get("texts", []) if t.strip() and t.strip() != final]
+    acts = r.extra.get("actions", [])
+    if not (said or acts):
+        return body
+    parts = [body, "——\n（上面是对方最后的回复。下面是这一轮的完整过程，供你核对；转告时以实际做过的操作为准。）"]
+    if said:
+        quoted = "\n".join("> " + t.replace("\n", "\n> ") for t in said)
+        parts.append("它中途说过的话：\n" + (quoted if len(quoted) <= 4000 else quoted[:4000] + "\n> …（后面省略）"))
+    if acts:
+        mark = {True: "✓", False: "✗", None: "·"}
+        lines = [f"- {mark[a.get('ok')]} {a['text']}" for a in acts[:60]]
+        if len(acts) > 60:
+            lines.append(f"- …还有 {len(acts) - 60} 项")
+        parts.append("它实际做过的操作（✓ 成功，✗ 失败）：\n" + "\n".join(lines))
+    return "\n\n".join(parts)
+
+
 def key_of(lab_id: str, role_id: str) -> str:
     return f"lab:{lab_id}:{role_id}"
 
@@ -263,6 +290,8 @@ class Labs:
         else:
             lines.append("你在沙箱里运行，没有 `lab` 命令。直接回复即可，你的回复会自动交回给提问的人。")
         lines.append(PI_RULES if role["kind"] == "pi" else ROLE_RULES[role["kind"]])
+        lines.append("你最后一段回复会交给提问或派任务的人，中途的话别人不一定看到：把这一轮做了什么、"
+                     "删了或改了什么、结果如何，在最后完整写一遍。")
         lines.append("消息开头的标签说明来源：[来自 …] 是其他成员；[用户直接指示 · 最高优先级] 是用户本人，优先执行。")
         lines.append("[/岗位说明]")
         return "\n".join(lines)
@@ -414,7 +443,7 @@ class Labs:
             return {"done": False, "ticket": ticket,
                     "text": f"对方还在处理。稍后用 `lab result {ticket}` 取回回复（每次最多等 9 分钟）。"}
         self.tickets.pop(ticket, None)
-        return {"done": True, "text": r.text if r.ok else f"对方这一轮出错了：{r.error}"}
+        return {"done": True, "text": full_record(r)}
 
     def assign(self, caller: str, target: str, text: str, chain: list[str]) -> dict:
         lab, role, tkey = self._resolve(caller, target)
@@ -448,8 +477,7 @@ class Labs:
                        "text": r.text if r.ok else r.error})
         if caller in self.sessions.specs:
             status = "完成" if r.ok else "没有完成"
-            body = r.text if r.ok else f"出错：{r.error}"
-            self.sessions.submit(caller, f"{body}", via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
+            self.sessions.submit(caller, full_record(r), via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
                                  telegram=caller == SECRETARY)
 
     def report(self, caller: str, text: str) -> dict:

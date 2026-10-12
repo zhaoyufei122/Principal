@@ -35,7 +35,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 export const api = {
   state: () => req<any>("GET", "/api/state"),
   accounts: () => req<Account[]>("GET", "/api/accounts"),
-  refreshAccounts: () => req<Account[]>("POST", "/api/accounts/refresh"),
+  refreshAccounts: (force = false) => req<Account[]>("POST", `/api/accounts/refresh${force ? "?force=true" : ""}`),
   history: (key: string, sessionId?: string, limit = 300) =>
     req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=${limit}${sessionId ? `&session_id=${sessionId}` : ""}`),
   send: (key: string, text: string) => req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text }),
