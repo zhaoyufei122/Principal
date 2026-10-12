@@ -137,12 +137,13 @@ function FeishuSteps() {
         <span className="inline-block transition-transform group-open:rotate-90">›</span> 怎么创建飞书机器人（约 5 分钟）
       </summary>
       <ol className="mt-1.5 list-decimal space-y-1 pl-4">
-        <li>打开 <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer" className="text-accent hover:underline">飞书开放平台</a>，创建「企业自建应用」，名字随意（比如"秘书"）。</li>
+        <li>电脑上打开 <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer" className="text-accent hover:underline">飞书开放平台</a>（用手机飞书扫码登录），创建「企业自建应用」，名字随意（比如"秘书"）。</li>
         <li>「添加应用能力」里加上「机器人」。</li>
         <li>「权限管理」开通：<code>im:message</code>、<code>im:message.p2p_msg:readonly</code>、<code>im:resource</code>。</li>
-        <li>「事件与回调」→ 事件配置：订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」。</li>
-        <li>同一页的「回调配置」：也选长连接，添加回调「卡片回传交互 card.action.trigger」（确认按钮要用）。</li>
-        <li>「版本管理与发布」创建版本并发布。然后把「凭证与基础信息」里的 App ID 和 App Secret 填在下面。</li>
+        <li>「凭证与基础信息」里的 App ID 和 App Secret 填在下面，保存并重启 APP，等总部显示「飞书 已连接」。</li>
+        <li>「事件与回调」→ 事件配置：订阅方式选「使用长连接接收事件」，保存；添加事件「接收消息 im.message.receive_v1」。回调配置：同样选长连接，添加「卡片回传交互 card.action.trigger」。保存时提示"未建立长连接"，就是上一步还没连上。</li>
+        <li>「版本管理与发布」创建版本，可用范围选你自己，发布。</li>
+        <li>手机飞书里搜这个机器人的名字，给它发一句话，就绑定好了。</li>
       </ol>
     </details>
   );
