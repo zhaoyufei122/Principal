@@ -764,9 +764,12 @@ class Consoles:
                 c.transcript = Path(data["transcript_path"])
             sid = data.get("session_id")
             if sid and sid != c.session_id:  # /clear or /resume typed in the terminal
+                old = {**self.sessions.specs[key], "session_id": c.session_id, "started": True}
                 c.session_id = sid
                 self.sessions.follow_console(key, sid, data.get("source") or "")
                 c.sig = signature(self.sessions.specs[key])
+                if data.get("source") == "clear":  # a new person: the one who left still writes a handover
+                    asyncio.create_task(self._handover_after_clear(key, old))
             c.hooked.set()
         elif event == "UserPromptSubmit":
             prompt = data.get("prompt") or ""
@@ -794,6 +797,23 @@ class Consoles:
             return await self._permission(c, data)
         self.publish(key)
         return {}
+
+    async def _handover_after_clear(self, key: str, old: dict):
+        """/clear typed in the terminal replaced the person; ask the one who left (its session is no longer the
+        terminal's, so a one-off run can resume it) for a handover the newcomer reads with its next message."""
+        from core.sessions import HANDOFF
+        try:
+            r = await self.adapters[old["provider"]].run_turn(old, HANDOFF.format(to="一位新同事（同一个岗位）"),
+                                                             on_event=lambda e: None, on_proc=lambda p: None)
+        except Exception:
+            log.exception("%s: handover after /clear failed", key)
+            return
+        if r.ok and r.text.strip() and key in self.sessions.specs:
+            self.sessions.add_note(key, f"你是新上岗的。前任（/clear 之前的会话）留给你的交接摘要：\n{r.text.strip()}")
+            spec = self.sessions.specs[key]
+            self.sessions._append(key, {"role": "system", "ts": time.time(), "session_id": spec["session_id"],
+                                        "text": "前任写好了交接摘要，新人收到下一条消息时会先读到。"})
+            self.sessions.bus.publish("history_changed", key=key)
 
     async def _permission(self, c: Console, data: dict) -> dict:
         t = c.turn

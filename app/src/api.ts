@@ -65,7 +65,9 @@ export const api = {
   addRole: (lab: string, body: { title: string; kind: string; duty: string; provider: string; model: string; effort: string }) =>
     req<Role>("POST", `/api/labs/${lab}/roles`, body),
   removeRole: (lab: string, role: string) => req("DELETE", `/api/labs/${lab}/roles/${role}`),
-  rotate: (lab: string, role: string) => req("POST", `/api/labs/${lab}/roles/${role}/rotate`),
+  /** A new person in the role; the current one writes a handover first unless handoff is false. */
+  replace: (key: string, handoff: boolean) =>
+    req<{ ok: boolean; tenure: number; handoff: boolean }>("POST", `/api/sessions/${encodeURIComponent(key)}/rotate`, { handoff }),
   labTranscript: (lab: string) => req<LabRow[]>("GET", `/api/labs/${lab}/transcript?limit=300`),
   labTasks: (lab: string) => req<Task[]>("GET", `/api/labs/${lab}/tasks`),
   undo: (lab: string, before: string, after: string, paths?: string[]) =>

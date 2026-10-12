@@ -109,6 +109,10 @@ class RolePatch(BaseModel):
     effort: str | None = None
 
 
+class RotateIn(BaseModel):
+    handoff: bool = True       # the current person writes a handover for the next
+
+
 class SwitchIn(BaseModel):
     provider: str
     model: str
@@ -157,9 +161,6 @@ class HookIn(BaseModel):
     data: dict
 
 
-HANDOFF = ("你马上要被换成另一个模型（{to}），接下来由它接替你的工作，它看不到我们之前的对话。"
-           "请写一份交接摘要，不超过 15 条：用户是谁、在做哪些事、还没完成的待办、和用户的约定与偏好、需要注意的风险。"
-           "只输出摘要本身。")
 
 
 class AdoptIn(BaseModel):
@@ -337,10 +338,8 @@ def create_app(ctx: Ctx) -> FastAPI:
         spec = session_or_404(key)
         old = f"{spec.get('provider')} · {spec.get('model')}"
         summary = None
-        if body.handoff and spec.get("started") and body.provider != spec.get("provider"):
-            r = await ctx.sessions.submit(key, HANDOFF.format(to=f"{body.provider} · {body.model}"), via="app",
-                                          label="系统 · 交接")
-            summary = r.text if r.ok else None
+        if body.handoff and body.provider != spec.get("provider"):
+            summary = await ctx.sessions.handover(key, f"另一个模型（{body.provider} · {body.model}）")
         if parsed := parse_key(key):
             ctx.labs.update_role(*parsed, provider=body.provider, model=body.model, effort=body.effort)
         else:
@@ -442,9 +441,22 @@ def create_app(ctx: Ctx) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/labs/{lab_id}/roles/{role_id}/rotate", dependencies=[Depends(auth)])
-    async def role_rotate(lab_id: str, role_id: str):
-        ctx.labs.rotate(lab_id, role_id)
-        return {"ok": True}
+    async def role_rotate(lab_id: str, role_id: str, body: RotateIn | None = None):
+        return await replace_person(f"lab:{lab_id}:{role_id}", body.handoff if body else True)
+
+    async def replace_person(key: str, handoff: bool) -> dict:
+        """A new person in the role (a new session), after a handover from the current one unless you skip it."""
+        session_or_404(key)
+        r = await ctx.sessions.replace(key, handoff)
+        if parsed := parse_key(key):
+            lab, role = ctx.labs.get(parsed[0]), ctx.labs.role(ctx.labs.get(parsed[0]), parsed[1])
+            ctx.labs.log(lab, {"kind": "system", "text": f"{role['title']} 换了一位新人（第 {r['tenure']} 任）"
+                                                         + ("，前任写了交接" if r["handoff"] else "")})
+        return {"ok": True, **r}
+
+    @app.post("/api/sessions/{key}/rotate", dependencies=[Depends(auth)])
+    async def session_rotate(key: str, body: RotateIn):
+        return await replace_person(key, body.handoff)
 
     @app.get("/api/labs/{lab_id}/roles/{role_id}/candidates", dependencies=[Depends(auth)])
     async def role_candidates(lab_id: str, role_id: str):

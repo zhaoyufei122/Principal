@@ -30,6 +30,10 @@ TRANSIENT = re.compile(r"EOF\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Connection (dro
 RETRY_WAIT = [10, 30]  # seconds before the 1st and 2nd retry
 CONTINUE = "[系统 · 网络恢复] 上一轮因为网络中断没有做完。请检查刚才哪些已经完成，从中断处继续，不要重复已经做过的操作。"
 VENDOR = {"claude": "Anthropic", "codex": "OpenAI", "agy": "Google", "deepseek": "DeepSeek", "kimi": "Kimi"}
+# A session is a person in a role: a new session is a new person, who never saw the old one's conversation
+HANDOFF = ("你马上要离开这个岗位，接下来由{to}接替你的工作，它看不到我们之前的对话。"
+           "请写一份交接摘要，不超过 15 条：用户是谁、在做哪些事、还没完成的待办、和用户的约定与偏好、需要注意的风险。"
+           "只输出摘要本身。")
 
 
 @dataclass
@@ -98,6 +102,27 @@ class SessionManager:
         self._save()
         self.bus.publish("session_updated", key=key, spec=spec)
         return spec
+
+    async def handover(self, key: str, to: str) -> str | None:
+        """The person now in this role writes a handover for whoever comes next (one more turn of its session)."""
+        if not self.specs[key].get("started"):
+            return None
+        r = await self.submit(key, HANDOFF.format(to=to), via="app", label="系统 · 交接")
+        return r.text.strip() if r.ok and r.text.strip() else None
+
+    async def replace(self, key: str, handoff: bool = True) -> dict:
+        """A new person in the role: the current one writes a handover first (unless you say not to), then a new
+        session starts; the handover is the first thing the newcomer reads. The old session stays readable."""
+        n = len(self.specs[key].get("past_sessions", [])) + 1
+        summary = await self.handover(key, "一位新同事（同一个岗位）") if handoff else None
+        spec = self.rotate(key)
+        if summary:
+            self.add_note(key, f"你是这个岗位的第 {n + 1} 任，接替第 {n} 任。它留给你的交接摘要：\n{summary}")
+        self._append(key, {"role": "system", "ts": time.time(), "session_id": spec["session_id"],
+                           "text": f"第 {n} 任离岗，第 {n + 1} 任上岗。" + ("前任写了交接摘要，新人开工时会先读到。" if summary
+                                                                       else "没有写交接。")})
+        self.bus.publish("history_changed", key=key)
+        return {"tenure": n + 1, "handoff": bool(summary)}
 
     def rotate(self, key: str) -> dict:
         """Start a fresh session for the same role (context full, new phase). The old one stays readable."""
@@ -319,9 +344,10 @@ class SessionManager:
         if source in ("clear", "resume", "fork"):
             spec["brief_pending"] = True  # the role briefing is not in that context
         self._save()
-        what = {"clear": "在终端里清空了对话（/clear）", "resume": "在终端里换到了另一个会话（/resume）"}.get(
-            source, "终端换了会话")
-        self._append(key, {"role": "system", "text": f"{what}。旧会话 {old[:8]} 保留，可随时翻看。",
+        n = len(spec.get("past_sessions", []))
+        what = {"clear": f"你在终端里 /clear：第 {n} 任离岗，第 {n + 1} 任上岗",
+                "resume": f"你在终端里 /resume 换到了另一个会话（第 {n + 1} 任）"}.get(source, f"终端换了会话（第 {n + 1} 任）")
+        self._append(key, {"role": "system", "text": f"{what}。前任的记录保留，可随时翻看。",
                            "ts": time.time(), "session_id": session_id})
         self.bus.publish("session_updated", key=key, spec=spec)
 

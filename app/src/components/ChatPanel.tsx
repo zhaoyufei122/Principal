@@ -3,7 +3,7 @@ import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import type { Approval, Catalog, Command, Msg, SessionInfo } from "../types";
-import { clock, VENDOR_ICON } from "../util";
+import { clock, span, tenure, VENDOR_ICON } from "../util";
 import { ApprovalCard } from "./HQ";
 import { fileUrl, upload } from "../api";
 import { ArrowUpIcon, CheckIcon, CopyIcon, FileIcon, MonitorIcon, PaperclipIcon, PhoneIcon, StopIcon, XIcon } from "./icons";
@@ -291,7 +291,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   viewing: string | null;            // an old session being read, or null for the current one
   onTarget: (key: string) => void;
   onView: (sessionId: string | null) => void;
-  onRotate?: () => void;             // lab roles only
+  onRotate?: () => void;             // a new person (session) in this role
   onAdopt?: () => void;              // lab roles only: continue an existing CLI session
   onLoadMore?: () => void;           // older messages exist beyond what is shown
   live?: Msg[];                      // the turn in progress, streamed
@@ -335,6 +335,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const isLab = p.sessionKey.startsWith("lab:");
   const isPI = p.sessionKey.endsWith(":pi");
   const past = [...(p.session?.past_sessions ?? [])].reverse();
+  const on = tenure(p.session);
 
   useImperativeHandle(ref, () => ({ focus: () => input.current?.focus() }));
 
@@ -395,7 +396,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   };
 
   const mine = p.approvals.filter((a) => a.info.session_key === p.sessionKey);
-  const placeholder = p.viewing ? "这是旧会话，只能查看"
+  const placeholder = p.viewing ? "这是前任的记录，只能查看"
     : working ? "这一轮结束后处理…"
     : isLab ? (isPI ? "给 PI 下指示（最高优先级）" : "直接下指示（最高优先级，PI 会收到通知）")
     : "给秘书发消息…（输入 / 看命令）";
@@ -418,6 +419,11 @@ export const ChatPanel = forwardRef<ChatHandle, {
                   buttonClass="rounded-lg px-1.5 py-0.5 text-[14px] font-semibold text-ink hover:bg-sunken"
                   options={p.targets.map((t) => ({ value: t.key, label: t.label, group: t.group }))} />
           {working && <div className="px-0.5 text-[11px] text-accent">工作中…</div>}
+          {!working && p.session?.state !== "external" && on.since && (
+            <div className="px-0.5 text-[11px] text-muted" title="一个会话就是坐在这个岗位上的一个人">
+              第 {on.n} 任 · 在岗 {span(Date.now() / 1000 - on.since)}
+            </div>
+          )}
           {p.session?.state === "external" && (p.session.by === "auto"
             ? <div className="px-0.5 text-[11px] text-accent">定时任务运行中 · 历史实时同步</div>
             : <div className="px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>)}
@@ -436,7 +442,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
             ))}
           </div>
         )}
-        {(isLab || con?.capable) && (
+        {(isLab || con?.capable || p.onRotate) && (
           <div className="relative">
             <button onClick={() => setMenu(!menu)} title="会话"
                     className="grid h-8 w-8 place-items-center rounded-lg text-[16px] leading-none text-muted hover:bg-sunken hover:text-ink">⋯</button>
@@ -451,12 +457,13 @@ export const ChatPanel = forwardRef<ChatHandle, {
                     </MenuItem>
                   )}
                   {con?.capable && isLab && <div className="mx-3 my-1 border-t border-line" />}
-                  {p.onRotate && <MenuItem onClick={() => { setMenu(false); p.onRotate?.(); }}>开新会话<small>旧会话保留，可随时翻看</small></MenuItem>}
+                  {p.onRotate && <MenuItem onClick={() => { setMenu(false); p.onRotate?.(); }}>换一位新人<small>现在这位先写交接再离岗，记录保留</small></MenuItem>}
                   {p.onAdopt && <MenuItem onClick={() => { setMenu(false); p.onAdopt?.(); }}>接续已有会话…<small>接着你在终端里开过的会话</small></MenuItem>}
                   {past.length > 0 && <div className="mx-3 my-1 border-t border-line" />}
-                  {past.map((x) => (
+                  {past.length > 0 && <div className="px-3 pb-0.5 pt-1 text-[10.5px] text-muted">前任</div>}
+                  {past.map((x, i) => (
                     <MenuItem key={x.id} onClick={() => { setMenu(false); p.onView(x.id); }}>
-                      旧会话<small>{clock(x.ended)} 结束 · {x.id.slice(0, 8)}</small>
+                      第 {past.length - i} 任<small>{clock(x.ended)} 离岗 · {x.id.slice(0, 8)}</small>
                     </MenuItem>
                   ))}
                 </div>
@@ -467,7 +474,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
       </header>
       {p.viewing && (
         <div className="flex shrink-0 items-center justify-between gap-2 bg-sunken px-4 py-1.5 text-[11.5px] text-ink2">
-          <span>正在查看旧会话（只读）</span>
+          <span>正在看第 {(p.session?.past_sessions ?? []).findIndex((x) => x.id === p.viewing) + 1} 任的记录（只读）</span>
           <button onClick={() => p.onView(null)} className="text-accent hover:underline">回到当前会话</button>
         </div>
       )}

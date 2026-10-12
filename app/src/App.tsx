@@ -7,6 +7,8 @@ import { SwitchModal, type Brain } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import { Splash } from "./components/Splash";
 import { SettingsModal } from "./components/Settings";
+import { NewPersonModal } from "./components/NewPerson";
+import { tenure } from "./util";
 import { UpdateModal, VersionBar } from "./components/Update";
 import { Divider, usePanes } from "./panes";
 import { initialState, reducer } from "./store";
@@ -27,6 +29,7 @@ export default function App() {
   const [adopting, setAdopting] = useState(false);
   const [switching, setSwitching] = useState<Brain | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [replacing, setReplacing] = useState<string | null>(null); // a role getting a new person (session)
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [limit, setLimit] = useState(300); // history rows fetched
@@ -197,11 +200,7 @@ export default function App() {
                    activity={s.activity[target] ?? null} approvals={s.approvals} viewing={viewing}
                    live={s.turns[target]?.steps}
                    onTarget={pickTarget} onView={setViewing}
-                   onRotate={targetLab && targetRole ? () => {
-                     if (confirm("开一个新会话？旧会话会保留，随时可以翻看；新会话会先读实验室的 .lab/ 记忆。")) {
-                       api.rotate(targetLab, targetRole).catch(() => {});
-                     }
-                   } : undefined}
+                   onRotate={() => setReplacing(target)}
                    onAdopt={targetLab && targetRole ? () => setAdopting(true) : undefined}
                    onLoadMore={shown.more ? () => {
                      setExchanges((n) => n + 10);
@@ -214,6 +213,10 @@ export default function App() {
                    onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
       </div>
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {replacing && s.sessions[replacing] && (
+        <NewPersonModal sessionKey={replacing} n={tenure(s.sessions[replacing]).n} onClose={() => setReplacing(null)}
+                        who={replacing === SECRETARY ? "秘书" : s.sessions[replacing].label ?? replacing} />
+      )}
       {updateOpen && <UpdateModal info={update} onChecked={setUpdate} onClose={() => setUpdateOpen(false)} />}
       {adopting && targetLab && roleObj && <AdoptModal lab={targetLab} role={roleObj} onClose={() => setAdopting(false)} />}
       {switching && s.sessions[target] && (

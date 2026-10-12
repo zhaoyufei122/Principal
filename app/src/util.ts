@@ -64,3 +64,16 @@ export function ago(ts: number | null): string {
   if (s < 3600) return `${Math.round(s / 60)} 分钟前更新`;
   return `${Math.round(s / 3600)} 小时前更新`;
 }
+
+/** A session is the person in a role: which one this is, and since when (the last one left, or the role began). */
+export function tenure(s?: { past_sessions?: { id: string; ended: number }[]; created?: number }) {
+  const past = s?.past_sessions ?? [];
+  return { n: past.length + 1, since: past.length ? past[past.length - 1].ended : s?.created ?? null };
+}
+
+/** "15 分钟" / "3 小时" / "2 天" */
+export function span(seconds: number): string {
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} 分钟`;
+  if (seconds < 86400 * 2) return `${Math.round(seconds / 3600)} 小时`;
+  return `${Math.round(seconds / 86400)} 天`;
+}

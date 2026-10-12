@@ -253,12 +253,6 @@ class Labs:
         self._save(lab)
         self._tell_pi(lab, f"成员 {role_id}（{role['title']}）已被移出实验室。")
 
-    def rotate(self, lab_id: str, role_id: str):
-        lab = self.get(lab_id)
-        role = self.role(lab, role_id)
-        self.sessions.rotate(key_of(lab_id, role_id))
-        self.log(lab, {"kind": "system", "text": f"{role['title']} 开了新会话；旧会话保留可查"})
-
     def candidates(self, lab_id: str, role_id: str) -> list[dict]:
         lab = self.get(lab_id)
         role = self.role(lab, role_id)
@@ -646,17 +640,20 @@ class Labs:
         when = lambda r: time.strftime("%m-%d %H:%M", time.localtime(r.get("ts", 0)))
         src = {"terminal": "你在终端里说的", "telegram": "来自 Telegram", "app": "来自 APP"}
         out = []
-        ask = next((r for r in reversed(rows) if r.get("role") == "user"), None)
-        if ask:
-            origin = r_label if (r_label := ask.get("label")) else src.get(ask.get("via"), ask.get("via") or "")
+        # the last few instructions, newest first: the newest alone can be "继续吧" with the real task one further back
+        asks = [r for r in rows if r.get("role") == "user"][-3:][::-1]
+        for i, ask in enumerate(asks):
+            origin = ask.get("label") or src.get(ask.get("via"), ask.get("via") or "")
             text = " ".join(ask["text"].split())
-            out.append(f"    最近收到的指示（{when(ask)}，{origin}）：{text[:300]}{'…' if len(text) > 300 else ''}")
+            cut = 300 if i == 0 else 160
+            out.append(f"    {'最近收到的指示' if i == 0 else '更早的指示'}（{when(ask)}，{origin}）：{text[:cut]}{'…' if len(text) > cut else ''}")
+        ask = asks[0] if asks else None
         said = next((r for r in reversed(rows) if r.get("role") == "assistant"), None)
         if said and (not ask or said.get("ts", 0) >= ask.get("ts", 0)):
             text = " ".join(said["text"].split())
             out.append(f"    最近的回复（{when(said)}）：{text[:300]}{'…' if len(text) > 300 else ''}")
         elif ask:
-            out.append("    （还没回复这条指示）")
+            out.append("    （还没回复最近这条指示）")
         return out
 
     def status(self, caller: str) -> dict:
@@ -680,5 +677,6 @@ class Labs:
             for r in (self.runs.listing(l["id"]) if self.runs else []):
                 if r["status"] == "running":
                     out.append(f"  运行 #{r['id']} 进行中：{r['name']}（{r['by_label']}）")
-        out.append("\n（每个岗位在做什么，以上面\"最近收到的指示\"和\"最近的回复\"为准；更细的进展用 lab ask 问它。）")
+        out.append("\n（每个岗位在做什么，以上面这些指示的原话为准：最近一条如果只是\"继续\"之类，任务在更早的指示里。"
+                   "转述时不要换成别的事，也不要补充没写的内容；更细的进展用 lab ask 问它。）")
         return {"text": "\n".join(out)}

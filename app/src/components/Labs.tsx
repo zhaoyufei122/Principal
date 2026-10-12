@@ -4,6 +4,7 @@ import type { Catalog, Lab, LabRow, Role, Run, Task } from "../types";
 import { clock, VENDOR_ICON } from "../util";
 import { LockIcon, PlusIcon, RefreshIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
+import { NewPersonModal } from "./NewPerson";
 import { BrainPicker, Button, Field, inputCls, Modal, type Brain } from "./ui";
 
 const KIND: Record<string, string> = { pi: "PI", worker: "执行", reviewer: "复核" };
@@ -191,7 +192,7 @@ function RoleCard({ role, catalog, selected, activity, onSelect, onRotate, onRem
           : role.duty || "—"}
       </div>
       <div className="absolute right-2 top-2 hidden gap-0.5 group-hover:flex">
-        <button title="开新会话（旧会话保留）" onClick={(e) => { e.stopPropagation(); onRotate(); }}
+        <button title="换一位新人（现在这位先写交接，记录保留）" onClick={(e) => { e.stopPropagation(); onRotate(); }}
                 className="rounded-md p-1 text-muted hover:bg-sunken hover:text-ink"><RefreshIcon className="h-3.5 w-3.5" /></button>
         {onRemove && (
           <button title="移出实验室" onClick={(e) => { e.stopPropagation(); onRemove(); }}
@@ -441,9 +442,8 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
   const pi = lab.roles.find((r) => r.kind === "pi")!;
   const reviewers = lab.roles.filter((r) => r.kind === "reviewer");
   const workers = lab.roles.filter((r) => r.kind === "worker");
-  const rotate = (r: Role) => {
-    if (confirm(`给「${r.title}」开一个新会话？\n旧会话会保留，随时可以翻看；新会话会先读实验室的 .lab/ 记忆。`)) api.rotate(lab.id, r.id);
-  };
+  const [replacing, setReplacing] = useState<Role | null>(null);
+  const rotate = (r: Role) => setReplacing(r);
   const remove = (r: Role) => {
     if (confirm(`把「${r.title}」移出实验室？\n它的对话记录会保留在 data/ 里。`)) api.removeRole(lab.id, r.id);
   };
@@ -514,6 +514,8 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
       </div>
       {adding && <AddRoleModal lab={lab} catalog={catalog} initialKind={adding} onClose={() => setAdding(null)} />}
       {protecting && <ProtectModal lab={lab} onClose={() => setProtecting(false)} />}
+      {replacing && <NewPersonModal sessionKey={replacing.key} who={`${lab.name} · ${replacing.title}`}
+                                    n={(replacing.past_sessions?.length ?? 0) + 1} onClose={() => setReplacing(null)} />}
     </main>
   );
 }

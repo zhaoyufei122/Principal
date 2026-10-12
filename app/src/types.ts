@@ -33,6 +33,7 @@ export type SessionInfo = {
   busy: boolean;
   console?: ConsoleInfo;
   past_sessions?: { id: string; ended: number }[];
+  created?: number;
   turn_started?: number | null;
 };
 

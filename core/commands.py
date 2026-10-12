@@ -24,7 +24,7 @@ ACCOUNT_OF = {"claude": "claude", "deepseek": "deepseek", "codex": "codex", "kim
 
 PRINCIPAL = [
     ("/usage", "看这家账号的额度和余额"),
-    ("/new", "开一个新会话（旧会话保留，可随时翻看）"),
+    ("/new", "换一位新人：现在这位先写交接再离岗（加\"不交接\"就直接换）"),
     ("/stop", "叫停正在进行的这一轮"),
     ("/help", "列出这里能用的命令"),
 ]
@@ -185,12 +185,16 @@ class Commands:
             ok = self.sessions.cancel(key)
             return self._record(key, text, "已叫停这一轮。" if ok else "现在没有在进行的一轮。")
         if name == "/new":
+            handoff = "不交接" not in text and "--no-handoff" not in text
+            r = await self.sessions.replace(key, handoff)
             from core.labs import parse_key
             if parsed := parse_key(key):
-                self.labs.rotate(*parsed)
-            else:
-                self.sessions.rotate(key)
-            return self._record(key, text, "已开新会话。旧会话保留，可以在 ⋯ 菜单里翻看。")
+                lab = self.labs.get(parsed[0])
+                self.labs.log(lab, {"kind": "system", "text": f"{self.labs.role(lab, parsed[1])['title']} 换了一位新人"
+                                                              f"（第 {r['tenure']} 任）" + ("，前任写了交接" if r["handoff"] else "")})
+            return self._record(key, text, f"换了一位新人（第 {r['tenure']} 任）。"
+                                + ("前任写了交接摘要，新人开工时会先读到。" if r["handoff"] else "没有写交接。")
+                                + "前任的记录保留，可以在 ⋯ 菜单里翻看。")
         if name == "/terminal":
             return {"switch": "term"}
         if name == "/usage":
