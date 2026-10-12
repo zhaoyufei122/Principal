@@ -1,13 +1,15 @@
-"""Minimal async Telegram Bot API client (long polling)."""
+"""Telegram channel: a minimal async Bot API client (long polling) and the relay channel on top of it."""
 
 import asyncio
 import logging
 import os
+import time
 from pathlib import Path
 
 import httpx
 
 from core import tgformat
+from core.relay import INBOX, SECRETARY, Channel, Relay
 
 log = logging.getLogger("telegram")
 
@@ -121,3 +123,127 @@ async def retry_forever(coro_fn, what: str):
             log.warning("%s failed: %s (retry in %ss)", what, e, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
+
+
+class TelegramChannel(Channel):
+    name, label = "telegram", "Telegram"
+
+    def __init__(self, tg: Telegram, admin_id: int, relay: Relay):
+        self.tg, self.admin, self.relay = tg, admin_id, relay
+        self.offset = None
+        self._approval_msgs: dict[str, int] = {}
+
+    def _set(self, connected: bool):
+        if self.connected != connected:
+            self.connected = connected
+            self.relay.publish(self)
+
+    async def run_forever(self):
+        """Keep the channel alive: an unexpected bug is logged and the loop restarts instead of dying silently."""
+        while True:
+            try:
+                await self.run()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("telegram channel crashed, restarting in 5s")
+                self._set(False)
+                await asyncio.sleep(5)
+
+    async def run(self):
+        if self.offset is None:  # only on first start: messages sent while the APP was closed are dropped
+            self.offset = await retry_forever(self.tg.drop_backlog, "drop backlog")
+        self._set(True)
+        log.info("Telegram online (offline backlog dropped)")
+        typing = asyncio.create_task(self._typing_loop())
+        try:
+            while True:
+                updates = await retry_forever(lambda: self.tg.get_updates(self.offset), "getUpdates")
+                for u in updates:
+                    log.info("update %s: %s", u["update_id"], "callback" if "callback_query" in u else "message")
+                    self.offset = u["update_id"] + 1
+                    try:
+                        await self._handle(u)
+                    except Exception:
+                        log.exception("failed to handle update %s", u.get("update_id"))
+        finally:
+            typing.cancel()
+            self._set(False)
+
+    async def _handle(self, u: dict):
+        if cq := u.get("callback_query"):
+            await self._on_callback(cq)
+            return
+        msg = u.get("message")
+        if not msg:
+            return
+        if msg["chat"]["id"] != self.admin:
+            log.warning("ignored message from chat_id=%s (@%s)", msg["chat"]["id"], msg.get("from", {}).get("username"))
+            return
+        text = msg.get("text") or msg.get("caption") or ""
+        saved = await self._save_attachments(msg)
+        if saved:
+            text = (text + "\n" if text else "") + "\n".join(f"[附件已保存：{p}]" for p in saved)
+        if text.strip():
+            self.relay.inbound(self, text)
+
+    async def _save_attachments(self, msg: dict) -> list[str]:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        targets = []
+        if msg.get("photo"):
+            targets.append((msg["photo"][-1]["file_id"], f"{stamp}_photo.jpg"))
+        for kind in ("document", "video", "audio", "voice"):
+            if f := msg.get(kind):
+                name = f.get("file_name") or f"{stamp}_{kind}.{'ogg' if kind == 'voice' else 'bin'}"
+                targets.append((f["file_id"], f"{stamp}_{name}" if f.get("file_name") else name))
+        saved = []
+        for file_id, name in targets:
+            try:
+                saved.append(str(await self.tg.download(file_id, INBOX / name)))
+            except Exception as e:
+                log.warning("download failed: %s", e)
+        return saved
+
+    async def _typing_loop(self):
+        sessions, approvals = self.relay.sessions, self.relay.approvals
+        while True:
+            if self.relay.waiting[self.name] > 0 and sessions.state.get(SECRETARY) == "working" \
+                    and not approvals.any_pending():
+                await self.tg.typing(self.admin)
+            await asyncio.sleep(4)
+
+    # ---- out ----
+    async def reply(self, text: str):
+        if text:
+            await self.send_text(text)
+
+    async def send_text(self, text: str, reply_markup: dict | None = None):
+        return await self.tg.send_text(self.admin, text, reply_markup)
+
+    async def send_file(self, path: str, caption: str = "", as_photo: bool = False):
+        return await self.tg.send_file(self.admin, path, caption, as_photo)
+
+    # ---- approvals ----
+    async def ask(self, aid: str, ask: dict):
+        why = f"\n它的说明：{ask['why']}" if ask["why"] else ""
+        text = f"⚠️ **需要你确认**\n{ask['who']} 想执行（{ask['label']}）{why}\n```\n{ask['command']}\n```"
+        markup = {"inline_keyboard": [[{"text": "✅ 确认", "callback_data": f"ap:{aid}:y"},
+                                       {"text": "❌ 拒绝", "callback_data": f"ap:{aid}:n"}]]}
+        sent = await self.send_text(text, reply_markup=markup)
+        self._approval_msgs[aid] = sent[-1]["message_id"]
+
+    async def asked_done(self, aid: str, ok: bool, via: str, verdict: str):
+        mid = self._approval_msgs.pop(aid, None)
+        if mid is not None:
+            await self.tg.edit_text(self.admin, mid, verdict)
+
+    async def _on_callback(self, cq: dict):
+        if cq.get("from", {}).get("id") != self.admin:
+            return
+        parts = (cq.get("data") or "").split(":")
+        if len(parts) == 3 and parts[0] == "ap":
+            done = self.relay.resolve(parts[1], parts[2] == "y", self.name)
+            await self.tg.answer_callback(cq["id"], "" if done else "这个请求已经结束了")
+
+    async def close(self):
+        await self.tg.close()

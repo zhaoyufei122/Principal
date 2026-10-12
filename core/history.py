@@ -64,8 +64,8 @@ def split_prompt(text: str, ts: float) -> list[dict]:
         msg = "\n".join(body).strip()
         if not msg:
             return
-        if tag in ("Telegram",):
-            via, label = "telegram", None
+        if tag in ("Telegram", "飞书"):
+            via, label = ("telegram" if tag == "Telegram" else "feishu"), None
         elif tag in ("APP",):
             via, label = "app", None
         elif tag.startswith("用户直接指示"):

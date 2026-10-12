@@ -1,4 +1,4 @@
-"""Pending approvals for dangerous agent actions (answered from Telegram or the APP)."""
+"""Pending approvals for dangerous agent actions (answered from a chat app or the APP)."""
 
 import asyncio
 import time
@@ -13,7 +13,7 @@ class Approvals:
     def __init__(self, bus: EventBus):
         self.bus = bus
         self.pending: dict[str, dict] = {}
-        self.notifier = None  # TelegramRelay, set in main
+        self.notifier = None  # Relay, set in main
 
     def any_pending(self) -> bool:
         return bool(self.pending)

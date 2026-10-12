@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Approval, Catalog, Lab, Msg, SessionInfo } from "../types";
+import type { Approval, Catalog, Channels, Lab, Msg, SessionInfo } from "../types";
 import { api } from "../api";
 import { clock, VENDOR_ICON } from "../util";
 import { CheckIcon, PlusIcon, XIcon } from "./icons";
@@ -78,7 +78,7 @@ export function HQ(props: {
   messages: Record<string, Msg[]>;
   activity: Record<string, string | null>;
   approvals: Approval[];
-  telegram: { enabled: boolean; connected: boolean };
+  channels: Channels;
   live: boolean;
   labs: Lab[];
   catalog: Catalog;
@@ -114,7 +114,9 @@ export function HQ(props: {
             <h1 className="text-[22px] font-semibold tracking-tight">总部</h1>
           </div>
           <div className="flex gap-2">
-            <Pill ok={props.telegram.connected}>{props.telegram.enabled ? (props.telegram.connected ? "Telegram 已连接" : "Telegram 连接中") : "Telegram 未启用"}</Pill>
+            {Object.entries(props.channels).map(([name, c]) => (
+              <Pill key={name} ok={c.connected}>{c.label} {c.connected ? "已连接" : "连接中"}</Pill>
+            ))}
             {!props.live && <Pill ok={false}>后台未连接</Pill>}
           </div>
         </header>

@@ -2,14 +2,14 @@
 
 `claude -p` ends with its turn, and with it the scheduled tasks, background monitors and connectors a session set
 up; slash commands do not exist there at all. Here the CLI stays up between messages. The APP shows it in a terminal
-tab where you can use it directly, and messages from Telegram, the APP or other roles are typed into it.
+tab where you can use it directly, and messages from your chat app (Telegram, 飞书), the APP or other roles are typed into it.
 
 Claude Code's hooks (core/hooks/console_hook.py) say what happens inside:
   SessionStart        which session it is on (also after /clear or /resume typed in the terminal)
   UserPromptSubmit    a turn began: one Principal typed, one you typed in the terminal, or a scheduled task
   Stop, StopFailure   the turn ended, with its last message or the error
   PermissionRequest   a tool needs approval; for turns that did not come from the terminal it is asked in the APP
-                      and on Telegram, since nobody may be at the terminal
+                      and in your chat app, since nobody may be at the terminal
 
 Messages are typed, not pasted: Claude Code marks pasted text as "pasted from somewhere else" (instructions in it
 are not taken as the user's own), and one large write counts as a paste. So text goes in as small chunks, newlines
@@ -200,7 +200,7 @@ class Console:
         self.idle.set()
         self.stopping = False
         self.waiter: asyncio.Task | None = None
-        self.asking = False               # a permission question of this terminal is out in the APP / Telegram
+        self.asking = False               # a permission question of this terminal is out in the APP / chat app
         self.dialog_seen: tuple[str, float] | None = None  # a menu on screen nobody answered: (its text, since)
 
     # ---- process ----
@@ -645,7 +645,7 @@ class Consoles:
     def _check_dialog(self, c: Console):
         """Claude Code asks some things in the terminal without a PermissionRequest hook (edits under ~/.claude,
         for one). In a turn that did not come from the terminal nobody is there to answer, so: a "Do you want to"
-        question goes to the APP and Telegram like any approval; any other menu left open is cancelled."""
+        question goes to the APP and your chat app like any approval; any other menu left open is cancelled."""
         t = c.turn
         if not t or t.source == "terminal" or c.asking:
             c.dialog_seen = None
@@ -822,7 +822,7 @@ class Consoles:
             return {}  # you are at the terminal: Claude Code asks you there
         tool = data.get("tool_name") or ""
         if tool == "AskUserQuestion":
-            return _decision(False, "现在没人在终端前。把问题直接写进回复里，用户会在 Telegram 或 APP 里回答。")
+            return _decision(False, "现在没人在终端前。把问题直接写进回复里，用户会在手机（Telegram / 飞书）或 APP 里回答。")
         spec = self.sessions.specs.get(c.key, {})
         c.asking = True  # its menu may be on screen meanwhile: not a second question
         try:

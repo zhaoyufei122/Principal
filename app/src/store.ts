@@ -1,10 +1,10 @@
-import type { Account, Approval, Catalog, Lab, LabRow, Msg, Run, SessionInfo, Task } from "./types";
+import type { Account, Approval, Catalog, Channels, Lab, LabRow, Msg, Run, SessionInfo, Task } from "./types";
 
 export type State = {
   accounts: Account[];
   refreshing: boolean;
   sessions: Record<string, SessionInfo>;
-  telegram: { enabled: boolean; connected: boolean };
+  channels: Channels; // chat apps that are on (Telegram, 飞书)
   approvals: Approval[];
   messages: Record<string, Msg[]>;
   activity: Record<string, string | null>;
@@ -24,7 +24,7 @@ export const initialState: State = {
   accounts: [],
   refreshing: false,
   sessions: {},
-  telegram: { enabled: false, connected: false },
+  channels: {},
   approvals: [],
   messages: {},
   activity: {},
@@ -244,7 +244,7 @@ export function reducer(s: State, a: Action): State {
       return {
         ...s,
         sessions: a.data.sessions ?? {},
-        telegram: a.data.telegram ?? s.telegram,
+        channels: a.data.channels ?? s.channels,
         approvals: a.data.approvals ?? [],
       };
     case "accounts":
@@ -312,8 +312,8 @@ function onEvent(s: State, e: any): State {
       return { ...s, approvals: s.approvals.filter((x) => x.id !== e.id) };
     case "accounts":
       return { ...s, accounts: e.accounts };
-    case "telegram":
-      return { ...s, telegram: { ...s.telegram, connected: e.status === "connected" } };
+    case "channel":
+      return { ...s, channels: { ...s.channels, [e.name]: { label: e.label, connected: e.connected } } };
     case "console": {
       const cur = s.sessions[e.key];
       return cur ? { ...s, sessions: { ...s.sessions, [e.key]: { ...cur, console: e.console } } } : s;

@@ -100,6 +100,9 @@ function group(messages: Msg[]): (Msg | Msg[])[] {
   return out;
 }
 
+/** Where a message of yours came from, when it has no label of its own. */
+const VIA: Record<string, string> = { telegram: "Telegram", feishu: "飞书", terminal: "终端", app: "APP" };
+
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const ATTACHMENT = /^\[附件(?:已保存)?：(.+)\]$/;
 
@@ -232,13 +235,13 @@ function Message({ m, onOpen }: { m: Msg; onOpen: (src: string) => void }) {
   }
   if (m.role === "user") {
     const fromAgent = m.via === "lab"; // another role talking to this one
-    const Icon = m.via === "telegram" ? PhoneIcon : MonitorIcon;
+    const Icon = m.via === "telegram" || m.via === "feishu" ? PhoneIcon : MonitorIcon;
     const { body, files } = splitAttachments(m.text);
     return (
       <div className="flex flex-col items-end">
         <div className="mb-1 flex items-center gap-1 text-[10.5px] text-muted">
           {!fromAgent && <Icon className="h-3 w-3" />}
-          {m.label ?? (m.via === "telegram" ? "Telegram" : m.via === "terminal" ? "终端" : "APP")} · {clock(m.ts)}
+          {m.label ?? (VIA[m.via ?? ""] ?? "APP")} · {clock(m.ts)}
         </div>
         {/* amber only for you; other roles' messages stay neutral */}
         {body && (
@@ -497,7 +500,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
            }}>
         {p.messages.length === 0 && (
           <div className="mt-16 text-center text-[13px] text-muted">
-            {isLab ? "这个岗位还没有对话。" : <>这里会显示你和秘书的全部对话，<br />包括从 Telegram 发来的。</>}
+            {isLab ? "这个岗位还没有对话。" : <>这里会显示你和秘书的全部对话，<br />包括从飞书、Telegram 发来的。</>}
           </div>
         )}
         {p.onLoadMore && (

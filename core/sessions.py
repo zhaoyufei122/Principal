@@ -21,7 +21,7 @@ SPECS_PATH = DATA / "sessions.json"
 TRANSCRIPTS = DATA / "transcripts"
 USAGE_DIR = DATA / "usage"
 
-VIA_LABEL = {"telegram": "Telegram", "app": "APP"}
+VIA_LABEL = {"telegram": "Telegram", "feishu": "飞书", "app": "APP"}
 
 # Errors that mean the network or the vendor hiccupped, not that the request was wrong: worth retrying.
 TRANSIENT = re.compile(r"EOF\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Connection (dropped|reset|refused|closed|aborted|error)"
@@ -39,10 +39,10 @@ HANDOFF = ("你马上要离开这个岗位，接下来由{to}接替你的工作�
 @dataclass
 class Item:
     text: str
-    via: str                  # telegram | app | lab
+    via: str                  # telegram | feishu | app | lab
     label: str | None = None  # e.g. "DOA · PI 上报" for via=lab
     chain: tuple[str, ...] = ()  # sessions waiting (lab ask) on this turn, to refuse ask-back deadlocks
-    telegram: bool = False    # deliver this turn's reply to Telegram even though it did not come from there
+    notify: bool = False      # send this turn's reply to your chat app even though it did not come from there
     ts: float = field(default_factory=time.time)
     future: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
@@ -166,10 +166,10 @@ class SessionManager:
 
     # ---- turns ----
     def submit(self, key: str, text: str, via: str, label: str | None = None, *, priority: bool = False,
-               chain: tuple[str, ...] = (), telegram: bool = False) -> asyncio.Future:
+               chain: tuple[str, ...] = (), notify: bool = False) -> asyncio.Future:
         if key not in self.specs:
             raise KeyError(key)
-        item = Item(text, via, label, chain=chain, telegram=telegram)
+        item = Item(text, via, label, chain=chain, notify=notify)
         q = self.queues.setdefault(key, [])
         q.insert(0, item) if priority else q.append(item)  # your direct instructions jump the queue
         self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts,

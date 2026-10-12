@@ -10,7 +10,8 @@ const CLI_NAMES: [string, string][] = [
 /** Settings, and the welcome on first run. Secrets are write-only: the page only learns whether they are set. */
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<Settings | null>(null);
-  const [form, setForm] = useState({ telegram_token: "", telegram_chat_id: "", deepseek_key: "", proxy: "", proxy_start_cmd: "", labs_root: "" });
+  const [form, setForm] = useState({ feishu_app_id: "", feishu_app_secret: "", telegram_token: "", telegram_chat_id: "",
+                                     deepseek_key: "", proxy: "", proxy_start_cmd: "", labs_root: "" });
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -18,7 +19,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     api.settings().then((v) => {
       setS(v);
-      setForm((f) => ({ ...f, telegram_chat_id: v.telegram.admin_chat_id ? String(v.telegram.admin_chat_id) : "",
+      setForm((f) => ({ ...f, feishu_app_id: v.feishu.app_id,
+                        telegram_chat_id: v.telegram.admin_chat_id ? String(v.telegram.admin_chat_id) : "",
                         proxy: v.network.proxy, proxy_start_cmd: v.network.proxy_start_cmd, labs_root: v.labs_root }));
     }).catch((e) => setError(errorText(e)));
   }, []);
@@ -28,7 +30,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     setBusy(true); setError("");
     try {
       setS(await api.saveSettings({ ...form, ...extra }));
-      setForm((f) => ({ ...f, telegram_token: "", deepseek_key: "" }));
+      setForm((f) => ({ ...f, feishu_app_secret: "", telegram_token: "", deepseek_key: "" }));
       setSaved(true);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
@@ -63,7 +65,30 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
         <section className="space-y-2.5">
           <div className="flex items-baseline justify-between">
-            <div className="text-[12px] font-medium text-ink2">Telegram（可选：在手机上和秘书说话）</div>
+            <div className="text-[12px] font-medium text-ink2">飞书（可选：在手机上和秘书说话，国内不用代理）</div>
+            {s?.feishu.secret_set && <button onClick={() => save({ feishu_off: true })} className="text-[11.5px] text-muted hover:text-critical">关掉飞书</button>}
+          </div>
+          <FeishuSteps />
+          <Field label="App ID">
+            <input className={inputCls} value={form.feishu_app_id} onChange={set("feishu_app_id")} placeholder="cli_…" autoComplete="off" />
+          </Field>
+          <Field label="App Secret">
+            <input className={inputCls} type="password" value={form.feishu_app_secret} onChange={set("feishu_app_secret")}
+                   placeholder={s?.feishu.secret_set ? "已设置（留空就不变）" : "和 App ID 在同一页"} autoComplete="off" />
+          </Field>
+          {s?.feishu.secret_set && (
+            <div className="flex items-center gap-1.5 text-[11.5px] text-muted">
+              <span className={`h-1.5 w-1.5 rounded-full ${s.feishu.bound ? "bg-good" : "bg-line"}`} />
+              {s.feishu.bound
+                ? <>已绑定你的飞书账号，机器人只听你的。<button onClick={() => save({ feishu_unbind: true })} className="hover:text-critical">解绑</button></>
+                : "重启 APP 后，在飞书里给机器人发一句话，就会绑定你的账号。"}
+            </div>
+          )}
+        </section>
+
+        <section className="space-y-2.5">
+          <div className="flex items-baseline justify-between">
+            <div className="text-[12px] font-medium text-ink2">Telegram（可选：在手机上和秘书说话，国内要代理）</div>
             {s?.telegram.token_set && <button onClick={() => save({ telegram_off: true })} className="text-[11.5px] text-muted hover:text-critical">关掉 Telegram</button>}
           </div>
           <Field label="Bot token" hint="在 Telegram 里找 @BotFather，发 /newbot 新建一个 bot，把它给的 token 贴在这里。">
@@ -101,5 +126,24 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         {error && <div className="text-[12px] text-critical">{error}</div>}
       </div>
     </Modal>
+  );
+}
+
+/** How to make the Feishu bot, folded until asked for. */
+function FeishuSteps() {
+  return (
+    <details className="group rounded-xl bg-sunken/60 px-3 py-2 text-[11.5px] leading-5 text-ink2 ring-1 ring-line">
+      <summary className="cursor-pointer list-none text-muted hover:text-ink">
+        <span className="inline-block transition-transform group-open:rotate-90">›</span> 怎么创建飞书机器人（约 5 分钟）
+      </summary>
+      <ol className="mt-1.5 list-decimal space-y-1 pl-4">
+        <li>打开 <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer" className="text-accent hover:underline">飞书开放平台</a>，创建「企业自建应用」，名字随意（比如"秘书"）。</li>
+        <li>「添加应用能力」里加上「机器人」。</li>
+        <li>「权限管理」开通：<code>im:message</code>、<code>im:message.p2p_msg:readonly</code>、<code>im:resource</code>。</li>
+        <li>「事件与回调」→ 事件配置：订阅方式选「使用长连接接收事件」，添加事件「接收消息 im.message.receive_v1」。</li>
+        <li>同一页的「回调配置」：也选长连接，添加回调「卡片回传交互 card.action.trigger」（确认按钮要用）。</li>
+        <li>「版本管理与发布」创建版本并发布。然后把「凭证与基础信息」里的 App ID 和 App Secret 填在下面。</li>
+      </ol>
+    </details>
   );
 }

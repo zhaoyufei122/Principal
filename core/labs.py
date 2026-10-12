@@ -611,13 +611,13 @@ class Labs:
                 text += (f"\n\n——\n这个任务带了验收标准：\n{task['criteria']}\n请逐条核对（以实际改动和运行记录为准，不只看它怎么说），"
                          f"然后用 `lab accept {task['id']}` 通过，或 `lab reject {task['id']} \"<原因>\"` 退回。")
             self.sessions.submit(caller, text, via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
-                                 telegram=caller == SECRETARY)
+                                 notify=caller == SECRETARY)
 
     def report(self, caller: str, text: str) -> dict:
         lab, who = self._who(caller)
         if lab is None:
             raise LabError("秘书不需要 report，直接回复用户即可")
-        self.sessions.submit(SECRETARY, text, via="lab", label=f"{who} 上报", telegram=True)
+        self.sessions.submit(SECRETARY, text, via="lab", label=f"{who} 上报", notify=True)
         self.log(lab, {"kind": "report", "from": self._title(caller), "to": "秘书", "text": text})
         return {"text": "已上报给秘书，秘书会转告用户。用户的答复会作为新消息发给你。"}
 
@@ -638,7 +638,7 @@ class Labs:
         except Exception:
             return []
         when = lambda r: time.strftime("%m-%d %H:%M", time.localtime(r.get("ts", 0)))
-        src = {"terminal": "你在终端里说的", "telegram": "来自 Telegram", "app": "来自 APP"}
+        src = {"terminal": "你在终端里说的", "telegram": "来自 Telegram", "feishu": "来自飞书", "app": "来自 APP"}
         out = []
         # the last few instructions, newest first: the newest alone can be "继续吧" with the real task one further back
         asks = [r for r in rows if r.get("role") == "user"][-3:][::-1]

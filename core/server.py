@@ -24,7 +24,7 @@ from core.update import Updates
 from core.labs import LabError, Labs, parse_key
 from core.providers import catalog
 from core.bus import EventBus
-from core.relay import TelegramRelay
+from core.relay import Relay
 from core.sessions import SessionManager
 
 
@@ -34,7 +34,7 @@ class Ctx:
     bus: EventBus
     sessions: SessionManager
     approvals: Approvals
-    relay: TelegramRelay | None
+    relay: Relay
     accounts: Accounts
     labs: Labs
     consoles: Consoles
@@ -128,6 +128,10 @@ class SettingsIn(BaseModel):
     telegram_token: str | None = None
     telegram_chat_id: str | int | None = None
     telegram_off: bool = False
+    feishu_app_id: str | None = None
+    feishu_app_secret: str | None = None
+    feishu_off: bool = False
+    feishu_unbind: bool = False
     deepseek_key: str | None = None
     deepseek_off: bool = False
     proxy: str | None = None
@@ -209,8 +213,8 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.get("/api/state", dependencies=[Depends(auth)])
     async def state():
         return {
-            "telegram": {"enabled": True, "connected": True} if os.environ.get("PRINCIPAL_DEMO") else  # screenshots
-                        {"enabled": ctx.relay is not None, "connected": bool(ctx.relay and ctx.relay.connected)},
+            "channels": {"telegram": {"label": "Telegram", "connected": True}} if os.environ.get("PRINCIPAL_DEMO")
+                        else ctx.relay.status(),  # demo: for screenshots
             "sessions": {k: {**v, "state": ctx.sessions.state.get(k, "idle"), "busy": ctx.sessions.busy(k),
                              "turn_started": ctx.sessions.turn_started.get(k),
                              "by": ctx.sessions.external_by.get(k), "console": ctx.consoles.info(k)}
@@ -241,7 +245,7 @@ def create_app(ctx: Ctx) -> FastAPI:
     async def settings_save(body: SettingsIn):
         from core import settings
         try:
-            return settings.save(body.model_dump(exclude_none=True))
+            return await asyncio.to_thread(settings.save, body.model_dump(exclude_none=True))  # may ask Feishu
         except ValueError as e:
             raise HTTPException(400, str(e))
 
@@ -266,17 +270,20 @@ def create_app(ctx: Ctx) -> FastAPI:
             raise HTTPException(404, "no such pending approval")
         return {"ok": True}
 
-    # ---- Telegram out (bin/lab send / send-photo / send-file) ----
-    @app.post("/api/telegram/send", dependencies=[Depends(auth)])
-    async def tg_send(body: SendIn):
-        if ctx.relay is None:
-            raise HTTPException(503, "Telegram 未启用")
-        if body.kind == "text":
-            await ctx.relay.send_text(body.text)
-        else:
-            if not Path(body.path).is_file():
-                raise HTTPException(400, f"文件不存在：{body.path}")
-            await ctx.relay.send_file(body.path, body.caption, as_photo=body.kind == "photo")
+    # ---- to your chat app (bin/lab send / send-photo / send-file) ----
+    @app.post("/api/channels/send", dependencies=[Depends(auth)])
+    async def channel_send(body: SendIn):
+        if not ctx.relay.channels:
+            raise HTTPException(503, "没有开 Telegram 或飞书（在 APP 的设置里填）")
+        if body.kind != "text" and not Path(body.path).is_file():
+            raise HTTPException(400, f"文件不存在：{body.path}")
+        try:
+            if body.kind == "text":
+                await ctx.relay.send_text(body.text)
+            else:
+                await ctx.relay.send_file(body.path, body.caption, as_photo=body.kind == "photo")
+        except Exception as e:
+            raise HTTPException(502, f"没发出去：{e}")
         return {"ok": True}
 
     # ---- sessions ----

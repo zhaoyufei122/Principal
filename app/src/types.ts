@@ -137,10 +137,14 @@ export type Task = {
 /** A slash command the chat box offers (core/commands.py). */
 export type Command = { name: string; desc: string; kind: "principal" | "cli" | "terminal" };
 
+/** Chat apps the secretary is reachable on (core/relay.py), by name: telegram, feishu. */
+export type Channels = Record<string, { label: string; connected: boolean }>;
+
 /** What the settings page may know (core/settings.py): never the secrets themselves. */
 export type Settings = {
   first_run: boolean;
   telegram: { token_set: boolean; admin_chat_id: number };
+  feishu: { app_id: string; secret_set: boolean; bound: boolean };
   deepseek: { key_set: boolean };
   network: { proxy: string; proxy_start_cmd: string };
   labs_root: string;

@@ -20,7 +20,7 @@
   <img src="docs/images/hero.png" alt="Principal：总部、待你批准的事、和秘书的对话" width="100%">
 </p>
 
-> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app or from Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. MIT licensed; the interface is in Chinese for now.
+> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app, Feishu (飞书) or Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. MIT licensed; the interface is in Chinese for now.
 
 ---
 
@@ -56,7 +56,7 @@ Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、
 
 <img src="docs/images/approval.png" alt="确认卡片：删除文件，等你批准" width="78%">
 
-删除、`sudo`、`git push`、结束进程、启动训练……先在 APP 和 Telegram 上请你确认，10 分钟没回应就按拒绝处理。原始数据可以设成**受保护的文件夹**：操作系统级只读，AI 自己写脚本也删不掉。
+删除、`sudo`、`git push`、结束进程、启动训练……先在 APP 和手机（飞书 / Telegram）上请你确认，10 分钟没回应就按拒绝处理。原始数据可以设成**受保护的文件夹**：操作系统级只读，AI 自己写脚本也删不掉。
 
 <table>
 <tr>
@@ -66,7 +66,7 @@ Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、
 <td valign="top">
 <h3>真正的 CLI，一直开着</h3>
 <p>Claude 或 DeepSeek 担任的秘书和 PI 常开一个<b>真正的 Claude Code</b>，右栏切到"终端"就能直接用：定时任务、后台监控、连接器、<code>/</code> 命令都照常。</p>
-<p>Telegram 和其他岗位发来的消息会打进这个终端，回复照常交回给发消息的人；你自己在终端里打字也行，两边不打架。</p>
+<p>手机和其他岗位发来的消息会打进这个终端，回复照常交回给发消息的人；你自己在终端里打字也行，两边不打架。</p>
 <img src="docs/images/commands.png" alt="输入 / 弹出命令菜单">
 <p>对话框里输入 <code>/</code> 也会像 CLI 一样弹出命令菜单，比如 <code>/usage</code> 看额度。</p>
 </td>
@@ -116,15 +116,31 @@ cd Principal
 
 **第一次打开**：从应用菜单打开 **Principal**（或 `./principal.sh`），会弹出设置，都可以以后在左下角 ⚙ 里改：
 
-- **Telegram**（可选）：想在手机上和秘书说话时填。找 @BotFather 新建 bot 拿 token，问 @userinfobot 拿你的 chat id，只有这个 id 的消息会被理会。
+- **飞书**（可选，国内推荐）：想在手机上和秘书说话时填，不用代理。在[飞书开放平台](https://open.feishu.cn/app)建一个机器人，把 App ID 和 App Secret 填进来，步骤见下面。
+- **Telegram**（可选）：同样是在手机上和秘书说话，国内要代理。找 @BotFather 新建 bot 拿 token，问 @userinfobot 拿你的 chat id，只有这个 id 的消息会被理会。飞书和 Telegram 可以同时开：秘书在哪收到消息就在哪回；主动发的（PI 上报、`lab send`）发到你最近用的那个；要你确认的事两边都发，在哪点都算。
 - **DeepSeek API key**（可选）：想让 DeepSeek 担任岗位时填。
-- **代理**（可选）：连不上 Telegram 或各家 AI 时填，AI 工具也会走这个代理。
+- **代理**（可选）：连不上 Telegram 或各家 AI 时填（飞书始终直连），AI 工具也会走这个代理。
+
+<details>
+<summary><b>飞书机器人怎么建</b>（约 5 分钟，设置页里也有这份步骤）</summary>
+
+1. 打开 [飞书开放平台](https://open.feishu.cn/app)，创建「企业自建应用」，名字随意（比如"秘书"）。个人版飞书也能建，自己就是管理员，不用审核。
+2. 「添加应用能力」里加上「机器人」。
+3. 「权限管理」开通 `im:message`、`im:message.p2p_msg:readonly`、`im:resource`。
+4. 「事件与回调」→ 事件配置：订阅方式选「使用长连接接收事件」，添加「接收消息 im.message.receive_v1」。
+5. 同一页的「回调配置」：也选长连接，添加「卡片回传交互 card.action.trigger」（确认按钮要用）。
+6. 「版本管理与发布」创建版本并发布（可用范围要包含你自己）。
+7. 把「凭证与基础信息」里的 App ID 和 App Secret 填进 Principal 的设置，重启 APP。
+8. 在飞书里搜到这个机器人，给它发一句话：第一个发消息的人会被绑定，以后它只听你的。要换人在设置里解绑。
+
+长连接由 Principal 主动连出去，不需要公网地址；APP 关着的时候发的消息不会被处理。
+</details>
 
 设置存在 `config.json`（只有你的用户能读，不进 git）。秘书说明里你本机的部分（工具、项目在哪）写在 `secretary/local.md`，参考 `secretary/local.example.md`。
 
 ## 用起来
 
-- **和秘书说话**：右栏对话框或 Telegram。秘书能查各实验室的状态、替你派任务、把 PI 的请示报给你。
+- **和秘书说话**：右栏对话框，或手机上的飞书、Telegram。秘书能查各实验室的状态、替你派任务、把 PI 的请示报给你。
 - **建实验室**：总部点"新建实验室"，新建文件夹或导入已有项目；选协作模板（单人、主导 + 复核、主导 + 分工），之后随时加岗位。
 - **接续已有会话**：岗位可以接着你在终端里开过的 Claude Code / Codex 会话干，原来的上下文都在。
 - **岗位之间的命令**：`bin/lab --help`。
@@ -136,7 +152,7 @@ AI 岗位能在你的电脑上执行命令。Principal 做了几层防护，也�
 - **危险命令先请示**：规则在 `core/hooks/guard_rules.json`。它只认得常见命令，挡不住 AI 自己写脚本去删。
 - **受保护的文件夹**：操作系统级只读，挡得住脚本；但同一个用户能把权限改回来，所以防的是误操作，不是恶意。
 - **检查点**：代码改错了能按轮撤销（数据、权重、超过 10 MB 的文件不记）。
-- **授权只看你**：其他岗位说什么都批不了，确认只能由你在 Telegram 或 APP 里点。Codex 岗位在它自己的沙箱里运行。
+- **授权只看你**：其他岗位说什么都批不了，确认只能由你在手机或 APP 里点。Codex 岗位在它自己的沙箱里运行。
 - 后台只监听本机地址，带随机令牌。
 
 ## 更新与反馈
@@ -149,7 +165,7 @@ AI 岗位能在你的电脑上执行命令。Principal 做了几层防护，也�
 ## 开发
 
 ```bash
-.venv/bin/python -m core.main --no-telegram   # 只跑后台，bot 保持安静
+.venv/bin/python -m core.main --no-telegram   # 只跑后台，飞书和 Telegram 都保持安静
 cd app && npm run build                       # 改了界面后重新构建
 ./principal.sh                                # 打开 APP
 ```
@@ -183,7 +199,7 @@ sudo apparmor_parser -r /etc/apparmor.d/principal-electron
 
 | 路径 | 内容 |
 |---|---|
-| `core/` | Python 后台：Telegram 中继、会话、常开终端、实验室、确认、额度 |
+| `core/` | Python 后台：飞书和 Telegram 中继、会话、常开终端、实验室、确认、额度 |
 | `app/` | Electron + React 界面 |
 | `bin/lab` | 给 AI 岗位用的命令行工具 |
 | `secretary/` | 秘书的工作目录：`CLAUDE.base.md` 是共用说明，`local.md` 是你本机的部分 |

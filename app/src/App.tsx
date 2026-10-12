@@ -187,7 +187,7 @@ export default function App() {
                    onBack={() => setView("hq")} onSelect={pickTarget} />
         ) : (
           <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
-              telegram={s.telegram} live={s.live} labs={s.labs} catalog={s.catalog} target={target}
+              channels={s.channels} live={s.live} labs={s.labs} catalog={s.catalog} target={target}
               onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
               onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }}
               onSelect={pickTarget}

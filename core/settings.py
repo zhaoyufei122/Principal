@@ -1,7 +1,7 @@
-"""Settings the APP edits, on first run and later: Telegram, DeepSeek, proxy, where new labs go.
+"""Settings the APP edits, on first run and later: Feishu, Telegram, DeepSeek, proxy, where new labs go.
 
 Stored in config.json (only your user can read it). A fresh install has no config.json: every setting has a
-default, Telegram is simply off. Secrets never go back to the page; it only learns whether they are set.
+default, Feishu and Telegram are simply off. Secrets never go back to the page; it only learns whether they are set.
 """
 
 import os
@@ -42,17 +42,43 @@ def _deepseek(cfg: dict) -> dict | None:
 
 def view() -> dict:
     cfg = load_config()
-    t = cfg.get("telegram") or {}
+    t, fs = cfg.get("telegram") or {}, cfg.get("feishu") or {}
     ds = _deepseek(cfg)
     net = cfg.get("network") or {}
     return {
         "first_run": not CONFIG_PATH.exists(),
         "telegram": {"token_set": bool(t.get("bot_token")), "admin_chat_id": t.get("admin_chat_id") or 0},
+        "feishu": {"app_id": fs.get("app_id", ""), "secret_set": bool(fs.get("app_secret")),
+                   "bound": bool(fs.get("owner_open_id"))},
         "deepseek": {"key_set": bool(ds and Path(ds["key_file"]).expanduser().exists())},
         "network": {"proxy": net.get("proxy", ""), "proxy_start_cmd": net.get("proxy_start_cmd", "")},
         "labs_root": cfg.get("labs_root", "~/Desktop"),
         "clis": {v: installed(v) for v in CLIS},
     }
+
+
+def _feishu(cfg: dict, changes: dict):
+    if changes.get("feishu_off"):
+        cfg.pop("feishu", None)
+        return
+    f = cfg.setdefault("feishu", {})
+    if changes.get("feishu_unbind"):
+        f.pop("owner_open_id", None)
+    app_id = (changes.get("feishu_app_id") or "").strip()
+    secret = (changes.get("feishu_app_secret") or "").strip()
+    if app_id and not re.fullmatch(r"cli_[0-9a-z]{8,}", app_id):
+        raise ValueError("飞书 App ID 的格式不对，应该像 cli_a1b2c3d4e5f6g7h8（在应用的「凭证与基础信息」里）")
+    if app_id or secret:
+        new_id, new_secret = app_id or f.get("app_id", ""), secret or f.get("app_secret", "")
+        if new_id and new_secret:
+            from core.feishu import verify
+            if why := verify(new_id, new_secret):
+                raise ValueError(why)
+        if app_id and app_id != f.get("app_id"):
+            f.pop("owner_open_id", None)  # another bot: whoever writes to it first is bound again
+        f.update({k: v for k, v in (("app_id", new_id), ("app_secret", new_secret)) if v})
+    if not f:
+        cfg.pop("feishu", None)
 
 
 def save(changes: dict) -> dict:
@@ -73,6 +99,7 @@ def save(changes: dict) -> dict:
                 raise ValueError("chat id 是一串数字（可以问 @userinfobot）")
         if not t.get("bot_token") and not t.get("admin_chat_id"):
             cfg.pop("telegram", None)
+    _feishu(cfg, changes)
     if key := (changes.get("deepseek_key") or "").strip():
         if not re.fullmatch(r"sk-[A-Za-z0-9]{20,}", key):
             raise ValueError("DeepSeek API key 应该以 sk- 开头")

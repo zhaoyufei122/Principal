@@ -39,10 +39,10 @@ from core.update import Updates
 from core.config import CORE_INFO, DATA, ROOT, SECRETARY_DIR, load_config, write_json
 from core.labs import Labs
 from core.providers import refresh_agy_models
-from core.relay import SECRETARY, TelegramRelay
+from core.relay import SECRETARY, Relay
 from core.server import Ctx, create_app
 from core.sessions import SessionManager
-from core.telegram import Telegram, http_proxy_from_env
+from core.telegram import Telegram, TelegramChannel, http_proxy_from_env
 
 log = logging.getLogger("core")
 
@@ -180,19 +180,21 @@ async def amain(args):
     labs = Labs(sessions, bus, cfg)
     approvals = Approvals(bus)
     accounts = Accounts(bus, cfg)
-    relay, tg = None, None
-    tcfg = cfg.get("telegram") or {}
-    if not args.no_telegram and tcfg.get("bot_token") and tcfg.get("admin_chat_id"):  # optional: set in the APP
-        tg = Telegram(tcfg["bot_token"])
-        relay = TelegramRelay(tg, int(tcfg["admin_chat_id"]), sessions, approvals, bus)
-        approvals.notifier = relay
+    relay = Relay(sessions, approvals, bus)  # chat apps, each optional: set in the APP
+    approvals.notifier = relay
+    tcfg, fcfg = cfg.get("telegram") or {}, cfg.get("feishu") or {}
+    if not args.no_telegram and tcfg.get("bot_token") and tcfg.get("admin_chat_id"):
+        relay.add(TelegramChannel(Telegram(tcfg["bot_token"]), int(tcfg["admin_chat_id"]), relay))
+    if not args.no_telegram and fcfg.get("app_id") and fcfg.get("app_secret"):
+        from core.feishu import FeishuChannel
+        relay.add(FeishuChannel(fcfg["app_id"], fcfg["app_secret"], fcfg.get("owner_open_id", ""), relay))
 
     token = secrets.token_urlsafe(24)
     port = args.port or free_port()
     write_json(CORE_INFO, {"port": port, "token": token, "pid": os.getpid()})
     os.chmod(CORE_INFO, 0o600)
     print(f"LAB_CORE_READY port={port}", flush=True)  # the APP waits for this line
-    log.info("core listening on 127.0.0.1:%s (telegram %s)", port, "on" if relay else "off")
+    log.info("core listening on 127.0.0.1:%s (chat apps: %s)", port, ", ".join(relay.channels) or "none")
 
     consoles = Consoles(bus, sessions, approvals, adapters)
     consoles.labs = labs
@@ -215,8 +217,7 @@ async def amain(args):
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
             asyncio.create_task(protect.run_forever()), asyncio.create_task(updates.run_forever())]
-    if relay:
-        side.append(asyncio.create_task(relay.run_forever()))
+    side += [asyncio.create_task(ch.run_forever()) for ch in relay.channels.values()]
     if args.exit_with_parent:
         side.append(asyncio.create_task(watch_parent(server)))
     try:
@@ -226,8 +227,7 @@ async def amain(args):
             t.cancel()
         await sessions.shutdown()
         await consoles.shutdown()
-        if tg:
-            await tg.close()
+        await relay.close()
         CORE_INFO.unlink(missing_ok=True)
         log.info("core stopped")
 
@@ -235,7 +235,7 @@ async def amain(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
-    ap.add_argument("--no-telegram", action="store_true", help="UI-only mode, bot stays silent")
+    ap.add_argument("--no-telegram", action="store_true", help="UI-only mode: Telegram and Feishu stay silent")
     ap.add_argument("--exit-with-parent", action="store_true")
     args = ap.parse_args()
     setup_logging()
