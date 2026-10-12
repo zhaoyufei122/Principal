@@ -39,6 +39,24 @@ export function until(ts: number | null): string | null {
   return `${Math.round(s / 86400)} 天后`;
 }
 
+/** When a quota comes back: "1 小时 18 分后重置 · 15:41", "明天 08:00 重置", farther off by date "10-18 周日 22:00 重置". */
+export function resetText(ts: number | null): string | null {
+  if (!ts) return null;
+  const s = ts - Date.now() / 1000;
+  if (s <= 60) return "即将重置";
+  const d = new Date(ts * 1000);
+  const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (s < 3600) return `${Math.ceil(s / 60)} 分钟后重置 · ${hm}`;
+  if (s < 86400) {
+    const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+    return `${h} 小时${m ? ` ${m} 分` : ""}后重置 · ${hm}`;
+  }
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  if (d.toDateString() === tomorrow.toDateString()) return `明天 ${hm} 重置`;
+  const md = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${md} 周${"日一二三四五六"[d.getDay()]} ${hm} 重置`;
+}
+
 export function ago(ts: number | null): string {
   if (!ts) return "未更新";
   const s = Date.now() / 1000 - ts;
