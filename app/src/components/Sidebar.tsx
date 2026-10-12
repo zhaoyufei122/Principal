@@ -97,7 +97,7 @@ export function Sidebar(props: {
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 60_000); return () => clearInterval(t); }, []);
   return (
     <aside className="flex min-h-0 flex-1 flex-col bg-panel">
-      <header className="flex h-16 shrink-0 items-center gap-2.5 px-5">
+      <header className="drag flex h-16 shrink-0 items-center gap-2.5 px-5">
         <img src={logo} className="h-8 w-8" alt="" />
         <div className="leading-tight">
           <div className="text-[15px] font-semibold tracking-tight">Principal</div>

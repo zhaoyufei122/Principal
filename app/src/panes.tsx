@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const KEY = "principal.panes";
-const DEFAULTS = { left: 272, right: 420 };
+const DEFAULTS = { left: 272, right: 440 }; // the right column's header also holds the window buttons
 const LIMITS = { left: [220, 420], right: [320, 760] } as const;
 const CENTER_MIN = 420;
 

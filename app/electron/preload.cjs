@@ -5,4 +5,14 @@ contextBridge.exposeInMainWorld("principal", {
   onCoreExit: (cb) => ipcRenderer.on("core-exit", (_e, code) => cb(code)),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   relaunch: () => ipcRenderer.invoke("relaunch"),
+  win: { // the window buttons the APP draws itself (no system title bar)
+    minimize: () => ipcRenderer.send("win", "minimize"),
+    toggleMaximize: () => ipcRenderer.send("win", "toggle-maximize"),
+    close: () => ipcRenderer.send("win", "close"),
+    onState: (cb) => {
+      const h = (_e, max) => cb(max);
+      ipcRenderer.on("win-state", h);
+      return () => ipcRenderer.removeListener("win-state", h);
+    },
+  },
 });

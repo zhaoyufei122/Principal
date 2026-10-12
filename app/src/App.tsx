@@ -14,6 +14,7 @@ import { UpdateModal, VersionBar } from "./components/Update";
 import { Divider, usePanes } from "./panes";
 import { initialState, reducer } from "./store";
 import { useTheme } from "./theme";
+import { WindowControls } from "./components/WindowControls";
 import type { CoreInfo, Msg, UpdateInfo } from "./types";
 
 const SECRETARY = "secretary";
@@ -180,7 +181,8 @@ export default function App() {
                  footer={<VersionBar info={update} onOpen={() => setUpdateOpen(true)} />} />
       </div>
       <Divider onDrag={panes.dragLeft} onEnd={panes.commit} onReset={panes.resetLeft} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="drag absolute inset-x-0 top-0 z-10 h-6" /> {/* the strip above the page moves the window */}
         {lab ? (
           <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity}
                    rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []} runs={s.labRuns[lab.id] ?? []}
@@ -234,6 +236,7 @@ export default function App() {
     )}
     <TooltipLayer />
     {!splashGone && <Splash leaving={ready} error={coreError} />}
+    <WindowControls />
     </>
   );
 }

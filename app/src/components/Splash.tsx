@@ -14,7 +14,7 @@ function arc(i: number): string {
 
 export function Splash({ leaving = false, error }: { leaving?: boolean; error?: string }) {
   return (
-    <div className={`splash fixed inset-0 z-50 grid place-items-center bg-bg text-ink ${leaving ? "splash-leave" : ""}`}>
+    <div className={`splash drag fixed inset-0 z-50 grid place-items-center bg-bg text-ink ${leaving ? "splash-leave" : ""}`}>
       <div className="flex flex-col items-center">
         <svg viewBox="0 0 100 100" className="h-28 w-28 overflow-visible" aria-hidden="true">
           {SEATS.map((c, i) => (

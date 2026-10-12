@@ -431,27 +431,27 @@ export const ChatPanel = forwardRef<ChatHandle, {
         </div>
       )}
       {lightbox && <Lightbox src={lightbox} onClose={() => setLightbox(null)} />}
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line px-4">
+      <header className="drag flex h-14 shrink-0 items-center gap-2.5 border-b border-line pl-4 pr-[114px]">
         <ProviderIcon provider={VENDOR_ICON[p.session?.provider ?? "claude"] ?? "claude"} />
         <div className="min-w-0 flex-1">
           <Select value={p.sessionKey} title="切换对话对象" onChange={p.onTarget} className="-ml-1.5"
                   buttonClass="rounded-lg px-1.5 py-0.5 text-[14px] font-semibold text-ink hover:bg-sunken"
                   options={p.targets.map((t) => ({ value: t.key, label: t.label, group: t.group }))} />
-          {working && <div className="px-0.5 text-[11px] text-accent">工作中…</div>}
+          {working && <div className="truncate px-0.5 text-[11px] text-accent">工作中…</div>}
           {!working && p.session?.state !== "external" && on.since && (
-            <div className="px-0.5 text-[11px] text-muted" title="一个会话就是坐在这个岗位上的一个人">
+            <div className="truncate px-0.5 text-[11px] text-muted" title="一个会话就是坐在这个岗位上的一个人">
               第 {on.n} 任 · 在岗 {span(Date.now() / 1000 - on.since)}
             </div>
           )}
           {p.session?.state === "external" && (p.session.by === "auto"
-            ? <div className="px-0.5 text-[11px] text-accent">定时任务运行中 · 历史实时同步</div>
-            : <div className="px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>)}
+            ? <div className="truncate px-0.5 text-[11px] text-accent">定时任务运行中 · 历史实时同步</div>
+            : <div className="truncate px-0.5 text-[11px] text-human">你在终端里用它 · 历史实时同步</div>)}
         </div>
         {con?.capable && !p.viewing && (
           <div className="flex shrink-0 rounded-lg bg-sunken p-0.5 text-[12px]">
             {(["chat", "term"] as const).map((t) => (
               <button key={t} onClick={() => setTab(t)}
-                      className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 ${tab === t ? "bg-panel font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}>
+                      className={`flex items-center gap-1.5 rounded-md px-2 py-1 ${tab === t ? "bg-panel font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}>
                 {t === "chat" ? "对话" : "终端"}
                 {t === "term" && (
                   <span title={con.state === "ready" || con.state === "busy" ? "终端常开中" : "终端没开"}

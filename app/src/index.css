@@ -155,3 +155,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 }
 .sa-stage { background-image: radial-gradient(ellipse 62% 52% at 50% 58%, rgb(167 139 250 / 0.14), transparent 72%); }
 .dark .sa-stage { background-image: radial-gradient(ellipse 62% 52% at 50% 58%, rgb(167 139 250 / 0.12), transparent 72%); }
+
+/* No system title bar: these areas move the window (Electron), anything clickable inside them still clicks */
+.drag { -webkit-app-region: drag; }
+.drag button, .drag a, .drag input, .drag select, .drag textarea, .drag [role="button"],
+.drag .fixed, .drag .absolute, .drag [style*="fixed"] { -webkit-app-region: no-drag; } /* menus and their click-away layers */

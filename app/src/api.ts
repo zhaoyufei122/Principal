@@ -7,6 +7,7 @@ declare global {
       onCoreExit: (cb: (code: number) => void) => void;
       pickFolder: () => Promise<string | null>;
       relaunch: () => Promise<void>;
+      win?: { minimize: () => void; toggleMaximize: () => void; close: () => void; onState: (cb: (maximized: boolean) => void) => () => void };
     };
   }
 }

@@ -88,6 +88,7 @@ function createWindow() {
     icon: path.join(__dirname, "..", "build", "icon.png"),
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0D0F12" : "#F6F5F2",
     autoHideMenuBar: true,
+    frame: false, // no system title bar: the APP draws its own window buttons (WindowControls.tsx)
     show: false, // shown on ready-to-show, so there is no blank flash before the startup animation
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false,
                       backgroundThrottling: !SCREENSHOT }, // screenshots of a hidden window still need real-time animation
@@ -96,6 +97,9 @@ function createWindow() {
   win.on("close", (e) => {
     if (!quitting && tray) { e.preventDefault(); win.hide(); }
   });
+  const state = () => win.webContents.send("win-state", win.isMaximized());
+  win.on("maximize", state);
+  win.on("unmaximize", state);
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
   if (DEV_URL) win.loadURL(DEV_URL);
   // PRINCIPAL_PAGE=avatar.html opens the secretary's preview page instead of the APP (needs no core)
@@ -173,6 +177,12 @@ function createTray() {
 }
 
 ipcMain.handle("core-info", () => coreReady);
+ipcMain.on("win", (_e, action) => {
+  if (!win) return;
+  if (action === "minimize") win.minimize();
+  else if (action === "toggle-maximize") win.isMaximized() ? win.unmaximize() : win.maximize();
+  else if (action === "close") win.close(); // hides to the tray, like the old close button
+});
 ipcMain.handle("relaunch", () => { app.relaunch(); app.quit(); }); // settings and updates take effect on a fresh start
 ipcMain.handle("pick-folder", async () => {
   const r = await dialog.showOpenDialog(win, { title: "选择项目文件夹", defaultPath: path.join(app.getPath("home"), "Desktop"),
