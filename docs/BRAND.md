@@ -1,6 +1,6 @@
 # 品牌（暂定）
 
-> 2026-10-11 暂定，不合适再换。
+> 2026-10-11 暂定，不合适再换。名称、Logo 和秘书形象可以怎么用，见 [TRADEMARKS.md](TRADEMARKS.md)。
 
 | 项目 | 内容 |
 |---|---|
@@ -22,9 +22,13 @@
 
 ## Logo
 
-正式版：`assets/brand/principal-logo-1254.png`（透明底，GPT Image 生成，2026-10-11）。各尺寸在 `assets/brand/principal-<尺寸>.png`。
+正式版：`assets/brand/principal-logo-1254.png`（透明底，GPT Image 生成，2026-10-11；文件里有 C2PA 来源记录）。各尺寸在 `assets/brand/principal-<尺寸>.png`。
 
 五个座位的颜色（顺时针，从右上开始）：蓝 `#327EFB`、青 `#01B8DD`、绿 `#0CB888`、紫 `#8652FA`、粉 `#FB4698`；你的圆点：琥珀 `#FD9C00`，带光晕。
+
+## 秘书形象
+
+Principal Secretary：八种状态图和各家模型的 AI Core，2026-10-12 用 ChatGPT（gpt-image）生成，原图在 `assets/secretary/source/`（不进 git），界面用的是 `tools/secretary_assets.py` 处理后的 `app/src/assets/secretary/`。AI Core 上画的是各家 AI 的标志，属于各公司的商标，见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 ## Logo 第一版提示词（存档）
 

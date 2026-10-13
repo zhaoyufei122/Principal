@@ -11,8 +11,8 @@
 
 <p align="center">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-555">
-  <img alt="MIT" src="https://img.shields.io/badge/license-MIT-2ea44f">
-  <img alt="v0.5.0" src="https://img.shields.io/badge/version-0.5.0-3b82f6">
+  <img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-2ea44f">
+  <img alt="v0.5.0 alpha" src="https://img.shields.io/badge/version-0.5.0%20alpha-3b82f6">
   <img alt="Claude · Codex · Gemini · Kimi · DeepSeek" src="https://img.shields.io/badge/agents-Claude%20·%20Codex%20·%20Gemini%20·%20Kimi%20·%20DeepSeek-f59e0b">
 </p>
 
@@ -20,7 +20,7 @@
   <img src="docs/images/hero.png" alt="Principal：总部、待你批准的事、和秘书的对话" width="100%">
 </p>
 
-> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app, Feishu (飞书) or Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. MIT licensed; the interface is in Chinese for now.
+> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app, Feishu (飞书) or Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. Created and led by Yufei Zhao; licensed under AGPL-3.0-only. Version 0.5.0 alpha, Linux only, under active development; the interface is in Chinese for now.
 
 ---
 
@@ -209,6 +209,37 @@ sudo apparmor_parser -r /etc/apparmor.d/principal-electron
 | `data/` | 运行数据，不进 git |
 </details>
 
-## 许可与商标
+## 项目
 
-代码以 [MIT](LICENSE) 许可发布。界面里的 Claude、ChatGPT、Gemini、Kimi、DeepSeek 图标是各公司的商标，只用来标明是哪家的工具。截图里的额度、项目和对话都是演示数据。
+**Principal** — One principal. Many agents.
+
+Created and led by Yufei Zhao ([@zhaoyufei122](https://github.com/zhaoyufei122)).
+
+Principal is an independently initiated, AI-assisted software project developed and maintained under the direction of Yufei Zhao. Contributions from other developers are acknowledged according to their actual contributions.
+
+Licensed under AGPL-3.0-only.
+
+Principal 由 Yufei Zhao 发起和主持，在 AI 编程工具的协助下开发和维护。其他开发者的贡献按实际贡献署名。
+
+当前版本 **v0.5.0 Alpha**：目前只正式支持 Linux，仍在积极开发中，功能和界面还会变化。想参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 许可
+
+Copyright (C) 2026 Yufei Zhao
+
+Principal 的代码以 **GNU Affero General Public License v3.0 only**（SPDX：`AGPL-3.0-only`）发布，全文见 [LICENSE](LICENSE)。只适用第 3 版，不包括"或任何更新的版本"。
+
+下面是通俗的说明，一切以 LICENSE 原文为准：
+
+- 任何人都可以使用、研究、修改和再分发 Principal，**包括用于商业目的**。AGPL 不禁止商业使用。
+- 分发 Principal 或它的修改版时，必须以同样的 AGPL-3.0-only 许可提供完整的对应源码，并保留版权和许可声明，不能把它变成闭源软件再分发。
+- 修改版通过网络让别人与它交互时，也要向这些用户提供修改版的源码（AGPL 第 13 条）。
+- 本软件不提供任何担保（AGPL 第 15、16 条）。
+
+如果你希望在 AGPL 以外的条款下使用 Principal（比如集成进闭源产品），可以通过 GitHub [@zhaoyufei122](https://github.com/zhaoyufei122) 联系维护者，商量单独的商业许可。目前没有现成的商业许可。
+
+## 名称、Logo 和第三方内容
+
+- 代码许可不包括 "Principal" 名称、Logo 和秘书形象的使用权。可以怎么用、修改版（fork）要注意什么，见 [docs/TRADEMARKS.md](docs/TRADEMARKS.md)。
+- 界面里的 Claude、ChatGPT、Gemini、Kimi、DeepSeek 图标是各公司的商标，只用来标明是哪家的工具；Principal 与这些公司没有隶属或背书关系。第三方素材和依赖的来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，它们不随本项目改为 AGPL。
+- 截图里的额度、项目和对话都是演示数据。

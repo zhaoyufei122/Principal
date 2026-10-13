@@ -82,7 +82,14 @@ export function UpdateModal({ info, onClose, onChecked }: { info: UpdateInfo | n
         )}
         {busy === "apply" && <div className="text-accent">正在更新，请不要关闭 APP…</div>}
         {error && <div className="whitespace-pre-wrap rounded-lg bg-critical/10 px-3 py-2 text-critical">{error}</div>}
-        {info?.repo && <a href={info.repo} target="_blank" rel="noreferrer" className="text-[11.5px] text-accent hover:underline">在 GitHub 上看这个项目</a>}
+        {/* the legal notices an interactive program shows (AGPL section 5(d)): copyright, license, no warranty, source */}
+        <div className="border-t border-line pt-2.5 text-[11px] leading-5 text-muted">
+          Principal · Copyright © 2026 Yufei Zhao<br />
+          以 {info?.repo
+            ? <a href={`${info.repo}/blob/main/LICENSE`} target="_blank" rel="noreferrer" className="text-accent hover:underline">AGPL-3.0-only</a>
+            : "AGPL-3.0-only"} 许可发布，不提供任何担保。
+          {info?.repo && <> · <a href={info.repo} target="_blank" rel="noreferrer" className="text-accent hover:underline">源码（GitHub）</a></>}
+        </div>
       </div>
     </Modal>
   );
