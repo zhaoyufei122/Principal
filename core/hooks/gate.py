@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
-from guard import ask_core, matches  # noqa: E402  (same rules, same approval endpoint)
+from guard import ask_core, matches, own_dir  # noqa: E402  (same rules, same approval endpoint)
 
 
 def real_program(name: str, gate_dir: str) -> str | None:
@@ -34,7 +34,7 @@ def main():
     if target is None:
         sys.exit(f"{name}: command not found")
     command = shlex.join([name, *sys.argv[1:]])
-    hits = matches(command) if os.environ.get("LAB_SESSION_KEY") else []
+    hits = matches(command, os.getcwd(), own_dir()) if os.environ.get("LAB_SESSION_KEY") else []
     if hits:
         label = "、".join(hits)
         try:

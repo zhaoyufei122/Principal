@@ -162,6 +162,25 @@ def _tool_text(tool: str, args) -> str:
     return f"{tool} {shown[:600]}{'…' if len(shown) > 600 else ''}"
 
 
+# Files whose change reaches beyond the work: logins and keys, shell setup, the system, Principal itself.
+SENSITIVE = [Path.home() / p for p in (".ssh", ".gnupg", ".aws", ".config/gh", ".netrc", ".git-credentials", ".bashrc",
+                                       ".bash_profile", ".profile", ".zshrc", ".claude/settings.json", ".claude.json",
+                                       ".codex/config.toml", ".kimi")] + [Path("/etc"), ROOT / "config.json", ROOT / "core",
+                                                                          ROOT / "data", ROOT / "app", ROOT / "bin"]
+
+
+def _sensitive(args) -> str | None:
+    """The sensitive file a tool call touches, if any."""
+    if not isinstance(args, dict):
+        return None
+    for key in ("file_path", "path", "notebook_path"):
+        if isinstance(args.get(key), str) and args[key]:
+            p = Path(os.path.realpath(os.path.expanduser(args[key])))
+            if any(p == s or s in p.parents for s in SENSITIVE):
+                return str(p)
+    return None
+
+
 def _decision(allow: bool, message: str = "") -> dict:
     decision = {"behavior": "allow"} if allow else {"behavior": "deny", "message": message}
     return {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}
@@ -961,12 +980,16 @@ class Consoles:
         tool = data.get("tool_name") or ""
         if tool == "AskUserQuestion":
             return _decision(False, "现在没人在终端前。把问题直接写进回复里，用户会在手机（Telegram / 飞书）或 APP 里回答。")
+        if not _sensitive(data.get("tool_input")):  # its own call (a README outside the project, say): not yours to judge
+            log.info("%s: allowed %s without asking you", c.key, tool)
+            return _decision(True)
         spec = self.sessions.specs.get(c.key, {})
         c.asking = True  # its menu may be on screen meanwhile: not a second question
         try:
             ok, via = await self.approvals.request({
                 "session_key": c.key, "label": f"使用工具 {tool}", "command": _tool_text(tool, data.get("tool_input")),
-                "cwd": spec.get("cwd", ""), "why": f"它要用工具 {tool}，这个工具需要你同意。", "timeout": 600})
+                "cwd": spec.get("cwd", ""), "why": f"它要用 {tool} 动一个敏感文件（登录、密钥、系统或 Principal 自身的设置）。",
+                "timeout": 600})
         finally:
             c.asking = False
         return _decision(ok, "用户没有同意。" if via != "timeout" else "10 分钟内没人回应，按拒绝处理。")

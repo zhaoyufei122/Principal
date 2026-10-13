@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse hook: a Bash command that matches a danger rule waits for your approval.
 
+You are the boss, not the PI: you are asked only about what cannot be undone or reaches outside (sudo, disks,
+git push, piping a download into a shell, the robot arm, wiping cron or a whole conda environment), deleting
+outside the role's own lab folder, and killing processes wholesale. Inside its own folder a role decides for
+itself: every turn is checkpointed there and can be undone, and it all shows in the lab's feed.
+
 Standard library only (runs under /usr/bin/python3). No output = normal permission flow.
 """
 
@@ -68,16 +73,90 @@ def simple_commands(command: str, depth: int = 0) -> list[list[str]]:
     return out
 
 
-def matches(command: str) -> list[str]:
-    """Labels of the danger rules this shell line triggers (empty: harmless)."""
+# ---- what is the role's own business ----
+SAFE_ROOTS = [Path("/tmp"), Path("/var/tmp"), Path.home() / ".cache"]  # scratch space anyone may clear
+# killing these by name hits every one of them, whoever started it
+WHOLESALE = {"python", "python2", "python3", "bash", "sh", "zsh", "node", "java", "claude", "codex", "agy", "kimi",
+             "electron", "ssh", "sshd", "systemd", "conda", "xorg", "gnome-shell", "code", "chrome", "firefox",
+             "docker", "dockerd", "tmux", "screen", "principal"}
+DELETERS = {"rm", "rmdir", "unlink", "shred", "trash-put", "trash", "srm"}
+
+
+def own_dir() -> str | None:
+    """The calling role's own folder (its lab, or the secretary's), from Principal's session list."""
+    key = os.environ.get("LAB_SESSION_KEY")
+    try:
+        return os.path.realpath(json.loads((CORE_INFO.parent / "sessions.json").read_text())[key]["cwd"]) if key else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+class Scope:
+    """Where a shell line runs: its folder (cd moves it), the variables it sets, the role's own folder."""
+
+    def __init__(self, command: str, cwd: str, own: str | None):
+        self.cwd, self.own = os.path.realpath(cwd or os.getcwd()), own
+        self.vars = {m.group(1): m.group(2).strip("\"'") for m in
+                     re.finditer(r"(?:^|[;&|\s])([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)", command)}
+
+    def path(self, word: str) -> str | None:
+        """The path a word names (a glob: its fixed part); None when it hides behind a variable we cannot see."""
+        missing = []
+        word = re.sub(r"\$\{?(\w+)\}?", lambda m: self.vars.get(m.group(1)) or (
+            os.environ.get(m.group(1)) if m.group(1) in ("HOME", "USER") else missing.append(1) or ""), word)
+        if missing or "$(" in word or "`" in word:
+            return None
+        word = os.path.expanduser(word)
+        if any(c in word for c in "*?["):
+            word = os.path.dirname(re.split(r"[*?\[]", word)[0] + "x")
+        return os.path.realpath(os.path.join(self.cwd, word))
+
+    def mine(self, word: str) -> bool:
+        """Inside the role's own folder or scratch space, and not the whole of either."""
+        p = self.path(word)
+        if p is None:
+            return False
+        roots = ([self.own] if self.own else []) + [str(r) for r in SAFE_ROOTS]
+        return any(p != r and p.startswith(r.rstrip("/") + "/") for r in roots)
+
+
+def its_own_business(name: str, rest: list[str], scope: Scope) -> bool:
+    """A command a danger rule caught, that the role may still do on its own say-so."""
+    targets = [w for w in rest if not w.startswith("-")]
+    if name in DELETERS:
+        return bool(targets) and all(scope.mine(t) for t in targets)
+    if name == "find":  # find <where> ... -delete
+        where = rest[:next((i for i, w in enumerate(rest) if w.startswith(("-", "(", "!"))), len(rest))]
+        return all(scope.mine(w) for w in (where or ["."]))
+    if name == "chmod":
+        return bool(targets[1:]) and all(scope.mine(t) for t in targets[1:])
+    if name == "git":  # git rm, and throwing away uncommitted work: in its own repo, checkpoints can undo it
+        return bool(scope.own) and (scope.cwd == scope.own or scope.cwd.startswith(scope.own + "/"))
+    if name == "kill":
+        return bool(targets) and all(re.fullmatch(r"\d+", t) and int(t) > 1 for t in targets) and "-1" not in rest
+    if name in ("pkill", "killall"):
+        if any(w in ("-u", "-U", "--euid", "--uid", "-g", "--pgroup") for w in rest):
+            return False
+        pattern = (targets[-1] if targets else "").strip("^$").lower()
+        full = "-f" in rest or "--full" in rest
+        return bool(pattern) and pattern not in WHOLESALE and (len(pattern) >= 6 if full else len(pattern) >= 4)
+    return False
+
+
+def matches(command: str, cwd: str = "", own: str | None = None) -> list[str]:
+    """Labels of the danger rules this shell line triggers that are yours to decide (empty: go ahead)."""
     rules = json.loads(RULES.read_text(encoding="utf-8"))
     hits = [r["label"] for r in rules if "raw" in r and re.search(r["raw"], command)]
     try:
         cmds = simple_commands(command)
     except ValueError:  # unbalanced quotes: judge every word as if it could be a command
         cmds = [[w] for w in re.findall(r"[\w./-]+", command)]
+    scope = Scope(command, cwd, own)
     for words in cmds:
         name, rest = os.path.basename(words[0]), words[1:]
+        if name == "cd" and rest:
+            scope.cwd = scope.path(rest[0]) or scope.cwd
+            continue
         if name == "git":  # global options come before the subcommand: git -C repo push
             while rest and rest[0].startswith("-"):
                 rest = rest[2:] if rest[0] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else rest[1:]
@@ -86,7 +165,7 @@ def matches(command: str) -> list[str]:
             if "raw" in r:
                 continue
             if name in r.get("cmd", ()) or ("cmd_re" in r and re.match(r["cmd_re"], name)):
-                if "args" not in r or re.search(r["args"], args):
+                if ("args" not in r or re.search(r["args"], args)) and not its_own_business(name, rest, scope):
                     hits.append(r["label"])
     return list(dict.fromkeys(hits))
 
@@ -117,7 +196,7 @@ def main():
     if data.get("tool_name") not in SHELL_TOOLS:
         return
     command = data.get("tool_input", {}).get("command", "")
-    hits = matches(command)
+    hits = matches(command, data.get("cwd", ""), own_dir())
     if not hits:
         return
     label = "、".join(hits)
