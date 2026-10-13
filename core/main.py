@@ -178,6 +178,9 @@ async def amain(args):
                     cwd=str(SECRETARY_DIR), permission="write", add_dirs=[str(ROOT)])
 
     labs = Labs(sessions, bus, cfg)
+    from core.resources import Resources
+    resources = Resources(bus, labs, sessions)
+    labs.resources = resources
     approvals = Approvals(bus)
     accounts = Accounts(bus, cfg)
     relay = Relay(sessions, approvals, bus)  # chat apps, each optional: set in the APP
@@ -203,8 +206,9 @@ async def amain(args):
     sessions.checkpoints = Checkpoints(labs)
     protect = Protect(labs)
     labs.approvals = approvals
+    resources.approvals = approvals
     server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs,
-                                                       Commands(sessions, accounts, labs), updates)),
+                                                       Commands(sessions, accounts, labs), updates, resources)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()
@@ -216,7 +220,8 @@ async def amain(args):
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
-            asyncio.create_task(protect.run_forever()), asyncio.create_task(updates.run_forever())]
+            asyncio.create_task(protect.run_forever()), asyncio.create_task(updates.run_forever()),
+            asyncio.create_task(resources.run_forever())]
     side += [asyncio.create_task(ch.run_forever()) for ch in relay.channels.values()]
     if relay.channels:
         side.append(asyncio.create_task(relay.watch()))

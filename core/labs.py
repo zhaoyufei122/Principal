@@ -125,6 +125,7 @@ class Labs:
         self.runs = None       # core.runs.Runs, set in main
         self.protect = None    # core.protect.Protect, set in main
         self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
+        self.resources = None  # core.resources.Resources, set in main (lab status lists them)
         sessions.on_external.append(self.external_turn)
         for entry in read_json(REGISTRY, {"labs": []})["labs"]:
             lab = read_json(Path(entry["path"]) / ".lab/lab.json", None)
@@ -296,6 +297,9 @@ class Labs:
         if role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
                          '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。'
+                         '总部的设备（服务器、本机、树莓派、相机、机械臂……）各实验室共用，用 `lab res` 看和用：'
+                         '在共用的服务器或本机上开训练前先 `lab res use <资源> "<用途>" --heavy`，被占用就会排队、轮到你时通知你，'
+                         '不要硬上；用完 `lab res done <资源>`。`lab res --help` 看全部用法。'
                          '找本实验室的成员（包括复核）只用 `lab` 命令，不要自己用 codex、claude 等命令去 resume 成员的会话：'
                          '那样这次沟通不会记进动态、排不上队，两边同时写一个会话还会冲突。`lab ask` 用的就是对方一直延续的那个会话。')
             if role["kind"] != "reviewer":
@@ -702,6 +706,8 @@ class Labs:
             for r in (self.runs.listing(l["id"]) if self.runs else []):
                 if r["status"] == "running":
                     out.append(f"  运行 #{r['id']} 进行中：{r['name']}（{r['by_label']}）")
+        if self.resources is not None:
+            out += ["", "# 资源（各实验室共用）", self.resources.summary()]
         out.append("\n（每个岗位在做什么，以上面这些指示的原话为准：最近一条如果只是\"继续\"之类，任务在更早的指示里。"
                    "转述时不要换成别的事，也不要补充没写的内容；更细的进展用 lab ask 问它。）")
         return {"text": "\n".join(out)}

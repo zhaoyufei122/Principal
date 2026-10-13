@@ -1,5 +1,5 @@
 import { trackPhase, type PhaseTrack } from "./secretary";
-import type { Account, Approval, Catalog, Channels, Lab, LabRow, Msg, Run, SessionInfo, Task } from "./types";
+import type { Account, Approval, Catalog, Channels, Lab, LabRow, Msg, Resource, Run, SessionInfo, Task } from "./types";
 
 export type State = {
   accounts: Account[];
@@ -18,6 +18,7 @@ export type State = {
   turns: Record<string, Live>; // the turn in progress per session, built from streamed events
   phase: Record<string, PhaseTrack>;                     // what the running turn is doing, by kind (secretary.ts)
   turnEnd: Record<string, { role: string; ts: number }>; // how each session's last turn ended, and when
+  resources: Resource[];                                 // the company's equipment (core/resources.py)
 };
 
 /** The running turn: thinking, text and tool steps in order, with stream block index -> step. */
@@ -40,6 +41,7 @@ export const initialState: State = {
   turns: {},
   phase: {},
   turnEnd: {},
+  resources: [],
 };
 
 export type Action =
@@ -49,6 +51,7 @@ export type Action =
   | { type: "history"; key: string; rows: Msg[] }
   | { type: "live"; value: boolean }
   | { type: "labs"; labs: Lab[] }
+  | { type: "resources"; resources: Resource[] }
   | { type: "catalog"; catalog: Catalog }
   | { type: "labRows"; lab: string; rows: LabRow[] }
   | { type: "labTasks"; lab: string; tasks: Task[] }
@@ -270,6 +273,8 @@ export function reducer(s: State, a: Action): State {
     }
     case "live":
       return { ...s, live: a.value };
+    case "resources":
+      return { ...s, resources: a.resources };
     case "labs":
       return { ...s, labs: a.labs };
     case "catalog":
@@ -305,6 +310,8 @@ function onEvent(s: State, e: any): State {
         turns: e.state === "working" ? { ...s.turns, [e.key]: { steps: [], idx: {}, started: e.started ?? e.ts } } : s.turns,
       };
     }
+    case "resources":
+      return { ...s, resources: e.resources };
     case "labs":
       return { ...s, labs: e.labs };
     case "lab_event":

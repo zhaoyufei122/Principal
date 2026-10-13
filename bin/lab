@@ -23,6 +23,19 @@
 
   <成员> 在实验室内写成员代号（如 pi、reviewer）；秘书写成 <实验室>/<成员>（如 smolvla/pi）。
 
+资源（总部的设备：本机、服务器、树莓派、相机、机械臂……各实验室共用）
+  lab res                          所有资源：在不在线、有什么、谁在用、谁在排队
+  lab res use <资源> "<用途>" [--heavy]
+                                   要用它。训练这种占满机器的加 --heavy（同一时间只给一个人）；
+                                   相机、机械臂本来就是独占的。被占用就排队，轮到你时会通知你
+  lab res done <资源>               用完释放（也会取消你的排队）
+  lab res run <资源> "<命令>" [--timeout 秒]
+                                   在那台设备上跑一条短命令，默认最多 2 分钟（长任务用 lab run 加 ssh）
+  lab res get <资源> <远端路径> [本地路径]    拷下来（不写本地路径就放到 data/inbox）
+  lab res put <资源> <本地路径> <远端路径>    传上去
+  lab res photo <资源>              用它（或它插着的设备）的摄像头拍一张，给出本地路径
+  lab res priority <实验室> 高|普通|低       （秘书）实验室用资源的先后：排队时高的在前
+
 发到用户手机（用户最近用的 Telegram 或飞书）
   lab send "<文字>"
   lab send-photo <路径> ["说明"]
@@ -107,6 +120,42 @@ def main(argv: list[str]):
     elif cmd in ("report", "note"):
         need(args, 1, f'lab {cmd} "<内容>"')
         lab(cmd, text=" ".join(args))
+    elif cmd == "res":
+        what, rest = (args[0], args[1:]) if args else ("", [])
+        heavy = "--heavy" in rest
+        rest = [a for a in rest if a != "--heavy"]
+        timeout = 120
+        if "--timeout" in rest[:-1]:
+            i = rest.index("--timeout")
+            timeout, rest = int(rest[i + 1]), rest[:i] + rest[i + 2:]
+        if what in ("", "list", "ls"):
+            lab("res")
+        elif what in ("-h", "--help", "help"):
+            print(__doc__.strip())
+        elif what == "use":
+            need(rest, 1, 'lab res use <资源> "<用途>" [--heavy]')
+            lab("res-use", target=rest[0], text=" ".join(rest[1:]), heavy=heavy)
+        elif what == "done":
+            need(rest, 1, "lab res done <资源>")
+            lab("res-done", target=rest[0])
+        elif what == "run":
+            need(rest, 2, 'lab res run <资源> "<命令>"')
+            lab("res-run", timeout=min(timeout, 600) + 30, target=rest[0], text=" ".join(rest[1:]), lines=timeout)
+        elif what == "get":
+            need(rest, 2, "lab res get <资源> <远端路径> [本地路径]")
+            dest = str(Path(rest[2]).expanduser().resolve()) if len(rest) > 2 else ""
+            lab("res-get", timeout=1900, target=rest[0], path=rest[1], dest=dest)
+        elif what == "put":
+            need(rest, 3, "lab res put <资源> <本地路径> <远端路径>")
+            lab("res-put", timeout=1900, target=rest[0], path=str(Path(rest[1]).expanduser().resolve()), dest=rest[2])
+        elif what == "photo":
+            need(rest, 1, "lab res photo <资源>")
+            lab("res-photo", timeout=200, target=rest[0])
+        elif what == "priority":
+            need(rest, 2, "lab res priority <实验室> 高|普通|低")
+            lab("res-priority", target=rest[0], text=rest[1])
+        else:
+            sys.exit(f"没有 lab res {what}。lab res --help 看用法。")
     elif cmd == "send" and args:
         post("/api/channels/send", {"kind": "text", "text": " ".join(args), "caller": CALLER})
         print("已发送")

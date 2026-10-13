@@ -1,4 +1,4 @@
-import type { About, Account, Catalog, Command, CoreInfo, Lab, LabRow, Msg, Role, Run, Settings, Task, UpdateInfo } from "./types";
+import type { About, Account, Catalog, Command, CoreInfo, Lab, LabRow, Msg, Resource, Role, Run, Settings, Task, UpdateInfo } from "./types";
 
 declare global {
   interface Window {
@@ -58,6 +58,12 @@ export const api = {
   switchVendor: (key: string, body: { provider: string; model: string; effort: string; handoff: boolean }) =>
     req<{ ok: boolean; handoff: boolean }>("POST", `/api/sessions/${encodeURIComponent(key)}/switch`, body),
   labOrder: (ids: string[]) => req("POST", "/api/labs/order", { ids }),
+  resources: () => req<{ resources: Resource[]; kinds: Record<string, string>; keys: string[] }>("GET", "/api/resources"),
+  saveResource: (body: Record<string, unknown>) => req<Resource>("POST", "/api/resources", body),
+  removeResource: (id: string) => req("DELETE", `/api/resources/${id}`),
+  checkResources: (id?: string) => req<{ resources: Resource[] }>("POST", `/api/resources/check${id ? `?rid=${id}` : ""}`),
+  releaseResource: (id: string) => req("POST", `/api/resources/${id}/release`),
+  resourceHistory: (id: string) => req<{ ts: number; who: string; what: string; detail: string }[]>("GET", `/api/resources/${id}/history`),
   providers: () => req<Catalog>("GET", "/api/providers"),
   labs: () => req<Lab[]>("GET", "/api/labs"),
   createLab: (body: { name: string; mode: "new" | "import"; path?: string; template: string; pi: { provider: string; model: string; effort: string } }) =>

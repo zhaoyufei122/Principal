@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { Approval, Catalog, Channels, Lab, Msg, SessionInfo } from "../types";
+import type { Approval, Catalog, Channels, Lab, Msg, Resource, SessionInfo } from "../types";
+import { ResourcesSection } from "./Resources";
 import { CORE_OF, STATE_LABEL, useSecretaryState, type PhaseTrack, type SecState } from "../secretary";
 import { AvatarPreview } from "./AvatarPreview";
 import { SecretaryAvatar } from "./SecretaryAvatar";
@@ -109,6 +110,7 @@ export function HQ(props: {
   live: boolean;
   phase: Record<string, PhaseTrack>;
   turnEnd: Record<string, { role: string; ts: number }>;
+  resources: Resource[];
   labs: Lab[];
   catalog: Catalog;
   target: string;
@@ -196,6 +198,8 @@ export function HQ(props: {
           {creating && <CreateLabModal catalog={props.catalog} onClose={() => setCreating(false)}
                                        onCreated={(l) => { setCreating(false); props.onOpenLab(l.id); }} />}
         </section>
+
+        <ResourcesSection resources={props.resources} />
       </div>
     </main>
   );

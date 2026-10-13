@@ -156,3 +156,18 @@ export type UpdateInfo = {
   current: string; latest: string; newer: boolean; notes: string; repo: string | null; error: string | null; tag?: string;
 };
 export type About = { version: string; repo: string | null; system: string; clis: Record<string, string>; warnings: string[] };
+
+/** The company's equipment (core/resources.py): shared by every lab. */
+export type ResourceFacts = {
+  hostname: string; os: string; arch: string; uptime: number; load: number; cpus: number;
+  mem_total: number; mem_free: number; disk_total: number; disk_free: number;
+  gpus: { name: string; mem_used: number; mem_total: number; util: number }[];
+  cameras: { dev: string; name: string }[]; csi: boolean; serial: string[]; tools: string[];
+};
+export type Lease = { id?: string; res: string; holder: string; who: string; lab: string | null; purpose: string; heavy: boolean; since: number };
+export type Resource = {
+  id: string; name: string; kind: string; kind_label: string; note?: string; parent?: string | null; exclusive: boolean;
+  ssh?: { host: string; user: string; port: number; key: string } | null;
+  status?: { online: boolean; checked: number; error: string | null; facts: ResourceFacts | null } | null;
+  leases: Lease[]; queue: Lease[]; photo_ready: boolean; photo?: string;
+};

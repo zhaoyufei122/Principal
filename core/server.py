@@ -42,6 +42,7 @@ class Ctx:
     runs: Runs
     commands: Commands
     updates: Updates
+    resources: object = None  # core.resources.Resources
 
 
 class ApprovalIn(BaseModel):
@@ -185,6 +186,9 @@ class LabCmd(BaseModel):
     run: int = 0        # lab run-log / run-stop
     lines: int = 60
     check: str = ""     # lab assign --check: what the result must satisfy
+    heavy: bool = False # lab res use --heavy: training that fills the machine
+    path: str = ""      # lab res get / put
+    dest: str = ""
 
 
 def create_app(ctx: Ctx) -> FastAPI:
@@ -223,6 +227,34 @@ def create_app(ctx: Ctx) -> FastAPI:
                          for k, v in ctx.sessions.specs.items()},
             "approvals": ctx.approvals.listing(),
         }
+
+    # ---- resources: the company's equipment (core/resources.py) ----
+    @app.get("/api/resources", dependencies=[Depends(auth)])
+    async def resources_list():
+        from core.resources import KINDS, ssh_keys
+        return {"resources": ctx.resources.listing(), "kinds": KINDS, "keys": ssh_keys()}
+
+    @app.post("/api/resources", dependencies=[Depends(auth)])
+    async def resources_save(body: dict):
+        return ctx.resources.save(body)
+
+    @app.delete("/api/resources/{rid}", dependencies=[Depends(auth)])
+    async def resources_remove(rid: str):
+        ctx.resources.remove(rid)
+        return {"ok": True}
+
+    @app.post("/api/resources/check", dependencies=[Depends(auth)])
+    async def resources_check(rid: str | None = None):
+        await ctx.resources.check(rid)
+        return {"resources": ctx.resources.listing()}
+
+    @app.post("/api/resources/{rid}/release", dependencies=[Depends(auth)])
+    async def resources_release(rid: str):
+        return ctx.resources.done("", rid, by_you=True)
+
+    @app.get("/api/resources/{rid}/history", dependencies=[Depends(auth)])
+    async def resources_history(rid: str):
+        return ctx.resources.history(rid)
 
     # ---- updates and feedback through GitHub (core/update.py) ----
     @app.get("/api/update", dependencies=[Depends(auth)])
@@ -552,6 +584,22 @@ def create_app(ctx: Ctx) -> FastAPI:
             return L.note(c, body.text)
         if cmd in ("status", "labs"):
             return await asyncio.to_thread(L.status, c)  # reads each role's history; a big one takes a moment
+        if cmd.startswith("res"):  # lab res ...: the company's equipment (core/resources.py)
+            R, what = ctx.resources, cmd[4:]
+            if what == "":
+                return {"text": R.summary()}
+            if what == "use":
+                return R.use(c, body.target, body.text or "未说明", body.heavy)
+            if what == "done":
+                return R.done(c, body.target)
+            if what == "run":
+                return await R.run_cmd(c, body.target, body.text, body.lines if body.lines != 60 else 120)
+            if what in ("get", "put"):
+                return await R.copy(c, body.target, body.path, body.dest, up=what == "put")
+            if what == "photo":
+                return await R.photo(c, body.target)
+            if what == "priority":
+                return R.set_priority(c, body.target, body.text)
         raise HTTPException(404, f"没有这个命令：lab {cmd}")
 
     @app.websocket("/ws")

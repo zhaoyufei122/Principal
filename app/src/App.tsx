@@ -82,6 +82,7 @@ export default function App() {
       try {
         await syncState();
         dispatch({ type: "labs", labs: await api.labs() });
+        api.resources().then((r) => dispatch({ type: "resources", resources: r.resources })).catch(() => {});
         dispatch({ type: "catalog", catalog: await api.providers() });
         dispatch({ type: "accounts", accounts: await api.accounts() });
       } catch { /* core restarting; the socket will retry */ }
@@ -189,7 +190,7 @@ export default function App() {
                    onBack={() => setView("hq")} onSelect={pickTarget} />
         ) : (
           <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
-              channels={s.channels} live={s.live} phase={s.phase} turnEnd={s.turnEnd} labs={s.labs} catalog={s.catalog} target={target}
+              channels={s.channels} live={s.live} phase={s.phase} turnEnd={s.turnEnd} resources={s.resources} labs={s.labs} catalog={s.catalog} target={target}
               onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
               onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }}
               onSelect={pickTarget}
