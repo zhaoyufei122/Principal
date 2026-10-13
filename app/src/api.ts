@@ -61,6 +61,7 @@ export const api = {
   resources: () => req<{ resources: Resource[]; kinds: Record<string, string>; keys: string[] }>("GET", "/api/resources"),
   saveResource: (body: Record<string, unknown>) => req<Resource>("POST", "/api/resources", body),
   removeResource: (id: string) => req("DELETE", `/api/resources/${id}`),
+  saveRobot: (body: Record<string, unknown>) => req<Resource>("POST", "/api/robots", body),
   checkResources: (id?: string) => req<{ resources: Resource[] }>("POST", `/api/resources/check${id ? `?rid=${id}` : ""}`),
   releaseResource: (id: string) => req("POST", `/api/resources/${id}/release`),
   resourceHistory: (id: string) => req<{ ts: number; who: string; what: string; detail: string }[]>("GET", `/api/resources/${id}/history`),

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Approval, Catalog, Channels, Lab, Msg, Resource, SessionInfo } from "../types";
 import { ResourcesSection } from "./Resources";
+import { RobotsSection } from "./Robots";
 import { CORE_OF, STATE_LABEL, useSecretaryState, type PhaseTrack, type SecState } from "../secretary";
 import { AvatarPreview } from "./AvatarPreview";
 import { SecretaryAvatar } from "./SecretaryAvatar";
@@ -123,7 +124,8 @@ export function HQ(props: {
   // drag to reorder lab cards: the list rearranges while you drag, the order is saved on drop
   const [order, setOrder] = useState<string[] | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
-  const labs = order ? order.map((id) => props.labs.find((l) => l.id === id)!).filter(Boolean) : props.labs;
+  const own = props.labs.filter((l) => l.kind !== "robot"); // robots' keepers show under 机器人
+  const labs = order ? order.map((id) => own.find((l) => l.id === id)!).filter(Boolean) : own;
   const moveTo = (over: string) => {
     if (!dragging || dragging === over) return;
     const ids = labs.map((l) => l.id).filter((id) => id !== dragging);
@@ -175,12 +177,12 @@ export function HQ(props: {
         <section className="mt-8">
           <div className="flex items-baseline justify-between">
             <h2 className="text-[13px] font-semibold">实验室</h2>
-            {props.labs.length > 1 && <span className="text-[11px] text-muted">拖动卡片可以调整顺序</span>}
+            {own.length > 1 && <span className="text-[11px] text-muted">拖动卡片可以调整顺序</span>}
           </div>
           <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
             {labs.map((l) => (
               <div key={l.id} draggable
-                   onDragStart={(e) => { setDragging(l.id); setOrder(props.labs.map((x) => x.id)); e.dataTransfer.effectAllowed = "move"; }}
+                   onDragStart={(e) => { setDragging(l.id); setOrder(own.map((x) => x.id)); e.dataTransfer.effectAllowed = "move"; }}
                    onDragEnter={() => moveTo(l.id)}
                    onDragOver={(e) => e.preventDefault()}
                    onDrop={(e) => { e.preventDefault(); drop(); }}
@@ -199,6 +201,7 @@ export function HQ(props: {
                                        onCreated={(l) => { setCreating(false); props.onOpenLab(l.id); }} />}
         </section>
 
+        <RobotsSection resources={props.resources} labs={props.labs} catalog={props.catalog} onOpenLab={props.onOpenLab} />
         <ResourcesSection resources={props.resources} />
       </div>
     </main>

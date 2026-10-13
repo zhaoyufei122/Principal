@@ -2,27 +2,26 @@ import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
 import type { Resource } from "../types";
 import { clock } from "../util";
-import { ArmIcon, BoardIcon, BoxIcon, CameraIcon, LaptopIcon, PlusIcon, RadarIcon, RefreshIcon, ServerIcon } from "./icons";
+import { ArmIcon, BoxIcon, CameraIcon, LaptopIcon, PlusIcon, RadarIcon, RefreshIcon, RobotIcon, ServerIcon } from "./icons";
 import { Button, Field, inputCls, Modal, Select } from "./ui";
 
-const ICON: Record<string, (p: { className?: string }) => JSX.Element> = {
-  local: LaptopIcon, server: ServerIcon, pi: BoardIcon, camera: CameraIcon, lidar: RadarIcon, arm: ArmIcon, other: BoxIcon,
+export const ICON: Record<string, (p: { className?: string }) => JSX.Element> = {
+  local: LaptopIcon, server: ServerIcon, robot: RobotIcon, camera: CameraIcon, lidar: RadarIcon, arm: ArmIcon, other: BoxIcon,
 };
-const KIND_ORDER = ["pi", "server", "camera", "lidar", "arm", "other"]; // what you can add (this computer is built in)
-const ATTACHED = new Set(["camera", "lidar", "arm"]);                   // usually plugged into another device
+const ATTACHED = new Set(["camera", "lidar", "arm"]); // added before robots had keepers: plugged into another device
 
-const ago = (ts: number) => {
+export const ago = (ts: number) => {
   const s = Math.max(0, Date.now() / 1000 - ts);
   return s < 60 ? "刚刚" : s < 3600 ? `${Math.floor(s / 60)} 分钟前` : s < 86400 ? `${Math.floor(s / 3600)} 小时前` : clock(ts);
 };
-const span = (ts: number) => {
+export const span = (ts: number) => {
   const m = Math.floor((Date.now() / 1000 - ts) / 60);
   return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ""}`;
 };
-const gb = (mb: number) => `${(mb / 1024).toFixed(mb < 10240 ? 1 : 0)}G`;
+export const gb = (mb: number) => `${(mb / 1024).toFixed(mb < 10240 ? 1 : 0)}G`;
 
 /** Why ssh could not get in, in words. */
-function why(error: string | null | undefined): string {
+export function why(error: string | null | undefined): string {
   const e = error ?? "";
   if (/timed out/i.test(e)) return "连不上（超时：关机了，或不在这个网络里）";
   if (/No route to host|Network is unreachable/i.test(e)) return "网络不通";
@@ -34,7 +33,7 @@ function why(error: string | null | undefined): string {
 }
 
 /** One line of what it has right now: GPU load for training machines, else CPU and memory; cameras. */
-function factsLine(r: Resource): string {
+export function factsLine(r: Resource): string {
   const f = r.status?.facts;
   if (!f) return r.status?.online === false ? `离线 · ${why(r.status.error)}` : "";
   const bits: string[] = [];
@@ -45,36 +44,46 @@ function factsLine(r: Resource): string {
   return bits.join(" · ");
 }
 
-function where(r: Resource, all: Resource[]): string {
+export function where(r: Resource, all: Resource[]): string {
   if (r.kind === "local") return "运行 Principal 的这台电脑";
-  if (r.parent) return `插在${all.find((x) => x.id === r.parent)?.name ?? "另一台设备"}上`;
+  if (r.parent) return `接在${all.find((x) => x.id === r.parent)?.name ?? "另一台设备"}上`;
   return r.ssh ? `${r.ssh.user ? `${r.ssh.user}@` : ""}${r.ssh.host}${r.ssh.port && r.ssh.port !== 22 ? `:${r.ssh.port}` : ""}` : "";
 }
 
-/** HQ: every resource with whether it is up, what it has, who uses it and who waits. */
-export function ResourcesSection({ resources }: { resources: Resource[] }) {
-  const [open, setOpen] = useState<string | "new" | null>(null);
+/** A section heading with a button that checks its devices now. */
+export function SectionHead({ title, note, ids }: { title: string; note: string; ids: string[] }) {
   const [checking, setChecking] = useState(false);
-  const checkAll = async () => {
+  const check = async () => {
     setChecking(true);
-    try { await api.checkResources(); } catch { /* shown on the cards */ } finally { setChecking(false); }
+    try { await Promise.all(ids.map((id) => api.checkResources(id))); } catch { /* shown on the cards */ } finally { setChecking(false); }
   };
-  const shown = open && open !== "new" ? resources.find((r) => r.id === open) : null;
   return (
-    <section className="mt-8">
-      <div className="flex items-baseline justify-between">
-        <h2 className="text-[13px] font-semibold">资源 <span className="ml-1 font-normal text-muted">各实验室共用</span></h2>
-        <button onClick={checkAll} disabled={checking} title="现在检查所有资源在不在线"
+    <div className="flex items-baseline justify-between">
+      <h2 className="text-[13px] font-semibold">{title} <span className="ml-1 font-normal text-muted">{note}</span></h2>
+      {ids.length > 0 && (
+        <button onClick={check} disabled={checking} title="现在检查它们在不在线"
                 className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted hover:bg-sunken hover:text-ink disabled:opacity-60">
           <RefreshIcon className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} /> {checking ? "检查中…" : "检查"}
         </button>
-      </div>
+      )}
+    </div>
+  );
+}
+
+/** HQ: the servers (this computer, GPU servers) every lab shares: whether each is up, its load, who uses it, who waits. */
+export function ResourcesSection({ resources }: { resources: Resource[] }) {
+  const [open, setOpen] = useState<string | "new" | null>(null);
+  const servers = resources.filter((r) => r.kind !== "robot");
+  const shown = open && open !== "new" ? servers.find((r) => r.id === open) : null;
+  return (
+    <section className="mt-8">
+      <SectionHead title="服务器" note="各实验室共用，开训练要排队" ids={servers.map((r) => r.id)} />
       <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-3">
-        {resources.map((r) => <ResourceCard key={r.id} r={r} all={resources} onOpen={() => setOpen(r.id)} />)}
+        {servers.map((r) => <ResourceCard key={r.id} r={r} all={resources} onOpen={() => setOpen(r.id)} />)}
         <button onClick={() => setOpen("new")}
                 className="flex min-h-[112px] flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-line text-muted hover:border-accent/40 hover:text-ink">
           <PlusIcon />
-          <span className="text-[12.5px]">添加资源</span>
+          <span className="text-[12.5px]">添加服务器</span>
         </button>
       </div>
       {open === "new" && <ResourceForm all={resources} onClose={() => setOpen(null)} />}
@@ -117,8 +126,8 @@ function ResourceCard({ r, all, onOpen }: { r: Resource; all: Resource[]; onOpen
   );
 }
 
-/** A resource up close: what it has, who uses it and who waits, what was done on it; edit, check, take back. */
-function ResourceModal({ r, all, onClose }: { r: Resource; all: Resource[]; onClose: () => void }) {
+/** A device up close: what it has, who uses it and who waits, what was done on it; edit, check, take back. */
+export function ResourceModal({ r, all, onClose, onEdit }: { r: Resource; all: Resource[]; onClose: () => void; onEdit?: () => void }) {
   const [editing, setEditing] = useState(false);
   const [history, setHistory] = useState<{ ts: number; who: string; what: string; detail: string }[]>([]);
   const [checking, setChecking] = useState(false);
@@ -131,7 +140,8 @@ function ResourceModal({ r, all, onClose }: { r: Resource; all: Resource[]; onCl
     try { await api.checkResources(r.id); } finally { setChecking(false); }
   };
   const remove = async () => {
-    if (!confirm(`删除资源「${r.name}」？各实验室就不能再用它了。`)) return;
+    if (!confirm(r.kind === "robot" ? `删除机器人「${r.name}」？它的负责人也一起移除（开发目录和记录留在硬盘上）。`
+      : `删除「${r.name}」？各实验室就不能再用它了。`)) return;
     try { await api.removeResource(r.id); onClose(); } catch (e) { setErr(errorText(e)); }
   };
   const row = (k: string, v: React.ReactNode) => v ? <div className="flex gap-3"><span className="w-16 shrink-0 text-muted">{k}</span><span className="min-w-0 break-words">{v}</span></div> : null;
@@ -139,7 +149,7 @@ function ResourceModal({ r, all, onClose }: { r: Resource; all: Resource[]; onCl
     <Modal title={r.name} onClose={onClose}
            footer={<>
              {r.kind !== "local" && <button onClick={remove} className="mr-auto text-[12px] text-muted hover:text-critical">删除</button>}
-             <Button onClick={() => setEditing(true)}>修改</Button>
+             <Button onClick={() => (onEdit ? onEdit() : setEditing(true))}>修改</Button>
              <Button onClick={check} disabled={checking}>{checking ? "检查中…" : "检查"}</Button>
              <Button kind="primary" onClick={onClose}>好</Button>
            </>}>
@@ -148,7 +158,7 @@ function ResourceModal({ r, all, onClose }: { r: Resource; all: Resource[]; onCl
           <span className={`h-2 w-2 rounded-full ${r.status?.online ? "bg-good" : r.status?.online === false ? "bg-muted" : "bg-line"}`} />
           <span>{r.status?.online ? "在线" : r.status?.online === false ? "离线" : "还没检查"}</span>
           {r.status && <span className="text-muted">· {ago(r.status.checked)}检查</span>}
-          <span className="text-muted">· {r.kind_label}{r.exclusive ? " · 独占" : " · 共用"}</span>
+          <span className="text-muted">· {r.kind_label}{r.kind === "robot" ? "" : r.exclusive ? " · 独占" : " · 共用"}</span>
         </div>
         {r.status?.online === false && <div className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-ink2">{why(r.status.error)}<div className="mt-0.5 text-[11px] text-muted">{r.status.error}</div></div>}
         <div className="space-y-1">
@@ -195,29 +205,52 @@ function ResourceModal({ r, all, onClose }: { r: Resource; all: Resource[]; onCl
   );
 }
 
-/** Add a resource, or change one: what it is, how to reach it (ssh with a key, or the device it is plugged into). */
-function ResourceForm({ all, edit, onClose }: { all: Resource[]; edit?: Resource; onClose: () => void }) {
+/** The SSH keys on this computer, for the connection fields; the first one preselected for a new device. */
+export function useKeys(preselect: (k: string) => void) {
   const [keys, setKeys] = useState<string[]>([]);
-  const [kind, setKind] = useState(edit?.kind ?? "pi");
+  useEffect(() => {
+    api.resources().then((r) => { setKeys(r.keys); if (r.keys.length) preselect(r.keys[0]); }).catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return keys;
+}
+
+/** Address, port and key of a device reached over SSH. */
+export function SshFields({ host, setHost, port, setPort, keyPath, setKey, keys }: {
+  host: string; setHost: (v: string) => void; port: string; setPort: (v: string) => void;
+  keyPath: string; setKey: (v: string) => void; keys: string[];
+}) {
+  return (
+    <>
+      <div className="flex gap-2">
+        <div className="flex-1"><Field label="地址"><input className={inputCls} value={host} onChange={(e) => setHost(e.target.value)} placeholder="yufei@10.147.20.2" /></Field></div>
+        <div className="w-20"><Field label="端口"><input className={inputCls} value={port} onChange={(e) => setPort(e.target.value)} /></Field></div>
+      </div>
+      <Field label="密钥" hint="用你电脑上已有的 SSH 密钥登录，不用密码。">
+        <Select value={keyPath} onChange={setKey} className="w-full" buttonClass={`${inputCls} text-left`}
+                options={[...keys.map((k) => ({ value: k, label: k })), { value: "", label: "让 ssh 自己找（~/.ssh/config）" }]} />
+      </Field>
+    </>
+  );
+}
+
+/** Add a server, or change one: how to reach it (ssh with a key). Devices added before robots had keepers
+ *  (a camera plugged into another device) keep their own kind and connection here. */
+function ResourceForm({ all, edit, onClose }: { all: Resource[]; edit?: Resource; onClose: () => void }) {
+  const kind = edit?.kind ?? "server";
   const [name, setName] = useState(edit?.name ?? "");
   const [how, setHow] = useState<"ssh" | "parent">(edit?.parent ? "parent" : ATTACHED.has(edit?.kind ?? "") && !edit?.ssh ? "parent" : "ssh");
   const [host, setHost] = useState(edit?.ssh ? `${edit.ssh.user ? `${edit.ssh.user}@` : ""}${edit.ssh.host}` : "");
   const [port, setPort] = useState(String(edit?.ssh?.port ?? 22));
   const [key, setKey] = useState(edit?.ssh?.key ?? "");
+  const keys = useKeys((k) => { if (!edit) setKey((cur) => cur || k); });
   const [parent, setParent] = useState(edit?.parent ?? "");
   const [exclusive, setExclusive] = useState<boolean>(edit?.exclusive ?? false);
+  const attached = ATTACHED.has(kind);
   const [note, setNote] = useState(edit?.note ?? "");
   const [photo, setPhoto] = useState(edit?.photo ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [result, setResult] = useState<Resource | null>(null);
-  useEffect(() => {
-    api.resources().then((r) => { setKeys(r.keys); if (!edit && r.keys.length) setKey((k) => k || r.keys[0]); }).catch(() => {});
-  }, [edit]);
-  const pickKind = (k: string) => {
-    setKind(k);
-    if (!edit) { setExclusive(ATTACHED.has(k)); setHow(ATTACHED.has(k) && hosts.length ? "parent" : "ssh"); }
-  };
   const hosts = all.filter((r) => r.id !== edit?.id && (r.kind === "local" || r.ssh));
   const save = async () => {
     setBusy(true); setErr(""); setResult(null);
@@ -233,50 +266,30 @@ function ResourceForm({ all, edit, onClose }: { all: Resource[]; edit?: Resource
     } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
   };
   return (
-    <Modal title={edit ? `修改：${edit.name}` : "添加资源"} onClose={onClose}
+    <Modal title={edit ? `修改：${edit.name}` : "添加服务器"} onClose={onClose}
            footer={<><Button onClick={onClose}>{result ? "关闭" : "取消"}</Button>
                      <Button kind="primary" onClick={save} disabled={busy || !name.trim()}>{busy ? "连接中…" : result ? "再试一次" : "保存并连接"}</Button></>}>
       <div className="space-y-3">
-        <p className="text-[12px] leading-5 text-muted">添加后它就是公司的财产，各实验室都能用。重活（训练）同一时间只给一个实验室，其他的排队。</p>
-        {edit?.kind !== "local" && (
-          <Field label="类型">
-            <div className="flex flex-wrap gap-1.5">
-              {KIND_ORDER.map((k) => {
-                const Icon = ICON[k];
-                return (
-                  <button key={k} onClick={() => pickKind(k)}
-                          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] ring-1 ${kind === k ? "bg-accent-soft text-accent ring-accent/40" : "text-ink2 ring-line hover:bg-sunken"}`}>
-                    <Icon className="h-3.5 w-3.5" /> {{ pi: "树莓派", server: "服务器", camera: "相机", lidar: "雷达", arm: "机械臂", other: "其他" }[k]}
-                  </button>
-                );
-              })}
-            </div>
-          </Field>
-        )}
-        <Field label="名字" hint="大家叫它的名字，比如「家里的树莓派」「A100 服务器」。">
-          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="家里的树莓派" autoFocus />
+        <p className="text-[12px] leading-5 text-muted">
+          添加后它就是公司的财产，各实验室都能用。训练这种重活同一时间只给一个实验室，其他的排队。机器人请在「机器人」里添加：它会有自己的负责人。
+        </p>
+        <Field label="名字" hint="大家叫它的名字，比如「A100 服务器」「实验室台式机」。">
+          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="A100 服务器" autoFocus />
         </Field>
         {kind !== "local" && (
           <>
-            <div className="flex gap-1.5 text-[12px]">
-              {(["ssh", "parent"] as const).map((h) => (
-                <button key={h} onClick={() => setHow(h)} disabled={h === "parent" && !hosts.length}
-                        className={`rounded-lg px-2.5 py-1 ring-1 disabled:opacity-40 ${how === h ? "bg-accent-soft text-accent ring-accent/40" : "text-ink2 ring-line hover:bg-sunken"}`}>
-                  {h === "ssh" ? "用 SSH 连" : "插在另一台设备上"}
-                </button>
-              ))}
-            </div>
+            {attached && (
+              <div className="flex gap-1.5 text-[12px]">
+                {(["ssh", "parent"] as const).map((h) => (
+                  <button key={h} onClick={() => setHow(h)} disabled={h === "parent" && !hosts.length}
+                          className={`rounded-lg px-2.5 py-1 ring-1 disabled:opacity-40 ${how === h ? "bg-accent-soft text-accent ring-accent/40" : "text-ink2 ring-line hover:bg-sunken"}`}>
+                    {h === "ssh" ? "用 SSH 连" : "插在另一台设备上"}
+                  </button>
+                ))}
+              </div>
+            )}
             {how === "ssh" ? (
-              <>
-                <div className="flex gap-2">
-                  <div className="flex-1"><Field label="地址"><input className={inputCls} value={host} onChange={(e) => setHost(e.target.value)} placeholder="yufei@10.147.20.2" /></Field></div>
-                  <div className="w-20"><Field label="端口"><input className={inputCls} value={port} onChange={(e) => setPort(e.target.value)} /></Field></div>
-                </div>
-                <Field label="密钥" hint="用你电脑上已有的 SSH 密钥登录，不用密码。密钥只有 Principal 拿着，岗位用资源时由它去连。">
-                  <Select value={key} onChange={setKey} className="w-full" buttonClass={`${inputCls} text-left`}
-                          options={[...keys.map((k) => ({ value: k, label: k })), { value: "", label: "让 ssh 自己找（~/.ssh/config）" }]} />
-                </Field>
-              </>
+              <SshFields host={host} setHost={setHost} port={port} setPort={setPort} keyPath={key} setKey={setKey} keys={keys} />
             ) : (
               <Field label="插在哪台设备上" hint="它的命令（比如拍照）在那台设备上执行。">
                 <Select value={parent} onChange={setParent} className="w-full" buttonClass={`${inputCls} text-left`}
@@ -287,10 +300,10 @@ function ResourceForm({ all, edit, onClose }: { all: Resource[]; edit?: Resource
         )}
         <label className="flex items-center gap-2 text-[12.5px] text-ink2">
           <input type="checkbox" checked={exclusive} onChange={(e) => setExclusive(e.target.checked)} className="accent-[rgb(var(--accent))]" />
-          独占：同一时间只给一个实验室用（相机、雷达、机械臂通常是）
+          独占：同一时间只给一个实验室用，轻活也排队
         </label>
-        <Field label="说明（可选）"><input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：家里，ZeroTier 局域网；接了 RealSense" /></Field>
-        {(kind === "camera" || kind === "pi") && (
+        <Field label="说明（可选）"><input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder="比如：学校机房，4 张 A100" /></Field>
+        {(kind === "camera" || kind === "local") && (
           <Field label="拍照命令（可选）" hint="不填就自动选：检测到摄像头后用 rpicam-still、fswebcam 或 ffmpeg。{out} 是照片存放的位置。">
             <input className={inputCls} value={photo} onChange={(e) => setPhoto(e.target.value)} placeholder="fswebcam -d /dev/video0 -r 1280x720 --no-banner {out}" />
           </Field>

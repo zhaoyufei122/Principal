@@ -238,6 +238,11 @@ def create_app(ctx: Ctx) -> FastAPI:
     async def resources_save(body: dict):
         return ctx.resources.save(body)
 
+    @app.post("/api/robots", dependencies=[Depends(auth)])
+    async def robots_save(body: dict):
+        """Add a robot with its keeper, or give an existing one (body.id) a keeper or new settings."""
+        return ctx.resources.add_robot(body)
+
     @app.delete("/api/resources/{rid}", dependencies=[Depends(auth)])
     async def resources_remove(rid: str):
         ctx.resources.remove(rid)

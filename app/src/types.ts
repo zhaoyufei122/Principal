@@ -87,6 +87,7 @@ export type Role = {
 
 export type Lab = {
   id: string; name: string; path: string; created: number; roles: Role[]; open_tasks: number;
+  kind?: "lab" | "robot"; robot?: string | null; // a robot's keeper lives in a lab of kind "robot" (robot: its device)
   protected?: string[]; // read-only folders (raw data), relative to the lab folder or absolute
 };
 
@@ -170,4 +171,5 @@ export type Resource = {
   ssh?: { host: string; user: string; port: number; key: string } | null;
   status?: { online: boolean; checked: number; error: string | null; facts: ResourceFacts | null } | null;
   leases: Lease[]; queue: Lease[]; photo_ready: boolean; photo?: string;
+  agent?: string | null; // a robot's keeper: the id of its lab
 };

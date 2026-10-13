@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
-import type { Catalog, Lab, LabRow, Role, Run, Task } from "../types";
+import type { Catalog, Lab, LabRow, Resource, Role, Run, Task } from "../types";
 import { clock, externalBy, VENDOR_ICON } from "../util";
 import { LockIcon, PlusIcon, RefreshIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { NewPersonModal } from "./NewPerson";
+import { DevicePanel } from "./Robots";
 import { BrainPicker, Button, Field, inputCls, Modal, type Brain } from "./ui";
 
 const KIND: Record<string, string> = { pi: "PI", worker: "执行", reviewer: "复核" };
@@ -433,10 +434,11 @@ function Feed({ rows }: { rows: LabRow[] }) {
   );
 }
 
-export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onBack, onSelect }: {
-  lab: Lab; catalog: Catalog; target: string; activity: Record<string, string | null>;
+export function LabView({ lab, catalog, target, activity, resources, rows, tasks, runs, onBack, onSelect }: {
+  lab: Lab; catalog: Catalog; target: string; activity: Record<string, string | null>; resources: Resource[];
   rows: LabRow[]; tasks: Task[]; runs: Run[]; onBack: () => void; onSelect: (key: string) => void;
 }) {
+  const device = lab.kind === "robot" ? resources.find((r) => r.id === lab.robot) : undefined;
   const [adding, setAdding] = useState<"worker" | "reviewer" | null>(null);
   const [protecting, setProtecting] = useState(false);
   const [tab, setTab] = useState<"tasks" | "feed" | "runs">("feed");
@@ -461,14 +463,19 @@ export function LabView({ lab, catalog, target, activity, rows, tasks, runs, onB
         <button onClick={onBack} className="text-[12px] text-muted hover:text-ink">← 总部</button>
         <header className="mt-1 flex items-end justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="text-[22px] font-semibold tracking-tight">{lab.name}</h1>
-            <div className="mt-0.5 truncate text-[12px] text-muted">{short(lab.path)}</div>
+            <h1 className="flex items-center gap-2 text-[22px] font-semibold tracking-tight">
+              {lab.name}
+              {lab.kind === "robot" && <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-ink2">机器人</span>}
+            </h1>
+            <div className="mt-0.5 truncate text-[12px] text-muted">{lab.kind === "robot" ? "开发目录 " : ""}{short(lab.path)}</div>
           </div>
           <button onClick={() => setProtecting(true)} title="设成只读的文件夹（原始数据等），任何程序都改不了、删不掉"
                   className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12px] text-ink2 ring-1 ring-line hover:bg-sunken">
             <LockIcon className="h-3.5 w-3.5" /> {lab.protected?.length ? `${lab.protected.length} 个受保护的文件夹` : "保护文件夹"}
           </button>
         </header>
+
+        {device && <DevicePanel r={device} all={resources} catalog={catalog} />}
 
         {/* org chart: the PI in the middle; reviewers beside it (independent, read-only, dashed line);
             engineers below it (the PI hands them work, solid line). The PI may also do the work itself. */}

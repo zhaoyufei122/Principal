@@ -111,8 +111,8 @@ function createWindow() {
         // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919@300" drags x1 -> x2 at y (default 400); x:x clicks
         const drags = (process.env.PRINCIPAL_SCREENSHOT_DRAG || "").split(",").filter(Boolean);
         if (drags.length) { // a hidden window swallows its first click; spend it on an empty spot
-          win.webContents.sendInputEvent({ type: "mouseDown", x: 600, y: 760, button: "left", clickCount: 1 });
-          win.webContents.sendInputEvent({ type: "mouseUp", x: 600, y: 760, button: "left", clickCount: 1 });
+          win.webContents.sendInputEvent({ type: "mouseDown", x: 900, y: 45, button: "left", clickCount: 1 });
+          win.webContents.sendInputEvent({ type: "mouseUp", x: 900, y: 45, button: "left", clickCount: 1 });
           await new Promise((r) => setTimeout(r, 200));
         }
         for (const pair of drags) {

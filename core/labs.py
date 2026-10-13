@@ -51,6 +51,29 @@ PI_RULES = """你对本实验室的技术问题有决策权，可以自己做，
 - 大量占用 GPU 或时间的实验
 - 任何对外发布的内容"""
 
+ROBOT_DUTY = "这台机器人的负责人：开发和维护它的接口（相机、雷达、机械臂……），替秘书和各实验室使用它。"
+
+ROBOT_RULES = """你对这台机器人的技术问题有决策权。以下情况先用 `lab report "..."` 请示用户，等答复再做：
+- 让它做可能伤到人、东西或它自己的动作（机械臂、底盘、夹爪），而用户没有明确要它做
+- 刷系统、改网络、改开机启动这类做坏了就连不上它的操作
+- 任何对外发布的内容"""
+
+ROBOT_README = """# {name}
+
+这台机器人的开发目录，由它的负责人（Principal 里专门负责它的 agent）维护。
+秘书和各实验室要用它时找负责人，负责人用这里的接口完成。
+
+## 接口
+
+每做好一个接口写一条：名字、怎么调用、输出什么、放在设备上的哪里。
+
+（还没有）
+
+## 设备
+
+型号、接线、驱动、要注意的地方。
+"""
+
 ROLE_RULES = {
     "reviewer": "你和 PI 平级，独立于 PI：核对 PI 和执行岗位的方案、代码和结论，只读，只给意见，不改任何文件。"
                 "看到问题直接说清楚，不必迁就 PI；你和 PI 意见不一致、PI 又无法裁决时，PI 会请示用户。",
@@ -162,7 +185,9 @@ class Labs:
         raise LabError(f"「{lab['name']}」里没有成员 {role_id}。成员有：{', '.join(r['id'] for r in lab['roles'])}")
 
     # ---------------------------------------------------------------- create / edit
-    def create(self, name: str, mode: str, path: str | None, template: str, pi: dict) -> dict:
+    def create(self, name: str, mode: str, path: str | None, template: str, pi: dict,
+               robot: str | None = None) -> dict:
+        """A lab, or with `robot` (a resource id) the home of that robot's own agent: its keeper."""
         name = name.strip()
         if not name:
             raise LabError("实验室需要一个名字")
@@ -177,7 +202,7 @@ class Labs:
         folder = folder.resolve()
         if any(Path(l["path"]) == folder for l in self.labs.values()):
             raise LabError("这个文件夹已经是一个实验室了")
-        lab_id = _slug(folder.name, f"lab-{len(self.labs) + 1}")
+        lab_id = (robot if robot.startswith("robot") else f"robot-{robot}") if robot else _slug(folder.name, f"lab-{len(self.labs) + 1}")
         while lab_id in self.labs:
             lab_id += "-2"
         d = folder / ".lab"
@@ -187,17 +212,32 @@ class Labs:
                 (d / fname).write_text(head, encoding="utf-8")
         if not (d / "tasks.json").exists():
             write_json(d / "tasks.json", [])
-        roles = [{"id": "pi", "title": "PI", "kind": "pi", "duty": "本实验室的最高技术负责人：定方案、拆任务、验收结果；可以自己动手，也可以派给执行岗位。",
+        if robot and not (folder / "README.md").exists():
+            (folder / "README.md").write_text(ROBOT_README.format(name=name), encoding="utf-8")
+        roles = [{"id": "pi", "title": "负责人" if robot else "PI", "kind": "pi",
+                  "duty": ROBOT_DUTY if robot else "本实验室的最高技术负责人：定方案、拆任务、验收结果；可以自己动手，也可以派给执行岗位。",
                   "provider": pi.get("provider", "claude"), "model": pi.get("model", "claude-opus-5-5"),
                   "effort": pi.get("effort", "max")}]
         roles += [dict(r) for r in TEMPLATES.get(template, [])]
         lab = {"id": lab_id, "name": name, "path": str(folder), "created": time.time(), "template": template, "roles": roles}
+        if robot:
+            lab.update(kind="robot", robot=robot)
         self.labs[lab_id] = lab
         for r in roles:
             self._ensure_session(lab, r)
         self._save(lab)
-        self.log(lab, {"kind": "system", "text": f"实验室创建（{'导入' if mode == 'import' else '新建'}：{folder}）"})
+        what = "机器人的负责人上岗" if robot else "实验室创建"
+        self.log(lab, {"kind": "system", "text": f"{what}（{'导入' if mode == 'import' else '新建'}：{folder}）"})
         return lab
+
+    def rename(self, lab_id: str, name: str):
+        """A robot renamed in the APP: its agent's home follows."""
+        lab = self.get(lab_id)
+        if name.strip() and name.strip() != lab["name"]:
+            lab["name"] = name.strip()
+            for r in lab["roles"]:
+                self.sessions.update(key_of(lab_id, r["id"]), label=f"{lab['name']} · {r['title']}")
+            self._save(lab)
 
     def reorder(self, ids: list[str]):
         """Order of the lab cards on HQ (drag and drop); unknown ids are ignored, missing ones keep their place."""
@@ -272,6 +312,39 @@ class Labs:
         self.log(lab, {"kind": "system", "text": f"{role['title']} 接续了已有会话：{title or session_id}"})
 
     # ---------------------------------------------------------------- briefing
+    def _robot_brief(self, lab: dict) -> list[str]:
+        """Who a robot's keeper is: the device it looks after, how to reach it, what it is for."""
+        R = self.resources
+        try:
+            dev = R.get(lab["robot"]) if R else None
+        except LabError:
+            dev = None
+        where, facts, ssh = "（设备的登记已删除）", "", ""
+        if dev:
+            host = R.host_of(dev)
+            where = R.where(dev)
+            facts = R.describe(dev)
+            if host.get("ssh"):
+                s = host["ssh"]
+                ssh = (f"ssh {'-i ' + s['key'] + ' ' if s.get('key') else ''}{'-p ' + str(s['port']) + ' ' if s.get('port') not in (None, 22) else ''}"
+                       f"{s['user'] + '@' if s.get('user') else ''}{s['host']}")
+        how = (f"直接 `{ssh}`（密钥已配好，设备上的代码放在 ~/principal/ 下），或者 `lab res run {lab['name']} \"<命令>\"`、"
+               f"`lab res put/get` 拷文件。" if ssh else "它接在本机上，直接在本机操作。")
+        return [
+            f"你是机器人「{lab['name']}」的负责人：Principal 里专门负责这台机器人的 agent，长期照管它。",
+            f"设备：{where}{'；' + facts if facts else ''}。它在不在线、谁在用，`lab res` 随时可看。",
+            f"本文件夹（{lab['path']}）是它的开发目录：接口代码（相机、雷达、机械臂、底盘……）、说明和笔记都放这里，"
+            "README.md 的「接口」一节写清楚每个接口怎么用。",
+            "你的工作：",
+            "- 开发和维护它的接口。用户（经秘书）说\"给它做一个相机接口\"，你在这里写好、部署到设备上、实测通过，再把用法写进 README.md。",
+            "- 替别人用它。秘书和各实验室会用 lab ask 找你（\"拍张照\"、\"读一下雷达\"、\"让它动一下\"），用你的接口完成，"
+            f"结果写在最后的回复里。照片、数据这类文件拷回本机（`lab res get {lab['name']} <远端路径>` 默认放到 data/inbox），"
+            "回复里给本机路径，秘书会发给用户。没有现成接口就先做一个，做不了照实说。",
+            "- 在 README.md 的「设备」一节记下它身上有什么：型号、接线、驱动、踩过的坑。",
+            f"在设备上做事：{how}设备上的危险操作（sudo、装系统软件、删东西、控制机械臂）照样会请示用户。",
+            "有实验室占用着这台机器人时（lab res 里能看到），先别动它，告诉找你的人。",
+        ]
+
     def brief_for(self, key: str) -> str | None:
         parsed = parse_key(key)
         if not parsed or parsed[0] not in self.labs:
@@ -281,25 +354,34 @@ class Labs:
             role = self.role(lab, parsed[1])
         except LabError:
             return None
+        robot = lab.get("kind") == "robot"
         members = "\n".join(
-            f"- {r['id']}：{r['title']}（{KIND_CN[r['kind']]} · {model_name(r['provider'], r['model'])}"
+            f"- {r['id']}：{r['title']}（{'负责人' if robot and r['kind'] == 'pi' else KIND_CN[r['kind']]} · {model_name(r['provider'], r['model'])}"
             f"{' · 只读' if r['kind'] == 'reviewer' else ''}）{'← 你' if r is role else ''}" for r in lab["roles"])
-        boss = {"pi": "用户（经秘书）", "reviewer": "用户（你独立于 PI）"}.get(role["kind"], "PI")
-        lines = [
-            "[岗位说明 · 系统]",
-            f"你是「{lab['name']}」实验室的 {role['title']}（{KIND_CN[role['kind']]}）。",
-            f"职责：{role['duty'] or '见 PI 的安排'}",
-            f"项目目录：{lab['path']}",
-            f"你直接向 {boss} 负责。实验室成员：",
+        boss = {"pi": "用户（经秘书）", "reviewer": "用户（你独立于 PI）"}.get(role["kind"], "负责人" if robot else "PI")
+        if robot and role["kind"] == "pi":
+            lines = ["[岗位说明 · 系统]", *self._robot_brief(lab)]
+        else:
+            lines = [
+                "[岗位说明 · 系统]",
+                f"你是{'机器人' if robot else ''}「{lab['name']}」{'' if robot else '实验室'}的 {role['title']}（{KIND_CN[role['kind']]}）。",
+                f"职责：{role['duty'] or '见 PI 的安排'}",
+                f"项目目录：{lab['path']}",
+            ]
+        lines += [
+            f"你直接向 {boss} 负责。{'这台机器人' if robot else '实验室'}的成员：",
             members,
-            "长期记忆在 .lab/ 里：decisions.md（决策记录）、tasks.json（任务板）、notes.md（项目笔记）。新会话开工前先读这几个文件。",
+            "长期记忆在 .lab/ 里：decisions.md（决策记录）、tasks.json（任务板）、notes.md（项目笔记）。新会话开工前先读这几个文件"
+            + ("和 README.md。" if robot else "。"),
         ]
         if role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
                          '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。'
-                         '总部的设备（服务器、本机、树莓派、相机、机械臂……）各实验室共用，用 `lab res` 看和用：'
-                         '在共用的服务器或本机上开训练前先 `lab res use <资源> "<用途>" --heavy`，被占用就会排队、轮到你时通知你，'
-                         '不要硬上；用完 `lab res done <资源>`。`lab res --help` 看全部用法。'
+                         '服务器（本机、租的显卡服务器）各实验室共用，用 `lab res` 看和用：'
+                         '在上面开训练前先 `lab res use <服务器> "<用途>" --heavy`，被占用就会排队、轮到你时通知你，'
+                         '不要硬上；用完 `lab res done <服务器>`。`lab res --help` 看全部用法。'
+                         '机器人（树莓派、机械臂……）各有一位负责人：要它做事（拍照、读传感器、让它动、给它加功能）用 '
+                         '`lab ask <机器人> "..."` 找负责人；要长时间拿它做实验，先 `lab res use <机器人> "<用途>"` 占住。'
                          '找本实验室的成员（包括复核）只用 `lab` 命令，不要自己用 codex、claude 等命令去 resume 成员的会话：'
                          '那样这次沟通不会记进动态、排不上队，两边同时写一个会话还会冲突。`lab ask` 用的就是对方一直延续的那个会话。')
             if role["kind"] != "reviewer":
@@ -309,7 +391,7 @@ class Labs:
                              '需要 conda 环境时写 `conda run --no-capture-output -n <环境> <命令>`。')
         else:
             lines.append("你在沙箱里运行，没有 `lab` 命令。直接回复即可，你的回复会自动交回给提问的人。")
-        lines.append(PI_RULES if role["kind"] == "pi" else ROLE_RULES[role["kind"]])
+        lines.append((ROBOT_RULES if robot else PI_RULES) if role["kind"] == "pi" else ROLE_RULES[role["kind"]])
         if role["kind"] == "pi" and role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('派任务时可以写验收标准：`lab assign <成员> "<任务>" --check "<标准>"`。带标准的任务做完会进入"待验收"，'
                          '你核对后用 `lab accept <编号>` 通过，或 `lab reject <编号> "<原因>"` 退回重做。科研实验尽量写清：保留基线、'
@@ -365,7 +447,7 @@ class Labs:
                               "session_id": spec.get("session_id"),
                               "past_sessions": spec.get("past_sessions", [])})
             out.append({"id": lab["id"], "name": lab["name"], "path": lab["path"], "created": lab.get("created"),
-                        "roles": roles, "open_tasks": sum(t["status"] in ("todo", "doing", "review") for t in tasks),
+                        "kind": lab.get("kind", "lab"), "robot": lab.get("robot"), "roles": roles, "open_tasks": sum(t["status"] in ("todo", "doing", "review") for t in tasks),
                         "protected": lab.get("protected", [])})
         return out
 
@@ -446,18 +528,27 @@ class Labs:
         target = target.strip()
         if "/" in target:
             lab_part, role_part = target.split("/", 1)
-            lab = self.labs.get(lab_part) or next((l for l in self.labs.values() if l["name"] == lab_part), None)
+            lab = self.labs.get(lab_part) or next((l for l in self.labs.values() if l["name"] == lab_part), None) \
+                or self._robot(lab_part)
             if not lab:
                 raise LabError(f"没有这个实验室：{lab_part}。有：{', '.join(self.labs) or '（还没有）'}")
-        elif caller_lab:
+        elif caller_lab and (any(r["id"] == target for r in caller_lab["roles"]) or not self._robot(target)):
             lab, role_part = caller_lab, target
         else:
-            lab = self.labs.get(target) or next((l for l in self.labs.values() if l["name"] == target), None)
+            lab = self.labs.get(target) or next((l for l in self.labs.values() if l["name"] == target), None) \
+                or self._robot(target)
             if not lab:
                 raise LabError(f"秘书要写成 <实验室>/<成员>，比如 {next(iter(self.labs), 'smolvla')}/pi")
             role_part = "pi"
         role = self.role(lab, role_part or "pi")
         return lab, role, key_of(lab["id"], role["id"])
+
+    def _robot(self, ref: str) -> dict | None:
+        """A robot's home by its name, its lab id or its device's id: anyone may ask its keeper."""
+        for l in self.labs.values():
+            if l.get("kind") == "robot" and ref in (l["id"], l["name"], l.get("robot")):
+                return l
+        return None
 
     def _check_chain(self, caller: str, target_key: str, chain: list[str]):
         if target_key == caller:
@@ -691,8 +782,9 @@ class Labs:
         if not labs:
             return {"text": "还没有实验室。"}
         out = []
+        labs.sort(key=lambda l: l.get("kind") == "robot")  # labs first, then the robots
         for l in labs:
-            out.append(f"# {l['name']}（{l['id']}） {l['path']}")
+            out.append(f"# {'机器人「' + l['name'] + '」' if l.get('kind') == 'robot' else l['name']}（{l['id']}） {l['path']}")
             for r in l["roles"]:
                 k = key_of(l["id"], r["id"])
                 state, by = self.sessions.state.get(k), self.sessions.external_by.get(k)
@@ -707,7 +799,7 @@ class Labs:
                 if r["status"] == "running":
                     out.append(f"  运行 #{r['id']} 进行中：{r['name']}（{r['by_label']}）")
         if self.resources is not None:
-            out += ["", "# 资源（各实验室共用）", self.resources.summary()]
+            out += ["", "# 设备", self.resources.summary()]
         out.append("\n（每个岗位在做什么，以上面这些指示的原话为准：最近一条如果只是\"继续\"之类，任务在更早的指示里。"
                    "转述时不要换成别的事，也不要补充没写的内容；更细的进展用 lab ask 问它。）")
         return {"text": "\n".join(out)}

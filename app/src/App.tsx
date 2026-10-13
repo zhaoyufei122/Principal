@@ -185,7 +185,7 @@ export default function App() {
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="drag absolute inset-x-0 top-0 z-10 h-6" /> {/* the strip above the page moves the window */}
         {lab ? (
-          <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity}
+          <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity} resources={s.resources}
                    rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []} runs={s.labRuns[lab.id] ?? []}
                    onBack={() => setView("hq")} onSelect={pickTarget} />
         ) : (
@@ -194,7 +194,8 @@ export default function App() {
               onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
               onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }}
               onSelect={pickTarget}
-              onReorder={(ids) => dispatch({ type: "labs", labs: ids.map((id) => s.labs.find((l) => l.id === id)!).filter(Boolean) })} />
+              onReorder={(ids) => dispatch({ type: "labs", labs: [...ids.map((id) => s.labs.find((l) => l.id === id)!).filter(Boolean),
+                                                                ...s.labs.filter((l) => !ids.includes(l.id))] })} />
         )}
       </div>
       <Divider onDrag={panes.dragRight} onEnd={panes.commit} onReset={panes.resetRight} />

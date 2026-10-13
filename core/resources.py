@@ -1,14 +1,18 @@
-"""Resources: the company's equipment, shared by every lab (docs/DESIGN.md §13).
+"""Resources: the company's equipment (docs/DESIGN.md §13). Two sorts:
 
-This computer, rented GPU servers, the Raspberry Pi at home, cameras, lidars, robot arms. You add one once; every
-lab may use it. A camera or lidar can sit on another resource (the Pi it is plugged into).
+  servers   this computer and rented GPU servers: compute every lab shares. Training on one is a lease, one lab
+            at a time, the others queue.
+  robots    a Raspberry Pi with a camera, a robot arm, one day the robot at home: each has its own agent, its
+            keeper, living in a folder that is the robot's development home (core/labs.py, kind "robot"). You,
+            the secretary and every lab ask the keeper; it builds the robot's interfaces (camera, lidar, arm)
+            and uses them. Cameras and lidars are parts of a robot, not resources of their own.
 
-  status    ssh in (keys only, never a password prompt) on start, every few hours and when asked: online or not,
+  status    ssh in (keys only, never a password prompt) on start, every hour and when asked: online or not,
             and what it has: CPUs, memory, disk, GPUs and their load, cameras and serial devices.
-  leases    heavy use (training that fills the GPUs) and anything on an exclusive resource (an arm, a camera)
-            is one holder at a time. A role that asks while someone else holds it is queued; when it frees up
-            the next in line gets it and is told. First come, first served, unless the secretary has given a
-            lab a higher priority. Nobody is ever pushed off.
+  leases    heavy use (training that fills the GPUs) and anything on a robot is one holder at a time. A role
+            that asks while someone else holds it is queued; when it frees up the next in line gets it and is
+            told. First come, first served, unless the secretary has given a lab a higher priority. Nobody is
+            ever pushed off.
   use       short commands (`lab res run`), copying files and taking a photo go through Principal, which holds
             the keys, applies the same danger rules as on this computer, and writes every use down.
 """
@@ -34,9 +38,10 @@ REGISTRY = DATA / "resources.json"
 USE_LOG = DATA / "resources_log.jsonl"
 INBOX = DATA / "inbox"
 CHECK_EVERY = 3600
-KINDS = {"local": "本机", "server": "服务器", "pi": "树莓派", "camera": "相机", "lidar": "雷达", "arm": "机械臂",
-         "other": "其他"}
-EXCLUSIVE = {"camera", "lidar", "arm"}  # one user at a time unless you say otherwise
+KINDS = {"local": "本机", "server": "服务器", "robot": "机器人",
+         # added before robots had keepers; still shown, no longer offered
+         "camera": "相机", "lidar": "雷达", "arm": "机械臂", "other": "其他"}
+EXCLUSIVE = {"robot", "camera", "lidar", "arm"}  # one user at a time unless you say otherwise
 PRIORITY = {"高": 3, "普通": 2, "低": 1}
 
 # What a resource has, as JSON on one line. Plain python3 (a Pi or a server has it); nothing is installed.
@@ -145,6 +150,9 @@ class Resources:
         self.priority: dict[str, int] = reg.get("priority") or {}
         self.status: dict[str, dict] = {}  # id -> {online, checked, error, facts}
         self._checking: dict[str, asyncio.Task] = {}  # a check under way: whoever asks again waits for it
+        for r in self.items:
+            if r["kind"] == "pi":  # a Raspberry Pi is a robot now: it gets a keeper
+                r["kind"] = "robot"
         if not any(r["kind"] == "local" for r in self.items):
             self.items.insert(0, {"id": "local", "name": "本机", "kind": "local", "note": "运行 Principal 的这台电脑",
                                   "created": time.time()})
@@ -178,6 +186,63 @@ class Resources:
             r = next((p for p in self.items if p["id"] == r["parent"]), r)
         return r
 
+    def _agent(self, r: dict) -> str | None:
+        """A robot's keeper: the id of its home in core/labs.py, when it has one."""
+        return r.get("agent") if r.get("agent") in self.labs.labs else None
+
+    def add_robot(self, body: dict) -> dict:
+        """Add a robot (or give one that has none a keeper): the device, and the agent who looks after it,
+        living in a folder of its own."""
+        new = not body.get("id")
+        name = (body.get("name") or "").strip()
+        if any(l["name"] == name and l.get("robot") != body.get("id") for l in self.labs.labs.values()):
+            raise LabError(f"已经有叫「{name}」的实验室或机器人了，换个名字")
+        r = self.save({**body, "kind": "robot"})
+        if self._agent(r) is None:
+            try:
+                lab = self.labs.create(r["name"], body.get("mode") or "new", body.get("path"), "solo",
+                                       body.get("agent") or {}, robot=r["id"])
+            except LabError:
+                if new:
+                    self.remove(r["id"])
+                raise
+            r["agent"] = lab["id"]
+            self._save()
+        else:
+            self.labs.rename(r["agent"], r["name"])
+        self._publish()
+        return {**r, "agent": r["agent"]}
+
+    def where(self, r: dict) -> str:
+        """How to reach it, in a few words."""
+        if r["kind"] == "local":
+            return "运行 Principal 的这台电脑"
+        if r.get("parent"):
+            return "接在" + self.host_of(r)["name"] + "上"
+        s = r.get("ssh") or {}
+        return f"{s.get('user') + '@' if s.get('user') else ''}{s.get('host', '')}" + (
+            f":{s['port']}" if s.get("port") not in (None, 22) else "")
+
+    def describe(self, r: dict) -> str:
+        """What it has, from the last check: for a briefing or a summary line."""
+        st = self.status.get(r["id"]) or self.status.get(self.host_of(r)["id"]) or {}
+        f = st.get("facts") or {}
+        bits = []
+        if f.get("os"):
+            bits.append(f"{f['os']} · {f.get('arch', '')}")
+        if f.get("cpus"):
+            bits.append(f"{f['cpus']} 核")
+        if f.get("mem_total"):
+            bits.append(f"内存 {f['mem_total'] / 1024:.0f}G")
+        if f.get("gpus"):
+            bits.append("显卡 " + "、".join(g["name"] for g in f["gpus"]))
+        cams = [c["name"] for c in f.get("cameras") or []] + (["排线摄像头"] if f.get("csi") else [])
+        if f:
+            bits.append("摄像头：" + ("、".join(cams) if cams else "没有"))
+        if f.get("serial"):
+            bits.append("串口 " + "、".join(f["serial"]))
+        return "，".join(bits)
+
     def exclusive(self, r: dict) -> bool:
         return r.get("exclusive", r["kind"] in EXCLUSIVE)
 
@@ -206,10 +271,13 @@ class Resources:
         if entry is None:
             if any(r["name"] == name for r in self.items):
                 raise LabError(f"已经有一个叫「{name}」的资源了")
-            entry = {"id": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:20] or kind, "created": time.time()}
+            entry = {"id": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:20] or f"{kind}-{secrets.token_hex(2)}",
+                     "created": time.time()}
             if any(r["id"] == entry["id"] for r in self.items):
                 entry["id"] += "-" + secrets.token_hex(2)
             self.items.append(entry)
+        if entry.get("agent") in self.labs.labs:
+            self.labs.rename(entry["agent"], name)
         entry.update(name=name, kind=kind, ssh=ssh, parent=body.get("parent") or None,
                      note=(body.get("note") or "").strip(), photo=(body.get("photo") or "").strip())
         if "exclusive" in body and body["exclusive"] is not None:
@@ -225,6 +293,8 @@ class Resources:
             raise LabError("本机不能删")
         if any(l["res"] == r["id"] for l in self.leases):
             raise LabError(f"{r['name']} 正在被用，先收回再删")
+        if self._agent(r):
+            self.labs.remove(r["agent"])  # the keeper's folder and its notes stay on disk
         self.items = [x for x in self.items if x["id"] != r["id"]]
         for x in self.items:
             if x.get("parent") == r["id"]:
@@ -237,7 +307,7 @@ class Resources:
     def listing(self) -> list[dict]:
         out = []
         for r in self.items:
-            out.append({**r, "kind_label": KINDS.get(r["kind"], r["kind"]),
+            out.append({**r, "kind_label": KINDS.get(r["kind"], r["kind"]), "agent": self._agent(r),
                         "exclusive": self.exclusive(r), "status": self.status.get(r["id"]),
                         "leases": [l for l in self.leases if l["res"] == r["id"]],
                         "queue": [q for q in self.queue if q["res"] == r["id"]],
@@ -301,7 +371,8 @@ class Resources:
     def use(self, caller: str, ref: str, purpose: str, heavy: bool) -> dict:
         r = self.get(ref)
         who, lab_id = self._holder(caller)
-        if any(l["res"] == r["id"] and l["holder"] == caller for l in self.leases):
+        mine = next((l for l in self.leases if l["res"] == r["id"] and l["holder"] == caller), None)
+        if mine and (mine["heavy"] or not heavy):
             return {"text": f"{r['name']} 已经在你名下了。用完记得 lab res done {r['name']}。"}
         if (held := self._conflict(r, heavy, caller)) is not None:
             if not any(q["res"] == r["id"] and q["holder"] == caller for q in self.queue):
@@ -313,7 +384,13 @@ class Resources:
             pos = [q["holder"] for q in self.queue if q["res"] == r["id"]].index(caller) + 1
             return {"text": f"{r['name']} 现在归 {held['who']}（{held['purpose']}，已用 {_ago(held['since'])}）。"
                             f"你排在第 {pos} 位，轮到你时会通知你；在那之前{'不要在它上面开训练' if heavy and not self.exclusive(r) else '先别用它'}。"}
-        self._grant(r, {"holder": caller, "who": who, "lab": lab_id, "purpose": purpose, "heavy": heavy})
+        if mine:  # light use becoming heavy: the same lease, now heavy
+            mine.update(heavy=True, purpose=purpose)
+            self._save()
+            self._log(caller, r, "改成重活", purpose)
+            self._publish()
+        else:
+            self._grant(r, {"holder": caller, "who": who, "lab": lab_id, "purpose": purpose, "heavy": heavy})
         tip = "它是独占的，" if self.exclusive(r) else ("这是重活，别人这段时间不会在上面开训练；" if heavy else "")
         return {"text": f"{r['name']} 归你用了：{purpose}。{tip}用完 lab res done {r['name']}。"}
 
@@ -376,10 +453,10 @@ class Resources:
             raise LabError(f"{r['name']} 现在归 {held['who']}（{held['purpose']}），先 lab res use 排队")
 
     async def _ask(self, caller: str, r: dict, command: str):
-        """The same danger rules as on this computer; on a resource nothing counts as the role's own folder."""
+        """The same danger rules as on this computer; on a device only ~/principal and /tmp count as one's own."""
         sys.path.insert(0, str(ROOT / "core/hooks"))
-        from guard import matches
-        hits = matches(command, "/", None)
+        from guard import REMOTE_OWN, matches
+        hits = matches(command, "/", None if self.host_of(r)["kind"] == "local" else REMOTE_OWN)
         if not hits or self.approvals is None:
             return
         ok, _ = await self.approvals.request({"session_key": caller, "label": f"在{r['name']}上：{'、'.join(hits)}",
@@ -469,30 +546,40 @@ class Resources:
         return {"text": f"拍好了：{local}\n要发给用户就 lab send-photo {local} \"说明\"", "path": str(local)}
 
     def summary(self) -> str:
-        """For lab status and `lab res`: every resource, whether it is up, who uses it, who waits."""
+        """For lab status and `lab res`: every server and robot, whether it is up, who uses it, who waits."""
         if not self.items:
             return "还没有登记资源。"
+        robots = [r for r in self.items if r["kind"] == "robot"]
+        servers = [r for r in self.items if r["kind"] != "robot"]
         lines = []
-        for r in self.items:
-            st = self.status.get(r["id"]) or {}
-            f = st.get("facts") or {}
-            state = "在线" if st.get("online") else ("离线" if st else "还没检查")
-            bits = []
-            if f.get("gpus"):
-                bits.append("显卡 " + "、".join(f"{g['name']} {g['util']}%·{g['mem_used'] // 1024}/{g['mem_total'] // 1024}G" for g in f["gpus"]))
-            if f.get("mem_total"):
-                bits.append(f"内存余 {f['mem_free'] / 1024:.0f}/{f['mem_total'] / 1024:.0f}G")
-            if f.get("cameras") or f.get("csi"):
-                bits.append("有摄像头")
-            where = r["ssh"]["host"] if r.get("ssh") else ("插在 " + self.host_of(r)["name"] if r.get("parent") else "")
-            lines.append(f"- {r['name']}（{KINDS.get(r['kind'], r['kind'])}{'，独占' if self.exclusive(r) else ''}"
-                         f"{'，' + where if where else ''}）：{state}{'；' + '，'.join(bits) if bits else ''}")
-            for l in self.leases:
-                if l["res"] == r["id"]:
-                    lines.append(f"    在用：{l['who']} · {l['purpose']}{'（重活）' if l['heavy'] else ''} · {_ago(l['since'])}")
-            for q in self.queue:
-                if q["res"] == r["id"]:
-                    lines.append(f"    排队：{q['who']} · {q['purpose']}")
+        for title, group in (("服务器（各实验室共用；开训练先 lab res use <服务器> \"<用途>\" --heavy）", servers),
+                             ("机器人（各有负责人：要它做事用 lab ask <机器人> \"...\" 找负责人）", robots)):
+            if not group:
+                continue
+            lines.append(title)
+            for r in group:
+                st = self.status.get(r["id"]) or {}
+                f = st.get("facts") or {}
+                state = "在线" if st.get("online") else ("离线" if st else "还没检查")
+                bits = []
+                if f.get("gpus"):
+                    bits.append("显卡 " + "、".join(f"{g['name']} {g['util']}%·{g['mem_used'] // 1024}/{g['mem_total'] // 1024}G" for g in f["gpus"]))
+                if f.get("mem_total"):
+                    bits.append(f"内存余 {f['mem_free'] / 1024:.0f}/{f['mem_total'] / 1024:.0f}G")
+                if f.get("cameras") or f.get("csi"):
+                    bits.append("有摄像头")
+                if r["kind"] == "robot":
+                    agent = self._agent(r)
+                    bits.append(f"负责人：{'lab ask ' + r['name'] if agent else '还没有（请用户在 APP 里安排）'}")
+                where = self.where(r) if r["kind"] != "local" else ""
+                lines.append(f"- {r['name']}（{KINDS.get(r['kind'], r['kind'])}{'，独占' if self.exclusive(r) and r['kind'] != 'robot' else ''}"
+                             f"{'，' + where if where else ''}）：{state}{'；' + '，'.join(bits) if bits else ''}")
+                for l in self.leases:
+                    if l["res"] == r["id"]:
+                        lines.append(f"    在用：{l['who']} · {l['purpose']}{'（重活）' if l['heavy'] else ''} · {_ago(l['since'])}")
+                for q in self.queue:
+                    if q["res"] == r["id"]:
+                        lines.append(f"    排队：{q['who']} · {q['purpose']}")
         if self.priority:
             names = {l["id"]: l["name"] for l in self.labs.labs.values()}
             level = {v: k for k, v in PRIORITY.items()}

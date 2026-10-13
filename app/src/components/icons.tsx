@@ -37,3 +37,4 @@ export const CameraIcon = (p: P) => <Svg {...p}><path d="M4 8h3l2-3h6l2 3h3a1 1 
 export const RadarIcon = (p: P) => <Svg {...p}><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /><path d="M12 12 18.5 5.5" /></Svg>;
 export const ArmIcon = (p: P) => <Svg {...p}><path d="M5 20h8M9 20v-4l-3-5 6-6 5 4" /><path d="m17 9 3 1-1 3" /><circle cx="6" cy="11" r="1.5" /><circle cx="12" cy="5" r="1.5" /></Svg>;
 export const BoxIcon = (p: P) => <Svg {...p}><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z" /><path d="m4 7.5 8 4.5 8-4.5M12 12v9" /></Svg>;
+export const RobotIcon = (p: P) => <Svg {...p}><rect x="4.5" y="8" width="15" height="11" rx="3" /><path d="M12 8V4.5" /><circle cx="12" cy="3.5" r="1" /><path d="M9.5 12.5v1M14.5 12.5v1M2.5 12v3M21.5 12v3" /></Svg>;

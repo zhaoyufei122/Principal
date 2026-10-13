@@ -143,6 +143,24 @@ def its_own_business(name: str, rest: list[str], scope: Scope) -> bool:
     return False
 
 
+SSH_ARG = set("BbcDEeFIiJLlmOoPpQRSWw")  # ssh options that take a value
+REMOTE_OWN = os.path.expanduser("~/principal")  # where code lives on a device; ~ reads the same on both sides
+
+
+def ssh_remote(words: list[str]) -> tuple[str, str]:
+    """(host, the command `ssh [options] host <command>` runs there); the command is '' for a login shell."""
+    i = 0
+    while i < len(words) and words[i].startswith("-") and words[i] != "--":
+        flags = words[i][1:]
+        i += 1
+        for j, c in enumerate(flags):  # -i key takes the next word; -p22 carries its value; -tt are flags only
+            if c in SSH_ARG:
+                i += j == len(flags) - 1
+                break
+    i += i < len(words) and words[i] == "--"
+    return (words[i] if i < len(words) else ""), " ".join(words[i + 1:])
+
+
 def matches(command: str, cwd: str = "", own: str | None = None) -> list[str]:
     """Labels of the danger rules this shell line triggers that are yours to decide (empty: go ahead)."""
     rules = json.loads(RULES.read_text(encoding="utf-8"))
@@ -156,6 +174,11 @@ def matches(command: str, cwd: str = "", own: str | None = None) -> list[str]:
         name, rest = os.path.basename(words[0]), words[1:]
         if name == "cd" and rest:
             scope.cwd = scope.path(rest[0]) or scope.cwd
+            continue
+        if name == "ssh" and (remote := ssh_remote(rest))[1]:
+            # a robot's keeper works on its device over ssh: the same rules there; its own folder there is
+            # ~/principal (and /tmp), whoever's home that is
+            hits += [f"{h}（在 {remote[0]} 上）" for h in matches(remote[1], "/", REMOTE_OWN)]
             continue
         if name == "git":  # global options come before the subcommand: git -C repo push
             while rest and rest[0].startswith("-"):
