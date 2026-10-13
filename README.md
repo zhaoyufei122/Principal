@@ -24,6 +24,17 @@
 
 ---
 
+## 给试用的朋友
+
+- **仓库是私有的。** 把你的 GitHub 用户名发给作者，收到邀请邮件后点接受，就能克隆了。
+- **最省事的装法：让你的 AI 来装。** 克隆下来以后，在文件夹里打开你的 AI 命令行（Claude Code、Codex 都行），对它说：
+  > 读 docs/SETUP_FOR_AI.md，照着帮我把 Principal 装好、配好。
+
+  它会检查环境、跑安装脚本，再告诉你哪些要你自己做（登录 AI 工具、填飞书或 Telegram）。说明在 [docs/SETUP_FOR_AI.md](docs/SETUP_FOR_AI.md)。
+- **它是作者自己每天在用的工具**，功能是边用边加、边用边改出来的，带着作者的工作习惯（机器人实验室、几家 AI 一起用）。用着不顺手的地方，用左下角的反馈按钮告诉作者。
+- **目前只支持 Linux**（在 Ubuntu 24.04 上开发）。想在 Windows 上用，可以自己或让 AI 移植，代码按 AGPL-3.0-only 开放；做好了欢迎发回来。
+- **请不要直接往这个仓库推送。** 私有仓库的协作者都有写权限；想改代码请新建分支、提 Pull Request，见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
 ## 为什么做它
 
 同时用好几家 AI 时，它们是散的：每个开在各自的终端里，彼此不知道对方在干什么；离开电脑就管不了；额度分散在各家网站；AI 在后台删文件、`git push`、占满 GPU，没人把关。
@@ -112,7 +123,7 @@ cd Principal
 
 `install.sh` 不需要 sudo：建 Python 环境、装依赖、准备 Node 22（没有就下载到 `~/.local/opt`，只用来构建界面）、下载 Electron、构建界面、加到应用菜单。国内网络先 `export https_proxy=…`；Electron 下载慢可以加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。
 
-> 仓库目前是私有的：需要作者把你加为协作者，并且你的 git 能登录 GitHub（推荐用 SSH 地址克隆；用 HTTPS 的话先 `gh auth login`）。APP 检查更新时用的就是这份登录。
+> 仓库目前是私有的：需要作者把你加为协作者，并且你的 git 能登录 GitHub（推荐用 SSH 地址克隆；用 HTTPS 的话先 `gh auth login`）。APP 检查更新时用的就是这份登录。不想自己一步步来，就让你的 AI 照着 [docs/SETUP_FOR_AI.md](docs/SETUP_FOR_AI.md) 装。
 
 **第一次打开**：从应用菜单打开 **Principal**（或 `./principal.sh`），会弹出设置，都可以以后在左下角 ⚙ 里改：
 
