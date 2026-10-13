@@ -255,33 +255,56 @@ class Labs:
         write_json(REGISTRY, {"labs": [{"id": l["id"], "path": l["path"]} for l in self.labs.values()]})
         self.bus.publish("labs", labs=self.listing())
 
-    def add_role(self, lab_id: str, title: str, kind: str, duty: str, provider: str, model: str, effort: str) -> dict:
+    def add_role(self, lab_id: str, title: str, kind: str, duty: str, provider: str, model: str, effort: str,
+                 session_id: str | None = None, session_title: str = "") -> dict:
+        """A new member; with session_id it carries on a session you already had in this folder (a Kimi you
+        worked with in a terminal, say), context and all."""
         lab = self.get(lab_id)
         if kind not in ("worker", "reviewer"):
             raise LabError("岗位类型只能是执行或复核")
         rid = _slug(title, "")
-        if not rid or any(r["id"] == rid for r in lab["roles"]):
+        if not rid or rid.isdigit() or any(r["id"] == rid for r in lab["roles"]):  # 分析员2 -> m1, not "2"
             n = 1
             while any(r["id"] == f"m{n}" for r in lab["roles"]):
                 n += 1
             rid = f"m{n}"
         role = {"id": rid, "title": title.strip() or KIND_CN[kind], "kind": kind, "duty": duty.strip(),
                 "provider": provider, "model": model, "effort": effort}
+        if session_id and any(s.get("session_id") == session_id for s in self.sessions.specs.values()):
+            raise LabError("这个会话已经被别的岗位用着了")
         lab["roles"].append(role)
         self._ensure_session(lab, role)
+        if session_id:
+            self.sessions.adopt(key_of(lab_id, rid), session_id, session_title)
         self._save(lab)
         self._tell_pi(lab, f"新成员加入：{role['id']}（{role['title']} · {model_name(provider, model)}）。职责：{role['duty'] or '未写'}")
-        self.log(lab, {"kind": "system", "text": f"新增岗位 {role['title']}（{role['id']}）"})
+        self.log(lab, {"kind": "system", "text": f"新增岗位 {role['title']}（{role['id']}）"
+                                                 + (f"，接续已有会话：{session_title or session_id}" if session_id else "")})
         return role
 
     def update_role(self, lab_id: str, role_id: str, **changes) -> dict:
         lab = self.get(lab_id)
         role = self.role(lab, role_id)
-        allowed = {k: v for k, v in changes.items() if k in ("title", "duty", "provider", "model", "effort") and v is not None}
+        allowed = {k: v.strip() if k in ("title", "duty") else v for k, v in changes.items()
+                   if k in ("title", "duty", "provider", "model", "effort") and v is not None}
+        if "title" in allowed and not allowed["title"]:
+            raise LabError("岗位名称不能为空")
+        before = {k: role.get(k) for k in ("title", "duty")}
         role.update(allowed)
         key = key_of(lab_id, role_id)
         self.sessions.update(key, label=f"{lab['name']} · {role['title']}", provider=role["provider"],
                              model=role["model"], effort=role["effort"])
+        if any(role.get(k) != before[k] for k in before):  # its briefing changed: it gets the new one next turn
+            for r in lab["roles"]:
+                spec = self.sessions.specs.get(key_of(lab_id, r["id"]))
+                if spec and spec.get("started") and (r is role or role["title"] != before["title"]):
+                    spec["brief_pending"] = True  # the members list names it too
+            self.sessions._save()
+            what = f"「{role['title']}」的职责改成了：{role['duty'] or '（空）'}" if role["duty"] != before["duty"] \
+                else f"「{before['title']}」改名为「{role['title']}」"
+            self.log(lab, {"kind": "system", "text": what})
+            if role_id != "pi":
+                self._tell_pi(lab, what)
         self._save(lab)
         return role
 
@@ -296,9 +319,12 @@ class Labs:
         self._tell_pi(lab, f"成员 {role_id}（{role['title']}）已被移出实验室。")
 
     def candidates(self, lab_id: str, role_id: str) -> list[dict]:
+        return self.sessions_in(lab_id, self.role(self.get(lab_id), role_id)["provider"])
+
+    def sessions_in(self, lab_id: str, provider: str) -> list[dict]:
+        """Sessions of this CLI already in the lab's folder (you used it there in a terminal): one can be carried on."""
         lab = self.get(lab_id)
-        role = self.role(lab, role_id)
-        adapter = self.sessions.adapters.get(role["provider"])
+        adapter = self.sessions.adapters.get(provider)
         in_use = {s.get("session_id") for s in self.sessions.specs.values()}
         return [{**c, "in_use": c["id"] in in_use} for c in (adapter.list_sessions(lab["path"]) if adapter else [])]
 

@@ -6,6 +6,7 @@ by a PreToolUse hook (core/hooks/guard.py) in a generated config: the user's ~/.
 written as JSON to data/, so the user's own file is never touched.
 """
 
+import hashlib
 import json
 import re
 import shutil
@@ -50,6 +51,23 @@ def _texts(msg: dict, kind: str) -> list[str]:
     return [c.get(kind, "") for c in content or [] if isinstance(c, dict) and c.get("type") == kind]
 
 
+def _first_input(wire: Path) -> str:
+    """What the session was started with: its first real message (not a /command)."""
+    try:
+        with wire.open(encoding="utf-8") as f:
+            for line in f:
+                m = json.loads(line).get("message") or {}
+                if m.get("type") == "TurnBegin":
+                    u = (m.get("payload") or {}).get("user_input")
+                    text = (u if isinstance(u, str) else " ".join(
+                        x.get("text", "") for x in u or [] if isinstance(x, dict))).strip()
+                    if text and not text.startswith("/"):
+                        return " ".join(text.split())[:80]
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def tool_summary(name: str, args: dict) -> tuple[str, str]:
     if name == "Shell":
         cmd = args.get("command", "")
@@ -71,6 +89,24 @@ class KimiAdapter(Adapter):
 
     def __init__(self):
         self.exe = shutil.which("kimi") or str(Path.home() / ".local/bin/kimi")
+
+    def list_sessions(self, cwd: str, limit: int = 30) -> list[dict]:
+        """Kimi keeps a folder's sessions under ~/.kimi/sessions/<md5 of the folder path>/<session id>/."""
+        root = Path.home() / ".kimi/sessions" / hashlib.md5(cwd.encode()).hexdigest()
+        out = []
+        for d in root.glob("*/"):
+            wire = d / "wire.jsonl"
+            if not wire.exists():
+                continue
+            try:
+                state = json.loads((d / "state.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                state = {}
+            if state.get("archived"):
+                continue
+            title = (state.get("custom_title") or "").strip() or _first_input(wire) or d.name
+            out.append({"id": d.name, "title": title, "updated": wire.stat().st_mtime})
+        return sorted(out, key=lambda c: c["updated"], reverse=True)[:limit]
 
     def build_cmd(self, spec: dict, prompt: str) -> list[str]:
         cmd = [self.exe, "--print", "--output-format", "stream-json", "-m", spec["model"],

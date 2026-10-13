@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import type { Catalog, Lab, LabRow, Resource, Role, Run, Task } from "../types";
 import { clock, externalBy, VENDOR_ICON } from "../util";
-import { LockIcon, PlusIcon, RefreshIcon, XIcon } from "./icons";
+import { LockIcon, PencilIcon, PlusIcon, RefreshIcon, XIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { NewPersonModal } from "./NewPerson";
 import { DevicePanel } from "./Robots";
@@ -15,6 +15,7 @@ function modelLabel(catalog: Catalog, r: { provider: string; model: string }) {
 }
 
 const short = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
+const CLI_NAME: Record<string, string> = { claude: "Claude Code", deepseek: "Claude Code", codex: "Codex", kimi: "Kimi", agy: "Antigravity" };
 
 // ------------------------------------------------------------------ HQ grid
 
@@ -140,7 +141,7 @@ export function AdoptModal({ lab, role, onClose }: { lab: string; role: Role; on
   return (
     <Modal title={`「${role.title}」接续已有会话`} onClose={onClose} footer={<Button onClick={onClose}>关闭</Button>}>
       <p className="text-[12.5px] leading-6 text-ink2">
-        选一个你在这个文件夹里用 {role.provider === "codex" ? "Codex" : "Claude Code"} 开过的会话，岗位就接着它干，原来的上下文都还在。
+        选一个你在这个文件夹里用 {CLI_NAME[role.provider] ?? role.provider} 开过的会话，岗位就接着它干，原来的上下文都还在。
         下一轮会先附上岗位说明。<b className="font-medium text-ink">接续后别在终端里同时用这个会话。</b>
       </p>
       {err && <div className="rounded-lg bg-critical/10 px-3 py-2 text-[12px] text-critical">{err}</div>}
@@ -164,9 +165,9 @@ export function AdoptModal({ lab, role, onClose }: { lab: string; role: Role; on
 
 // ------------------------------------------------------------------ lab view
 
-function RoleCard({ role, catalog, selected, activity, titleOf, onSelect, onRotate, onRemove }: {
+function RoleCard({ role, catalog, selected, activity, titleOf, onSelect, onEdit, onRotate, onRemove }: {
   role: Role; catalog: Catalog; selected: boolean; activity: string | null; titleOf: (key: string) => string;
-  onSelect: () => void; onRotate: () => void; onRemove?: () => void;
+  onSelect: () => void; onEdit: () => void; onRotate: () => void; onRemove?: () => void;
 }) {
   const working = role.state === "working";
   const external = role.state === "external";
@@ -191,9 +192,11 @@ function RoleCard({ role, catalog, selected, activity, titleOf, onSelect, onRota
       <div className="mt-2 truncate text-[11.5px] text-ink2" title={role.duty}>
         {working ? <span className="text-accent">{activity ?? "工作中…"}</span>
           : external ? <span className={yours ? "text-human" : "text-accent"}>{by.text}</span>
-          : role.duty || "—"}
+          : role.duty || <button onClick={(e) => { e.stopPropagation(); onEdit(); }} className="text-muted hover:text-accent">还没写职责 · 点这里写</button>}
       </div>
-      <div className="absolute right-2 top-2 hidden gap-0.5 group-hover:flex">
+      <div className="absolute right-2 top-2 hidden gap-0.5 rounded-lg bg-panel p-0.5 shadow-sm ring-1 ring-line group-hover:flex">
+        <button title="改名称和职责" onClick={(e) => { e.stopPropagation(); onEdit(); }}
+                className="rounded-md p-1 text-muted hover:bg-sunken hover:text-ink"><PencilIcon className="h-3.5 w-3.5" /></button>
         <button title="换一位新人（现在这位先写交接，记录保留）" onClick={(e) => { e.stopPropagation(); onRotate(); }}
                 className="rounded-md p-1 text-muted hover:bg-sunken hover:text-ink"><RefreshIcon className="h-3.5 w-3.5" /></button>
         {onRemove && (
@@ -202,6 +205,60 @@ function RoleCard({ role, catalog, selected, activity, titleOf, onSelect, onRota
         )}
       </div>
     </div>
+  );
+}
+
+function EditRoleModal({ lab, role, onClose }: { lab: Lab; role: Role; onClose: () => void }) {
+  const [title, setTitle] = useState(role.title);
+  const [duty, setDuty] = useState(role.duty);
+  const [err, setErr] = useState("");
+  const save = async () => {
+    try {
+      await api.patchRole(lab.id, role.id, { title, duty });
+      onClose();
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+  return (
+    <Modal title={`「${role.title}」的名称和职责`} onClose={onClose}
+           footer={<><Button onClick={onClose}>取消</Button><Button kind="primary" onClick={save} disabled={!title.trim()}>保存</Button></>}>
+      <Field label="岗位名称"><input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>
+      <Field label="职责" hint={role.kind === "pi" ? "写进它的岗位说明，下一轮开始照新的做" : "写进它的岗位说明，下一轮开始照新的做；PI 也会收到通知"}>
+        <textarea className={`${inputCls} min-h-[96px] resize-y`} value={duty} onChange={(e) => setDuty(e.target.value)} autoFocus
+                  placeholder={role.kind === "reviewer" ? "审查 PI 的实验设计和结论，只给建议" : "负责数据处理部分"} />
+      </Field>
+      {err && <div className="rounded-lg bg-critical/10 px-3 py-2 text-[12px] text-critical">{err}</div>}
+    </Modal>
+  );
+}
+
+type Candidate = { id: string; title: string; updated: number; in_use: boolean };
+
+/** For a new member: start fresh, or carry on a session you already had with this CLI in the lab's folder. */
+function SessionPicker({ lab, provider, value, onChange }: { lab: Lab; provider: string; value: Candidate | null; onChange: (c: Candidate | null) => void }) {
+  const [rows, setRows] = useState<Candidate[] | null>(null);
+  useEffect(() => {
+    setRows(null);
+    onChange(null);
+    api.labSessions(lab.id, provider).then(setRows).catch(() => setRows([]));
+  }, [lab.id, provider]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!rows?.length) return null;
+  const opt = (c: Candidate | null) => {
+    const on = value?.id === c?.id || (!value && !c);
+    return (
+      <button key={c?.id ?? "new"} disabled={c?.in_use} onClick={() => onChange(c)}
+              className={`flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left ring-1 disabled:opacity-50 ${on ? "bg-accent-soft ring-accent/50" : "ring-line hover:bg-sunken"}`}>
+        <span className="min-w-0 flex-1 truncate text-[12.5px]" title={c?.title}>{c ? c.title : "新开一个会话（全新的人）"}</span>
+        {c && <span className="shrink-0 text-[10.5px] text-muted">{c.in_use ? "已在别的岗位" : clock(c.updated)}</span>}
+      </button>
+    );
+  };
+  return (
+    <Field label={`接续你在这个文件夹里的 ${CLI_NAME[provider] ?? provider} 会话（可选）`}
+           hint="接续后它带着原来的上下文上岗，下一轮先收到岗位说明。之后别在终端里同时用这个会话。">
+      <div className="max-h-48 space-y-1 overflow-y-auto">{opt(null)}{rows.map(opt)}</div>
+    </Field>
   );
 }
 
@@ -216,9 +273,11 @@ function AddRoleModal({ lab, catalog, initialKind, onClose }: { lab: Lab; catalo
       : first("claude") ? { provider: "claude", model: "claude-sonnet-5-5", effort: "high" }
       : { provider: Object.keys(catalog)[0] ?? "claude", model: first(Object.keys(catalog)[0] ?? "claude") ?? "", effort: "high" });
   const [err, setErr] = useState("");
+  const [carry, setCarry] = useState<Candidate | null>(null);
   const submit = async () => {
     try {
-      await api.addRole(lab.id, { title: title || KIND[kind], kind, duty, ...brain });
+      await api.addRole(lab.id, { title: title || KIND[kind], kind, duty, ...brain,
+                                  ...(carry ? { session_id: carry.id, session_title: carry.title } : {}) });
       onClose();
     } catch (e) {
       setErr(errorText(e));
@@ -241,6 +300,7 @@ function AddRoleModal({ lab, catalog, initialKind, onClose }: { lab: Lab; catalo
                   placeholder={kind === "reviewer" ? "审查 PI 的实验设计和结论，只给建议" : "负责数据处理部分"} />
       </Field>
       <Field label="由谁来做"><BrainPicker catalog={catalog} value={brain} onChange={setBrain} /></Field>
+      <SessionPicker lab={lab} provider={brain.provider} value={carry} onChange={setCarry} />
       {err && <div className="rounded-lg bg-critical/10 px-3 py-2 text-[12px] text-critical">{err}</div>}
     </Modal>
   );
@@ -448,13 +508,15 @@ export function LabView({ lab, catalog, target, activity, resources, rows, tasks
   const reviewers = lab.roles.filter((r) => r.kind === "reviewer");
   const workers = lab.roles.filter((r) => r.kind === "worker");
   const [replacing, setReplacing] = useState<Role | null>(null);
+  const [editing, setEditing] = useState<Role | null>(null);
   const rotate = (r: Role) => setReplacing(r);
   const remove = (r: Role) => {
     if (confirm(`把「${r.title}」移出实验室？\n它的对话记录会保留在 data/ 里。`)) api.removeRole(lab.id, r.id);
   };
   const card = (r: Role) => (
     <RoleCard titleOf={titleOf} key={r.id} role={r} catalog={catalog} selected={target === r.key} activity={activity[r.key] ?? null}
-              onSelect={() => onSelect(r.key)} onRotate={() => rotate(r)} onRemove={r.kind === "pi" ? undefined : () => remove(r)} />
+              onSelect={() => onSelect(r.key)} onEdit={() => setEditing(r)} onRotate={() => rotate(r)}
+              onRemove={r.kind === "pi" ? undefined : () => remove(r)} />
   );
 
   return (
@@ -524,6 +586,7 @@ export function LabView({ lab, catalog, target, activity, resources, rows, tasks
       </div>
       {adding && <AddRoleModal lab={lab} catalog={catalog} initialKind={adding} onClose={() => setAdding(null)} />}
       {protecting && <ProtectModal lab={lab} onClose={() => setProtecting(false)} />}
+      {editing && <EditRoleModal lab={lab} role={editing} onClose={() => setEditing(null)} />}
       {replacing && <NewPersonModal sessionKey={replacing.key} who={`${lab.name} · ${replacing.title}`}
                                     n={(replacing.past_sessions?.length ?? 0) + 1} onClose={() => setReplacing(null)} />}
     </main>

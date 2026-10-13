@@ -141,7 +141,8 @@ class SessionManager:
         spec = self.specs[key]
         if session_id == spec["session_id"]:
             return spec
-        self._new_session(spec)
+        if spec.get("started"):  # a role that never ran has no session worth keeping in its past
+            self._new_session(spec)
         spec.update(session_id=session_id, started=True, brief_pending=True)
         self._save()
         self._append(key, {"role": "system", "text": f"接续了本机已有的会话：{title or session_id}。上面是它之前的对话。",

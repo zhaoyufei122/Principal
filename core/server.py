@@ -102,6 +102,8 @@ class RoleIn(BaseModel):
     provider: str = "claude"
     model: str
     effort: str
+    session_id: str | None = None  # carry on a session already in the lab's folder
+    session_title: str = ""
 
 
 class RolePatch(BaseModel):
@@ -513,6 +515,10 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.post("/api/sessions/{key}/rotate", dependencies=[Depends(auth)])
     async def session_rotate(key: str, body: RotateIn):
         return await replace_person(key, body.handoff)
+
+    @app.get("/api/labs/{lab_id}/sessions/{provider}", dependencies=[Depends(auth)])
+    async def lab_sessions(lab_id: str, provider: str):
+        return await asyncio.to_thread(ctx.labs.sessions_in, lab_id, provider)
 
     @app.get("/api/labs/{lab_id}/roles/{role_id}/candidates", dependencies=[Depends(auth)])
     async def role_candidates(lab_id: str, role_id: str):

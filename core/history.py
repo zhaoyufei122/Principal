@@ -234,7 +234,9 @@ def codex_file(session_id: str) -> Path | None:
 
 
 def kimi_file(session_id: str) -> Path | None:
-    hits = sorted((Path.home() / ".kimi/sessions").glob(f"*/{session_id}/context.jsonl"))
+    """Kimi's event log of a session: every turn with its time. (context.jsonl is only what the model still sees:
+    after a compaction it starts over.)"""
+    hits = sorted((Path.home() / ".kimi/sessions").glob(f"*/{session_id}/wire.jsonl"))
     return hits[-1] if hits else None
 
 
@@ -263,42 +265,51 @@ def native(provider: str, cwd: str, session_id: str) -> list[dict] | None:
 
 # ---------------------------------------------------------------- Kimi
 
+def _kimi_input(u) -> str:
+    return (u if isinstance(u, str) else "\n".join(
+        x.get("text", "") for x in u or [] if isinstance(x, dict) and x.get("type") == "text")).strip()
+
+
 def _kimi_rows(line: str, state: dict) -> list[dict]:
-    """context.jsonl has no timestamps: a row takes the time in Principal's own tag, else the one before it."""
+    """wire.jsonl: one event per line, each with its time. A turn starts with what was typed or sent
+    (TurnBegin; SteerInput when typed into a running turn), then its thinking, words, tool calls and results.
+    A slash command typed in the terminal (/afk, /compact) shows with its answer, like Principal's own."""
     d = json.loads(line)
-    role, content = d.get("role"), d.get("content")
-    parts = [{"type": "text", "text": content}] if isinstance(content, str) else (content or [])
-    ts = state.get("kimi_ts", 0.0)
-    if role == "user":
-        text = "\n".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
-        m = re.search(r"· (\d\d)-(\d\d) (\d\d):(\d\d)\]", text)
-        if m:
-            year = datetime.now().year
-            ts = datetime(year, *map(int, m.groups())).timestamp()
-            state["kimi_ts"] = ts
-        return split_prompt(text, ts) if text and not text.startswith("<") else []
-    if role == "assistant":
-        rows = []
-        for p in parts:
-            if p.get("type") == "think" and p.get("think", "").strip():
-                rows.append({"role": "thinking", "text": p["think"], "ts": ts})
-            elif p.get("type") == "text" and p.get("text", "").strip():
-                rows.append({"role": "assistant", "text": p["text"], "ts": ts})
-        for tc in d.get("tool_calls") or []:
-            fn = tc.get("function") or {}
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            cmd = args.get("command") if fn.get("name") == "Shell" else None
-            row = {"role": "tool", "text": f"运行：{cmd[:200]}" if cmd else f"使用 {fn.get('name', '')}", "ts": ts,
-                   "detail": {"input": _clip(cmd or json.dumps(args, ensure_ascii=False, indent=1), IN_MAX)}}
-            state["tools"][tc.get("id")] = row
-            rows.append(row)
-        return rows
-    if role == "tool":
-        out = content if isinstance(content, str) else "\n".join(p.get("text", "") for p in parts)
-        _attach(state, d.get("tool_call_id"), re.sub(r"^<system>.*?</system>\n?", "", out), "<system>ERROR" not in out)
+    m = d.get("message") or {}
+    kind, p, ts = m.get("type"), m.get("payload") or {}, float(d.get("timestamp") or 0)
+    if kind in ("TurnBegin", "SteerInput"):
+        text = _kimi_input(p.get("user_input"))
+        state["kimi_cmd"] = None
+        if kind == "TurnBegin" and re.match(r"/[a-z][\w-]*(\s|$)", text):
+            row = {"role": "command", "command": text, "text": "", "ts": ts}
+            state["kimi_cmd"] = row
+            return [row]
+        return split_prompt(text, ts) if text else []
+    if kind == "ContentPart":
+        if state.get("kimi_cmd") is not None and p.get("type") == "text":  # the answer to a slash command
+            state["kimi_cmd"]["text"] = (state["kimi_cmd"]["text"] + "\n" + p.get("text", "")).strip()
+            return []
+        if p.get("type") == "think" and p.get("think", "").strip():
+            return [{"role": "thinking", "text": p["think"], "ts": ts}]
+        if p.get("type") == "text" and p.get("text", "").strip():
+            return [{"role": "assistant", "text": p["text"], "ts": ts}]
+        return []
+    if kind == "ToolCall":
+        fn = p.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        from core.agents.kimi import tool_summary
+        text, shown = tool_summary(fn.get("name", ""), args)
+        row = {"role": "tool", "text": text, "ts": ts, "detail": {"input": _clip(shown, IN_MAX)}}
+        state["tools"][p.get("id")] = row
+        return [row]
+    if kind == "ToolResult":
+        rv = p.get("return_value") or {}
+        _attach(state, p.get("tool_call_id"), rv.get("output"), not rv.get("is_error"))
+    elif kind == "CompactionEnd":
+        return [{"role": "system", "text": "Kimi 压缩了对话记录（之前的内容它只记得摘要）", "ts": ts}]
     return []
 
 
@@ -336,7 +347,15 @@ def busy_elsewhere(provider: str, path: Path) -> bool:
             if p.get("type") == "task_started":
                 return idle_for < 7200
         return False
-    return idle_for < 30  # kimi: no clear end marker, go by quiet time
+    if provider == "kimi":
+        for line in reversed(_tail(path)):
+            kind = ((json.loads(line) if line.strip().startswith("{") else {}).get("message") or {}).get("type")
+            if kind == "TurnEnd":
+                return False
+            if kind == "TurnBegin":
+                return idle_for < 7200
+        return False
+    return False
 
 
 def driven_by(session_id: str) -> str | None:

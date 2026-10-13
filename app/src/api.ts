@@ -70,8 +70,14 @@ export const api = {
   createLab: (body: { name: string; mode: "new" | "import"; path?: string; template: string; pi: { provider: string; model: string; effort: string } }) =>
     req<Lab>("POST", "/api/labs", body),
   removeLab: (id: string) => req("DELETE", `/api/labs/${id}`),
-  addRole: (lab: string, body: { title: string; kind: string; duty: string; provider: string; model: string; effort: string }) =>
+  addRole: (lab: string, body: { title: string; kind: string; duty: string; provider: string; model: string; effort: string;
+                                  session_id?: string; session_title?: string }) =>
     req<Role>("POST", `/api/labs/${lab}/roles`, body),
+  patchRole: (lab: string, role: string, body: { title?: string; duty?: string }) =>
+    req<Role>("PATCH", `/api/labs/${lab}/roles/${role}`, body),
+  /** Sessions of one CLI already in the lab's folder, for a new member to carry on. */
+  labSessions: (lab: string, provider: string) =>
+    req<{ id: string; title: string; updated: number; in_use: boolean }[]>("GET", `/api/labs/${lab}/sessions/${provider}`),
   removeRole: (lab: string, role: string) => req("DELETE", `/api/labs/${lab}/roles/${role}`),
   /** A new person in the role; the current one writes a handover first unless handoff is false. */
   replace: (key: string, handoff: boolean) =>
