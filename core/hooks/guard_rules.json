@@ -109,32 +109,12 @@
     "raw": "\\b(curl|wget)\\b[^;&]*\\|\\s*(sudo\\s+)?(ba|z|da)?sh\\b"
   },
   {
-    "label": "改动软件环境",
-    "cmd": [
-      "pip",
-      "pip3"
-    ],
-    "args": "^uninstall\\b"
-  },
-  {
-    "label": "改动软件环境",
-    "cmd": [
-      "uv"
-    ],
-    "args": "^pip\\s+uninstall\\b"
-  },
-  {
-    "label": "改动软件环境",
-    "cmd_re": "^python[\\d.]*$",
-    "args": "(^|\\s)-m\\s+pip\\s+uninstall\\b"
-  },
-  {
-    "label": "改动软件环境",
+    "label": "删除整个 conda 环境",
     "cmd": [
       "conda",
       "mamba"
     ],
-    "args": "^(remove|uninstall|env\\s+remove)\\b"
+    "args": "^(env\\s+remove|remove\\b.*--all|uninstall\\b.*--all)"
   },
   {
     "label": "改动软件环境",
@@ -156,25 +136,5 @@
   {
     "label": "控制机械臂",
     "raw": "joint_position_ctrl|ip\\s+link\\s+set\\s+can|\\bcansend\\b|sdk_tests/"
-  },
-  {
-    "label": "启动训练",
-    "cmd_re": "^python[\\d.]*$",
-    "args": "(^|\\s)\\S*\\btrain(_[\\w-]+)?\\.py\\b"
-  },
-  {
-    "label": "启动训练",
-    "cmd": [
-      "torchrun",
-      "deepspeed",
-      "lerobot-train"
-    ]
-  },
-  {
-    "label": "启动训练",
-    "cmd": [
-      "accelerate"
-    ],
-    "args": "^launch\\b"
   }
 ]
