@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-555">
   <img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-2ea44f">
-  <img alt="v0.5.0 alpha" src="https://img.shields.io/badge/version-0.5.0%20alpha-3b82f6">
+  <img alt="v0.6.0 alpha" src="https://img.shields.io/badge/version-0.6.0%20alpha-3b82f6">
   <img alt="Claude · Codex · Gemini · Kimi · DeepSeek" src="https://img.shields.io/badge/agents-Claude%20·%20Codex%20·%20Gemini%20·%20Kimi%20·%20DeepSeek-f59e0b">
 </p>
 
@@ -20,7 +20,7 @@
   <img src="docs/images/hero.png" alt="Principal：总部、待你批准的事、和秘书的对话" width="100%">
 </p>
 
-> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app, Feishu (飞书) or Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. Created and led by Yufei Zhao; licensed under AGPL-3.0-only. Version 0.5.0 alpha, Linux only, under active development; the interface is in Chinese for now.
+> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app, Feishu (飞书) or Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. Created and led by Yufei Zhao; licensed under AGPL-3.0-only. Version 0.6.0 alpha, Linux only, under active development; the interface is in Chinese for now.
 
 ---
 
@@ -154,6 +154,8 @@ cd Principal
 - **秘书在做什么**：总部的秘书卡片上是她本人：思考、查资料、分派任务、等你确认、完成、出错……随真实事件切换，身边的 AI Core 是她现在用的模型。点她的图可以预览所有状态。
 - **建实验室**：总部点"新建实验室"，新建文件夹或导入已有项目；选协作模板（单人、主导 + 复核、主导 + 分工），之后随时加岗位。
 - **接续已有会话**：岗位可以接着你在终端里开过的 Claude Code / Codex 会话干，原来的上下文都在。
+- **机器人**：总部"添加机器人"，用 SSH 连或者接在本机上。每台配一位负责人，给它开发接口、替别人用它，开发目录放在 Principal 里面（`data/robots/<名字>`）。跟秘书说"让树莓派拍张照"，秘书交给负责人去做。想自己上手测试，点机器人页面的「直连」，就是 ssh 到它上面的终端。
+- **服务器**：本机和租的 GPU 服务器登记在总部，各实验室共用；训练这类重活同一时间只给一个实验室，其他排队。
 - **岗位之间的命令**：`bin/lab --help`。
 
 ## 安全
@@ -232,7 +234,7 @@ Licensed under AGPL-3.0-only.
 
 Principal 由 Yufei Zhao 发起和主持，在 AI 编程工具的协助下开发和维护。其他开发者的贡献按实际贡献署名。
 
-当前版本 **v0.5.0 Alpha**：目前只正式支持 Linux，仍在积极开发中，功能和界面还会变化。想参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
+当前版本 **v0.6.0 Alpha**：目前只正式支持 Linux，仍在积极开发中，功能和界面还会变化。想参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 
