@@ -65,6 +65,10 @@ class Adapter:
         """Existing sessions of this CLI in a folder, newest first: [{id, title, updated}]."""
         return []
 
+    def extra_env(self, spec: dict) -> dict:
+        """Environment its CLI needs besides Principal's own (see DeepSeekAdapter)."""
+        return {}
+
     async def run_turn(self, spec: dict, prompt: str, on_event, on_proc) -> TurnResult:
         """spec: provider/model/effort/cwd/session_id/permission/add_dirs.
         on_event(dict) streams raw events to the UI; on_proc(proc) lets the manager cancel the turn."""

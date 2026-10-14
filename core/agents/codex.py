@@ -1,7 +1,13 @@
-"""Codex adapter: `codex exec` for the first turn, `codex exec resume <thread>` afterwards.
+"""Codex adapter: `codex exec` for the first turn, `codex exec resume <thread>` afterwards; or (interactive) the
+Codex of a role's terminal (core/console.py).
 
 Codex names the thread only after the first turn (thread.started), so the manager renames the session then.
 Read-only roles run in the read-only sandbox; workers may write inside the lab folder only.
+
+A terminal reports what happens inside through Codex's hooks, which take the same events and fields as Claude
+Code's. They are given on the command line (-c hooks.<Event>=...), so the user's own config is never touched, and
+--dangerously-bypass-hook-trust runs them without the review Codex asks for hooks it has not seen: they are
+Principal's own, the same reporter the Claude terminals use.
 """
 
 import json
@@ -9,7 +15,52 @@ import shutil
 from pathlib import Path
 
 from core.agents.base import Adapter, TurnResult, clean_env, session_title, spawn
-from core.config import BIN_DIR
+from core.config import BIN_DIR, ROOT
+
+REPORT = f"/usr/bin/python3 {ROOT / 'core/hooks/console_hook.py'}"
+HOOKS = {"SessionStart": 10, "UserPromptSubmit": 10, "PreToolUse": 10, "Stop": 10, "Interrupt": 3}  # timeout, s
+
+
+def record_event(ev: dict, texts: list[str], actions: dict) -> None:
+    """Fold one event (codex exec --json, or a terminal's session-file item made into one) into the turn's record."""
+    item = ev.get("item") or {}
+    if ev.get("type") != "item.completed":
+        return
+    if item.get("type") == "agent_message" and (item.get("text") or "").strip():
+        texts.append(item["text"])
+    elif item.get("type") == "command_execution":
+        actions[item.get("id") or len(actions)] = {"text": f"运行：{(item.get('command') or '')[:300]}",
+                                                   "ok": item.get("exit_code") == 0}
+    elif item.get("type") == "file_change":
+        for ch in item.get("changes") or []:
+            actions[f"{item.get('id')}:{ch.get('path')}"] = {"text": f"修改：{ch.get('path', '')}", "ok": True}
+
+
+def rollout_event(line: dict) -> dict | None:
+    """A step in a Codex session file, in the shape `codex exec --json` gives it (what the APP shows live)."""
+    p = line.get("payload") or {}
+    if line.get("type") != "event_msg" or p.get("type") != "item_completed":
+        return None
+    it = p.get("item") or {}
+    kind = it.get("type")
+    if kind == "AgentMessage":
+        text = "".join(c.get("text", "") for c in it.get("content") or [] if isinstance(c, dict))
+        return {"type": "item.completed", "item": {"id": it.get("id"), "type": "agent_message", "text": text}}
+    if kind == "CommandExecution":
+        cmd = it.get("command")
+        if isinstance(cmd, list):  # ["/bin/bash", "-lc", "ls -la"]: the line it ran
+            cmd = cmd[-1] if len(cmd) >= 3 and cmd[-2] in ("-lc", "-c") else " ".join(cmd)
+        return {"type": "item.completed", "item": {
+            "id": it.get("id"), "type": "command_execution", "command": cmd or "",
+            "aggregated_output": it.get("aggregated_output") or "", "exit_code": it.get("exit_code")}}
+    if kind == "FileChange":
+        changes = it.get("changes") or {}
+        return {"type": "item.completed", "item": {"id": it.get("id"), "type": "file_change", "changes": [
+            {"path": path, "kind": (v or {}).get("type", "")} for path, v in changes.items()]}}
+    if kind == "Reasoning":
+        text = "\n".join(x if isinstance(x, str) else x.get("text", "") for x in it.get("summary_text") or [])
+        return {"type": "item.completed", "item": {"id": it.get("id"), "type": "reasoning", "text": text}}
+    return None
 
 
 class CodexAdapter(Adapter):
@@ -43,12 +94,19 @@ class CodexAdapter(Adapter):
                     break
         return out
 
-    def build_cmd(self, spec: dict) -> list[str]:
+    def build_cmd(self, spec: dict, interactive: bool = False, settings: str | None = None) -> list[str]:
         sandbox = "read-only" if spec.get("permission") == "read" else "workspace-write"
-        opts = ["--json", "--skip-git-repo-check", "-m", spec["model"],
+        opts = ["-m", spec["model"],
                 "-c", f'model_reasoning_effort="{spec["effort"]}"',
                 "-c", f'sandbox_mode="{sandbox}"',
-                "-c", 'approval_policy="never"']  # nobody can answer an approval prompt in exec mode
+                "-c", 'approval_policy="never"']  # as in exec mode: nobody may be at the terminal to answer
+        if interactive:
+            cmd = [self.exe, *(["resume", spec["session_id"]] if spec.get("started") else []),
+                   "--dangerously-bypass-hook-trust", *opts]
+            for event, timeout in HOOKS.items():
+                cmd += ["-c", f"hooks.{event}=[{{hooks=[{{type=\"command\",command={json.dumps(REPORT)},timeout={timeout}}}]}}]"]
+            return cmd
+        opts = ["--json", "--skip-git-repo-check", *opts]
         if spec.get("started"):
             return [self.exe, "exec", "resume", spec["session_id"], *opts, "-"]
         return [self.exe, "exec", *opts, "-"]
@@ -58,31 +116,24 @@ class CodexAdapter(Adapter):
                          "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}"})
         proc = await spawn(self.build_cmd(spec), spec["cwd"], env, stdin_text=prompt)
         on_proc(proc)
-        thread, messages, error, done, actions = None, [], None, False, []
+        thread, messages, error, done, actions = None, [], None, False, {}
         async for raw in proc.stdout:
             try:
                 ev = json.loads(raw)
             except json.JSONDecodeError:
                 continue
             on_event(ev)
+            record_event(ev, messages, actions)
             t = ev.get("type")
             if t == "thread.started":
                 thread = ev.get("thread_id")
-            elif t == "item.completed" and (ev.get("item") or {}).get("type") == "agent_message":
-                messages.append(ev["item"].get("text", ""))
-            elif t == "item.completed" and (ev.get("item") or {}).get("type") == "command_execution":
-                it = ev["item"]
-                actions.append({"text": f"运行：{(it.get('command') or '')[:300]}", "ok": it.get("exit_code") == 0})
-            elif t == "item.completed" and (ev.get("item") or {}).get("type") == "file_change":
-                for ch in ev["item"].get("changes") or []:
-                    actions.append({"text": f"修改：{ch.get('path', '')}", "ok": True})
             elif t == "turn.completed":
                 done = True
             elif t in ("turn.failed", "error"):
                 error = (ev.get("error") or {}).get("message") or ev.get("message") or "Codex 出错"
         stderr = (await proc.stderr.read()).decode(errors="replace")[-2000:]
         await proc.wait()
-        record = {"texts": [m for m in messages if m.strip()], "actions": actions, "progressed": bool(messages or actions)}
+        record = {"texts": messages, "actions": list(actions.values()), "progressed": bool(messages or actions)}
         if done and messages:
             return TurnResult(True, messages[-1], thread, extra=record)  # earlier agent messages are progress notes
         return TurnResult(False, "", thread, error=_short(error) or stderr.strip() or f"codex 退出码 {proc.returncode}",

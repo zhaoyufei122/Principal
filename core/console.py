@@ -44,14 +44,15 @@ from pathlib import Path
 
 import pyte
 
+from core.agents import codex
 from core.agents.base import TurnResult, clean_env, die_with_parent
 from core.agents.claude import record_event, session_file
 from core.config import BIN_DIR, DATA, ROOT
-from core.history import busy_elsewhere
+from core.history import busy_elsewhere, codex_file
 
 log = logging.getLogger("console")
 
-PROVIDERS = {"claude", "deepseek"}  # Claude Code underneath; the other CLIs come later
+PROVIDERS = {"claude", "deepseek", "codex"}  # Claude Code underneath the first two; Kimi and Gemini come later
 SETTINGS = DATA / "console_settings.json"
 REGISTRY = Path.home() / ".claude/sessions"  # Claude Code lists its running sessions here, one file per process
 COLS, ROWS = 120, 36
@@ -206,6 +207,8 @@ class Turn:
     actions: dict = field(default_factory=dict)
     absorbed: list = field(default_factory=list)  # ids of Principal's interjections the model got within this turn
     carried: list = field(default_factory=list)   # ids left over: Claude Code runs them as the next turn
+    tid: str = ""          # Codex: the turn's id in its hooks
+    outcome: tuple | None = None  # Codex: how the session file says it ended, should its hook not come
 
     def finish(self, kind: str, data=None):
         if not self.end.done():
@@ -373,15 +376,24 @@ class Pty:
         return b"\x1bc" + modes + bytes(self.out)
 
     def text(self, last: int = 0) -> str:
-        lines = [line.rstrip() for line in self.screen.display]
+        try:
+            lines = [line.rstrip() for line in self.screen.display]
+        except IndexError:  # pyte stumbles over an empty cell left by a half-overwritten wide character
+            sc = self.screen
+            lines = ["".join(sc.buffer[y][x].data for x in range(sc.columns)).rstrip() for y in range(sc.lines)]
         return "\n".join(lines[-last:] if last else lines)
 
 
 class Console(Pty):
     """One interactive Claude Code in a pseudo-terminal."""
 
+    cli = "Claude Code"
+    inject_ok = True   # a message typed in mid-turn is queued for the model (see Consoles.inject)
+    menus = True       # asks things in its own menus without a hook (see Consoles._check_dialog)
+
     def __init__(self, key: str, spec: dict, on_output, on_exit):
         super().__init__(key, on_output, on_exit)
+        self.provider = spec.get("provider")
         self.cid = secrets.token_hex(6)  # hooks from an older process of this role are ignored
         self.sig = signature(spec)
         self.session_id = spec["session_id"]
@@ -465,8 +477,18 @@ class Console(Pty):
     def size(self) -> int:
         try:
             return self.transcript.stat().st_size
-        except OSError:
+        except (OSError, AttributeError):  # not written yet (Codex: no session file before the first message)
             return 0
+
+    def record(self, ev: dict, turn: Turn):
+        record_event(ev, turn.texts, turn.actions)
+
+    def own_status(self) -> str | None:
+        return own_status(self.pid)
+
+    @staticmethod
+    def held(spec: dict, ours: set[int]) -> int | None:
+        return held_elsewhere(spec["session_id"], ours)
 
     async def submit(self, text: str) -> Turn:
         """Type a message into the prompt box and press Enter."""
@@ -536,6 +558,106 @@ class Console(Pty):
             if not q.consumed and q.matches(text):
                 q.consumed = True
                 return
+
+
+class CodexConsole(Console):
+    """One interactive Codex. Its hooks report like Claude Code's (core/agents/codex.py); its session file is read for
+    the steps. Differences: a new session has no id and no file until the first message (SessionStart says both);
+    a message goes in as one bracketed paste (Codex takes fast typing for a paste and Enter then for a new line);
+    Esc ending a turn is an Interrupt hook; one typed mid-turn steers the running turn, so Principal waits instead."""
+
+    cli = "Codex"
+    inject_ok = False
+    menus = False
+
+    def __init__(self, key: str, spec: dict, on_output, on_exit):
+        super().__init__(key, spec, on_output, on_exit)
+        self.transcript = codex_file(spec["session_id"]) if spec.get("started") else None
+
+    async def boot(self) -> bool:
+        """Wait for its prompt line (› …) with no turn running. SessionStart comes only with the first message."""
+        end = time.monotonic() + BOOT_WAIT
+        while time.monotonic() < end and self.alive:
+            await asyncio.sleep(0.3)
+            bottom = self.text(12)
+            if re.search(r"^\s*› ", bottom, re.M) and "esc to interrupt" not in bottom.lower():
+                await asyncio.sleep(0.5)
+                self.ready.set()
+                return True
+        return False
+
+    async def submit(self, text: str) -> Turn:
+        text = typeable(text)
+        s = _squash(text)
+        turn = Turn("principal", head=s[:60], tail=s[-60:], pos=self.size())
+        self.expect = turn
+        self.write(b"\x1b[200~" + text.encode() + b"\x1b[201~")
+        await asyncio.sleep(0.5)
+        self.write(b"\r")
+        return turn
+
+    def still_typed(self, text: str) -> bool:
+        bottom = self.text(16)
+        last = next((line.strip() for line in reversed(typeable(text).splitlines()) if line.strip()), "")[:20]
+        return "[Pasted Content" in bottom or (bool(last) and last in bottom)
+
+    def read_new(self, turn: Turn) -> list[dict]:
+        """Steps written since the turn was last read, as `codex exec --json` events, up to the turn's end."""
+        if turn.closed or self.transcript is None:
+            return []
+        try:
+            with open(self.transcript, "rb") as f:
+                f.seek(turn.pos)
+                chunk = f.read()
+        except OSError:
+            return []
+        out = []
+        for raw in chunk.split(b"\n")[:-1]:
+            turn.pos += len(raw) + 1
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            p = d.get("payload") or {}
+            if d.get("type") == "event_msg" and p.get("type") == "task_complete":
+                turn.closed, turn.outcome = True, ("stop", {"last_assistant_message": p.get("last_agent_message")})
+                break
+            if d.get("type") == "event_msg" and p.get("type") == "turn_aborted":
+                reason = p.get("reason") or ""
+                turn.closed, turn.outcome = True, ("cancel", None) if reason == "interrupted" else ("fail", {"error": reason})
+                break
+            if d.get("type") == "event_msg" and p.get("type") == "error":
+                turn.outcome = ("fail", {"error": p.get("message") or "Codex 出错"})
+            elif ev := codex.rollout_event(d):
+                out.append(ev)
+        return out
+
+    def record(self, ev: dict, turn: Turn):
+        codex.record_event(ev, turn.texts, turn.actions)
+
+    def own_status(self) -> str | None:
+        return None
+
+    @staticmethod
+    def held(spec: dict, ours: set[int]) -> int | None:
+        """pid of a Codex you opened yourself on this session (`codex resume <id>` in a terminal of your own)."""
+        if not spec.get("started"):
+            return None
+        sid = spec["session_id"].encode()
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit() or int(d.name) in ours:
+                continue
+            try:
+                argv = (d / "cmdline").read_bytes().split(b"\0")
+                ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            if ppid not in ours and argv and argv[0].endswith(b"codex") and sid in argv and b"exec" not in argv:
+                return int(d.name)
+        return None
+
+
+CONSOLE = {"claude": Console, "deepseek": Console, "codex": CodexConsole}
 
 
 class _Interrupt:
@@ -628,7 +750,7 @@ class Consoles:
             note = self.notes.get(key, {})
             if not force and note.get("state") == "failed" and time.time() - note.get("ts", 0) < 600:
                 return None
-            pid = held_elsewhere(spec["session_id"], {x.pid for x in self.live.values()})
+            pid = CONSOLE[spec["provider"]].held(spec, {x.pid for x in self.live.values()})
             if pid:
                 self.notes[key] = {"state": "held", "error": f"这个会话正开在你自己的终端里（进程 {pid}）。"
                                                              "那边关掉后，这里会自动接上。"}
@@ -638,7 +760,7 @@ class Consoles:
 
     async def _start(self, key: str, spec: dict) -> Console | None:
         adapter = self.adapters[spec["provider"]]
-        c = Console(key, spec, self._broadcast, self._exited)
+        c = CONSOLE[spec["provider"]](key, spec, self._broadcast, self._exited)
         env = clean_env({"LAB_SESSION_KEY": key, "PRINCIPAL_CONSOLE": c.cid, "TERM": "xterm-256color",
                          "COLORTERM": "truecolor", "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}",
                          **adapter.extra_env(spec)})
@@ -691,9 +813,9 @@ class Consoles:
             self.sessions.console_idle(key)
         if not c.stopping:
             log.warning("%s: terminal exited with %s", key, code)
-            self._broadcast(key, f"\r\n\x1b[2m[Principal] Claude Code 已退出（退出码 {code}）\x1b[0m\r\n".encode())
+            self._broadcast(key, f"\r\n\x1b[2m[Principal] {c.cli} 已退出（退出码 {code}）\x1b[0m\r\n".encode())
             if code == 0:  # /exit typed in it: open again for the next message, or from the terminal tab
-                self.notes[key] = {"state": "stopped", "error": "终端里的 Claude Code 已退出。下一条消息会重新打开它。"}
+                self.notes[key] = {"state": "stopped", "error": f"终端里的 {c.cli} 已退出。下一条消息会重新打开它。"}
             else:
                 recent = [t for t in self.crashes.get(key, []) if time.time() - t < 600] + [time.time()]
                 self.crashes[key] = recent
@@ -747,7 +869,9 @@ class Consoles:
         t = c.turn
         if not t or t.source == "principal" or time.time() - t.started < 30:
             return
-        if (status := own_status(c.pid)) is not None:  # Claude Code says so itself: trust that over the file
+        if c.transcript is None:
+            return
+        if (status := c.own_status()) is not None:  # Claude Code says so itself: trust that over the file
             if status != "idle":
                 return
         try:
@@ -755,7 +879,7 @@ class Consoles:
         except OSError:
             return
         # without its word: a quiet file whose last line ends the turn (long tools, compaction and big files can mislead)
-        if quiet > 30 and (status == "idle" or not busy_elsewhere("claude", c.transcript)):
+        if quiet > 30 and (status == "idle" or not busy_elsewhere(c.provider, c.transcript)):
             log.info("%s: the turn ended without a Stop hook", c.key)
             t.finish("lost")
             c.set_turn(None)
@@ -767,7 +891,7 @@ class Consoles:
         for one). In a turn that did not come from the terminal nobody is there to answer, so: a "Do you want to"
         question goes to the APP and your chat app like any approval; any other menu left open is cancelled."""
         t = c.turn
-        if not t or t.source == "terminal" or c.asking:
+        if not t or t.source == "terminal" or c.asking or not c.menus:
             c.dialog_seen = None
             return
         bottom = c.text(18)
@@ -813,8 +937,8 @@ class Consoles:
         """Type a message into a turn Principal is running; Claude Code hands it to the model at the next step.
         The id to follow it by, or None when it cannot go in now (no such turn, or a question is on screen)."""
         c = self.live.get(key)
-        if not c or not c.alive or c.turn is None or c.turn.source != "principal" or not c.turn.taken.is_set() \
-                or c.expect is not None or c.asking or c.dialog_seen:
+        if not c or not c.alive or not c.inject_ok or c.turn is None or c.turn.source != "principal" \
+                or not c.turn.taken.is_set() or c.expect is not None or c.asking or c.dialog_seen:
             return None
         text = typeable(text)
         s = _squash(text)
@@ -873,7 +997,7 @@ class Consoles:
         reader.cancel()
         for d in c.read_new(turn):
             on_event(d)
-            record_event(d, turn.texts, turn.actions)
+            c.record(d, turn)
         if c.next_turn is not None and turn.carried:  # Claude Code's own next turn begins after this one's end
             c.next_turn.pos, c.next_turn.skip_end = turn.pos, not turn.closed
         rec = {"texts": turn.texts, "actions": list(turn.actions.values()),
@@ -885,7 +1009,7 @@ class Consoles:
             return TurnResult(False, "", c.session_id, error="你叫停了这一轮。", extra={**rec, "cancelled": True})
         error = {
             "fail": lambda: " · ".join(str(x) for x in ((data or {}).get("error"), (data or {}).get("error_details")) if x),
-            "exit": lambda: f"终端里的 Claude Code 退出了（退出码 {data}）",
+            "exit": lambda: f"终端里的 {c.cli} 退出了（退出码 {data}）",
             "untaken": lambda: "消息没能送进终端（可能有个确认框挡着）。打开 APP 里这个岗位的终端看看。",
             "lost": lambda: "这一轮在终端里被中断了。",
         }[kind]()
@@ -897,12 +1021,24 @@ class Consoles:
         while not turn.end.done():
             for d in c.read_new(turn):
                 on_event(d)
-                record_event(d, turn.texts, turn.actions)
+                c.record(d, turn)
                 content = (d.get("message") or {}).get("content")
                 text = content if isinstance(content, str) else " ".join(
                     x.get("text", "") for x in content or [] if isinstance(x, dict) and x.get("type") == "text")
                 if d.get("type") == "user" and text.startswith("[Request interrupted"):  # Esc in the terminal
                     turn.finish("cancel")
+                    if c.turn is turn:
+                        c.set_turn(None)
+            try:
+                quiet = time.time() - c.transcript.stat().st_mtime
+            except (OSError, AttributeError):
+                quiet = 0
+            # Codex: its file has the end (or an error, then nothing more) but no hook came
+            if turn.outcome and (turn.closed or quiet > 10) and not turn.end.done():
+                await asyncio.sleep(2)
+                if not turn.end.done():
+                    log.info("%s: the turn ended without its hook (%s)", c.key, turn.outcome[0])
+                    turn.finish(*turn.outcome)
                     if c.turn is turn:
                         c.set_turn(None)
             await asyncio.sleep(0.4)
@@ -917,7 +1053,12 @@ class Consoles:
             if data.get("transcript_path"):
                 c.transcript = Path(data["transcript_path"])
             sid = data.get("session_id")
-            if sid and sid != c.session_id:  # /clear or /resume typed in the terminal
+            if sid and sid != c.session_id and not self.sessions.specs[key].get("started"):
+                # Codex names a new session only with its first message: the same person, now with its real id
+                self.sessions.adopt_id(key, sid)
+                c.session_id = sid
+                c.sig = signature(self.sessions.specs[key])
+            elif sid and sid != c.session_id:  # /clear or /resume typed in the terminal
                 old = {**self.sessions.specs[key], "session_id": c.session_id, "started": True}
                 c.session_id = sid
                 self.sessions.follow_console(key, sid, data.get("source") or "")
@@ -925,6 +1066,14 @@ class Consoles:
                 if data.get("source") == "clear":  # a new person: the one who left still writes a handover
                     asyncio.create_task(self._handover_after_clear(key, old))
             c.hooked.set()
+        elif event == "UserPromptSubmit" and c.turn is not None and not c.inject_ok:
+            # Codex: typed while a turn runs steers that turn (same turn id); a new id means the old one ended unseen
+            if data.get("turn_id") and data["turn_id"] != c.turn.tid:
+                old = c.turn
+                c.set_turn(None)
+                old.finish("lost")
+                return await self.on_hook(key, cid, data)
+            return {}
         elif event == "UserPromptSubmit" and c.turn is not None and c.expect is None:
             # typed while a turn runs (an interjection, or you in the terminal): Claude Code queues it for the model
             prompt = data.get("prompt") or ""
@@ -950,8 +1099,17 @@ class Consoles:
                     self.labs.terminal_prompt(key, prompt)
                 log.info("%s: a turn Principal did not type (%s)%s: %r", key, t.source,
                          ", while waiting for its own" if c.expect else "", prompt[:120])
+            t.tid = data.get("turn_id") or ""
             t.taken.set()
             c.set_turn(t)
+        elif event == "Interrupt":  # Codex: Esc ended the turn
+            t = c.turn
+            c.set_turn(None)
+            self.touch(key)
+            if t:
+                t.finish("cancel")
+                if t.source != "principal":
+                    self.sessions.console_idle(key)
         elif event in ("Stop", "StopFailure"):
             t = c.turn
             c.set_turn(None)

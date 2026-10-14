@@ -261,8 +261,8 @@ class SessionManager:
         if key in self.cancelled:
             self.cancelled.discard(key)
             result = TurnResult(False, "", spec["session_id"], error="你叫停了这一轮。", extra={"cancelled": True})
-        elif result.ok and spec["session_id"] == session_at_start:
-            # Some CLIs (Codex) only name the session after its first turn.
+        elif result.ok and session_at_start in (spec["session_id"], spec.get("session_aliases", {}).get(spec["session_id"])):
+            # Some CLIs (Codex) only name the session after its first turn (a terminal's adopts the name mid-turn).
             if result.session_id and result.session_id != spec["session_id"]:
                 spec.setdefault("session_aliases", {})[result.session_id] = spec["session_id"]
                 spec["session_id"] = result.session_id
@@ -341,6 +341,14 @@ class SessionManager:
                     await self._check_external(key, spec)
                 except Exception:
                     log.exception("external watch failed for %s", key)
+
+    def adopt_id(self, key: str, session_id: str):
+        """The id a CLI gave a new session itself (Codex names it with the first message): the old one stays an alias."""
+        spec = self.specs[key]
+        spec.setdefault("session_aliases", {})[session_id] = spec["session_id"]
+        spec["session_id"] = session_id
+        spec["started"] = True
+        self._save()
 
     def console_busy(self, key: str, by: str):
         """An always-on terminal started a turn Principal did not send: you typed it there, or a scheduled task."""
