@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -15,15 +15,19 @@ const THEME = {
   brightYellow: "#f0d197", brightBlue: "#82c1ff", brightMagenta: "#d79bea", brightCyan: "#7fd1dc", brightWhite: "#ffffff",
 };
 
-/** The role's always-on CLI, live: what core runs in a pseudo-terminal (core/console.py). */
-export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: ConsoleInfo }) {
+/** A tab on a program core keeps in a pseudo-terminal (core/console.py, core/shells.py): its output in, your keys
+ *  and the tab's size out. `control` gets a way to send core other messages; `onMessage` hears core's own. */
+export function XTerm({ url, control, onMessage }: {
+  url: string;
+  control?: MutableRefObject<((m: object) => boolean) | null>;
+  onMessage?: (m: { type: string; [k: string]: unknown }) => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
-  const capable = !!info?.capable;
-  // a terminal to show: running, or on its way up (otherwise a card says why not)
-  const live = capable && (["starting", "ready", "busy"].includes(info!.state) || (info!.state === "off" && info!.enabled));
+  const heard = useRef(onMessage);
+  heard.current = onMessage;
 
   useEffect(() => {
-    if (!live || !box.current) return;
+    if (!box.current) return;
     const term = new Terminal({
       fontFamily: '"DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace',
       fontSize: 12.5, lineHeight: 1.12, cursorBlink: true, scrollback: 4000, theme: THEME,
@@ -77,6 +81,7 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
       ws.send(JSON.stringify(m));
       return true;
     };
+    if (control) control.current = send;
     // The CLI draws at the size core last gave its pseudo-terminal. A resize can get lost (sent while the socket
     // was reconnecting, or measured mid-layout): then it draws at the old width inside a wider box. So core says
     // what size it has, and this tab corrects it whenever that differs from what the tab shows.
@@ -90,7 +95,7 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
       }
     };
     const connect = () => {
-      ws = new WebSocket(consoleUrl(sessionKey));
+      ws = new WebSocket(url);
       ws.binaryType = "arraybuffer";
       ws.onopen = () => size(true); // the CLI redraws the whole screen at this size
       ws.onmessage = (m) => {
@@ -98,6 +103,7 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
         try {
           const s = JSON.parse(m.data);
           if (s.type === "size") { far = { cols: s.cols, rows: s.rows }; size(); }
+          else heard.current?.(s);
         } catch { /* not ours */ }
       };
       ws.onclose = () => { if (!closed) retry = setTimeout(connect, 1500); };
@@ -131,8 +137,18 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
       input.dispose();
       ws?.close();
       term.dispose();
+      if (control) control.current = null;
     };
-  }, [sessionKey, live]);
+  }, [url, control]);
+
+  return <div ref={box} className="h-full w-full" />;
+}
+
+/** The role's always-on CLI, live: what core runs in a pseudo-terminal (core/console.py). */
+export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: ConsoleInfo }) {
+  const capable = !!info?.capable;
+  // a terminal to show: running, or on its way up (otherwise a card says why not)
+  const live = capable && (["starting", "ready", "busy"].includes(info!.state) || (info!.state === "off" && info!.enabled));
 
   if (!capable) {
     return <Note title="这个岗位还没有终端">常开终端目前支持 Claude 和 DeepSeek 担任的岗位，Codex、Kimi、Gemini 随后跟上。</Note>;
@@ -141,7 +157,7 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
   return (
     <div className="relative min-h-0 flex-1 p-2.5">
       <div className="h-full overflow-hidden rounded-xl bg-[#111318] px-2 py-1.5 ring-1 ring-black/20">
-        <div ref={box} className="h-full w-full" />
+        <XTerm url={consoleUrl(sessionKey)} />
       </div>
       {info!.state !== "ready" && info!.state !== "busy" && (
         <div className="pointer-events-none absolute inset-x-0 top-5 flex justify-center">

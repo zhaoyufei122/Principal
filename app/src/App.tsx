@@ -3,6 +3,7 @@ import { api, connectEvents, initApi } from "./api";
 import { ChatPanel, type ChatHandle, type Target } from "./components/ChatPanel";
 import { HQ } from "./components/HQ";
 import { AdoptModal, LabView } from "./components/Labs";
+import { DeviceTerminal } from "./components/Robots";
 import { SwitchModal, type Brain } from "./components/ui";
 import { Sidebar } from "./components/Sidebar";
 import { Splash } from "./components/Splash";
@@ -160,6 +161,8 @@ export default function App() {
   const targetLab = labOfKey(target);
   const targetRole = targetLab ? target.split(":")[2] : null;
   const roleObj = s.labs.find((l) => l.id === targetLab)?.roles.find((r) => r.id === targetRole);
+  const robotLab = s.labs.find((l) => l.id === targetLab && l.kind === "robot");
+  const robot = robotLab ? s.resources.find((r) => r.id === robotLab.robot) : undefined;
 
   // only the last few rounds are on screen; everything else is one click away
   // while a turn runs, the CLI file already holds part of it: show that part only once, in the live block
@@ -187,7 +190,8 @@ export default function App() {
         {lab ? (
           <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity} resources={s.resources}
                    rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []} runs={s.labRuns[lab.id] ?? []}
-                   onBack={() => setView("hq")} onSelect={pickTarget} />
+                   onBack={() => setView("hq")} onSelect={pickTarget}
+                   onDeviceTerminal={() => { const k = `lab:${lab.id}:pi`; pickTarget(k); chat.current?.show("dev", k); }} />
         ) : (
           <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
               channels={s.channels} live={s.live} phase={s.phase} turnEnd={s.turnEnd} resources={s.resources} labs={s.labs} catalog={s.catalog} target={target}
@@ -215,7 +219,8 @@ export default function App() {
                    onCancel={() => api.cancel(target).catch(() => {})}
                    onPatch={(b) => api.patch(target, b).catch(() => {})}
                    onSwitch={setSwitching}
-                   onDecide={(id, ok) => api.decide(id, ok).catch(() => {})} />
+                   onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
+                   device={robot && <DeviceTerminal r={robot} all={s.resources} />} />
       </div>
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
       {replacing && s.sessions[replacing] && (

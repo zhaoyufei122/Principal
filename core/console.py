@@ -226,15 +226,11 @@ class Queued:
         return bool(self.head) and (p.startswith(self.head) or p.endswith(self.tail))
 
 
-class Console:
-    """One interactive Claude Code in a pseudo-terminal."""
+class Pty:
+    """A program in a pseudo-terminal that core keeps: its recent output for tabs that open later, its screen."""
 
-    def __init__(self, key: str, spec: dict, on_output, on_exit):
+    def __init__(self, key: str, on_output, on_exit):
         self.key = key
-        self.cid = secrets.token_hex(6)  # hooks from an older process of this role are ignored
-        self.sig = signature(spec)
-        self.session_id = spec["session_id"]
-        self.transcript = session_file(spec["cwd"], spec["session_id"])
         self.cols, self.rows = COLS, ROWS
         self._new_screen()
         self.out = bytearray()            # recent output, for terminal tabs that open later
@@ -243,19 +239,8 @@ class Console:
         self.proc: subprocess.Popen | None = None
         self.fd = -1
         self.wbuf = bytearray()
-        self.hooked = asyncio.Event()     # SessionStart seen
-        self.ready = asyncio.Event()      # prompt box up, nothing in the way
-        self.turn: Turn | None = None     # the turn running in it, whoever started it
-        self.expect: Turn | None = None   # what Principal typed, until Claude Code takes it
-        self.idle = asyncio.Event()
-        self.idle.set()
         self.stopping = False
         self.waiter: asyncio.Task | None = None
-        self.asking = False               # a permission question of this terminal is out in the APP / chat app
-        self.dialog_seen: tuple[str, float] | None = None  # a menu on screen nobody answered: (its text, since)
-        self.queued: list[Queued] = []    # messages typed in during the running turn
-        self.next_turn: Turn | None = None  # the turn Claude Code started by itself for Principal's leftover interjections
-        self.typing = asyncio.Lock()
 
     # ---- process ----
     def start(self, cmd: list[str], env: dict, cwd: str):
@@ -285,10 +270,6 @@ class Console:
         return self.proc is not None and self.proc.poll() is None
 
     @property
-    def busy(self) -> bool:
-        return self.turn is not None or self.expect is not None
-
-    @property
     def pid(self) -> int:
         return self.proc.pid if self.proc else 0
 
@@ -301,18 +282,17 @@ class Console:
             loop.remove_writer(self.fd)
             os.close(self.fd)
             self.fd = -1
-        for t in (self.turn, self.expect):
-            if t:
-                t.finish("exit", code)
-        self.expect = None
-        self.set_turn(None)
+        self._ended(code)
         self.on_exit(self, code)
 
-    def terminate(self):
+    def _ended(self, code: int):
+        """What ends with the program, before the owner hears of it."""
+
+    def terminate(self, sig: int = signal.SIGTERM):
         self.stopping = True
         if self.alive:
             try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+                os.killpg(self.proc.pid, sig)
             except ProcessLookupError:
                 pass
 
@@ -390,6 +370,39 @@ class Console:
     def text(self, last: int = 0) -> str:
         lines = [line.rstrip() for line in self.screen.display]
         return "\n".join(lines[-last:] if last else lines)
+
+
+class Console(Pty):
+    """One interactive Claude Code in a pseudo-terminal."""
+
+    def __init__(self, key: str, spec: dict, on_output, on_exit):
+        super().__init__(key, on_output, on_exit)
+        self.cid = secrets.token_hex(6)  # hooks from an older process of this role are ignored
+        self.sig = signature(spec)
+        self.session_id = spec["session_id"]
+        self.transcript = session_file(spec["cwd"], spec["session_id"])
+        self.hooked = asyncio.Event()     # SessionStart seen
+        self.ready = asyncio.Event()      # prompt box up, nothing in the way
+        self.turn: Turn | None = None     # the turn running in it, whoever started it
+        self.expect: Turn | None = None   # what Principal typed, until Claude Code takes it
+        self.idle = asyncio.Event()
+        self.idle.set()
+        self.asking = False               # a permission question of this terminal is out in the APP / chat app
+        self.dialog_seen: tuple[str, float] | None = None  # a menu on screen nobody answered: (its text, since)
+        self.queued: list[Queued] = []    # messages typed in during the running turn
+        self.next_turn: Turn | None = None  # the turn Claude Code started by itself for Principal's leftover interjections
+        self.typing = asyncio.Lock()
+
+    @property
+    def busy(self) -> bool:
+        return self.turn is not None or self.expect is not None
+
+    def _ended(self, code: int):
+        for t in (self.turn, self.expect):
+            if t:
+                t.finish("exit", code)
+        self.expect = None
+        self.set_turn(None)
 
     # ---- driving it ----
     def set_turn(self, t: Turn | None):

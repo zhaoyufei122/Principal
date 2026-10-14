@@ -494,9 +494,10 @@ function Feed({ rows }: { rows: LabRow[] }) {
   );
 }
 
-export function LabView({ lab, catalog, target, activity, resources, rows, tasks, runs, onBack, onSelect }: {
+export function LabView({ lab, catalog, target, activity, resources, rows, tasks, runs, onBack, onSelect, onDeviceTerminal }: {
   lab: Lab; catalog: Catalog; target: string; activity: Record<string, string | null>; resources: Resource[];
   rows: LabRow[]; tasks: Task[]; runs: Run[]; onBack: () => void; onSelect: (key: string) => void;
+  onDeviceTerminal?: () => void;
 }) {
   const device = lab.kind === "robot" ? resources.find((r) => r.id === lab.robot) : undefined;
   const [adding, setAdding] = useState<"worker" | "reviewer" | null>(null);
@@ -537,7 +538,7 @@ export function LabView({ lab, catalog, target, activity, resources, rows, tasks
           </button>
         </header>
 
-        {device && <DevicePanel r={device} all={resources} catalog={catalog} />}
+        {device && <DevicePanel r={device} all={resources} catalog={catalog} onTerminal={onDeviceTerminal} />}
 
         {/* org chart: the PI in the middle; reviewers beside it (independent, read-only, dashed line);
             engineers below it (the PI hands them work, solid line). The PI may also do the work itself. */}

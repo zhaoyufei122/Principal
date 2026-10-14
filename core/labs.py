@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -24,6 +25,7 @@ from core.sessions import SessionManager
 log = logging.getLogger("labs")
 
 REGISTRY = DATA / "labs.json"
+ROBOTS = DATA / "robots"  # a robot's development home, unless you bring a folder of your own: kept out of the desktop
 SECRETARY = "secretary"
 ASK_WAIT = 540  # seconds a `lab ask` blocks; agents' shell tools time out at ~10 min
 MAX_CHAIN = 5
@@ -191,10 +193,18 @@ class Labs:
         name = name.strip()
         if not name:
             raise LabError("实验室需要一个名字")
-        folder = Path(path).expanduser() if path else self.root / name
+        inside = bool(robot) and not path and mode != "import"  # a robot's home inside Principal
+        folder = Path(path).expanduser() if path else ROBOTS / name.replace("/", "-") if inside else self.root / name
         if mode == "import":
             if not folder.is_dir():
                 raise LabError(f"文件夹不存在：{folder}")
+        elif inside:  # a robot added again under its old name finds its code and notes where it left them
+            folder.mkdir(parents=True, exist_ok=True)
+            if not (folder / ".git").exists():  # its own repository: its agent sees this one, not Principal's
+                try:
+                    subprocess.run(["git", "init", "-q", str(folder)], capture_output=True, check=False)
+                except OSError:
+                    pass
         else:
             if folder.exists():
                 raise LabError(f"文件夹已存在：{folder}（要用已有文件夹请选“导入”）")

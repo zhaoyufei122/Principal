@@ -94,10 +94,11 @@ print(json.dumps({
 """
 
 
-def ssh_base(r: dict, timeout: int = 10) -> list[str]:
+def ssh_base(r: dict, timeout: int = 10, batch: bool = True) -> list[str]:
+    """ssh to a device. Principal's own use never waits for a password (batch); your terminal may ask you one."""
     s = r.get("ssh") or {}
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}", "-o", "StrictHostKeyChecking=accept-new",
-           "-o", "ServerAliveInterval=15"]
+    cmd = ["ssh", *(["-o", "BatchMode=yes"] if batch else ["-t"]), "-o", f"ConnectTimeout={timeout}",
+           "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=15"]
     if s.get("key"):
         cmd += ["-i", os.path.expanduser(s["key"]), "-o", "IdentitiesOnly=yes"]
     if s.get("port") and int(s["port"]) != 22:

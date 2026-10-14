@@ -295,7 +295,8 @@ function Message({ m, onOpen }: { m: Msg; onOpen: (src: string) => void }) {
   );
 }
 
-export type ChatHandle = { focus: () => void };
+type Tab = "chat" | "term" | "dev";
+export type ChatHandle = { focus: () => void; show: (tab: Tab, key: string) => void };
 type Pending = { id: string; name: string; preview?: string; path?: string; error?: string };
 export type Target = { key: string; label: string; group: string };
 
@@ -319,6 +320,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
   onPatch: (body: { model?: string; effort?: string }) => void;
   onSwitch: (to: Brain) => void;     // another vendor: needs a new session, the parent confirms
   onDecide: (id: string, ok: boolean) => void;
+  device?: React.ReactNode;          // a robot's keeper: your own terminal on the robot (直连)
 }>(function ChatPanel(p, ref) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -326,13 +328,14 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const [files, setFiles] = useState<Pending[]>([]);
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
-  const [tabs, setTabs] = useState<Record<string, "chat" | "term">>({}); // which tab each conversation shows
+  const [tabs, setTabs] = useState<Record<string, Tab>>({}); // which tab each conversation shows
   const [cmds, setCmds] = useState<Command[]>([]);   // slash commands this role offers
   const [pick, setPick] = useState(0);
   const [menuOff, setMenuOff] = useState(false);     // Esc closed the menu until the text changes
   const con = p.session?.console;
-  const tab = con?.capable && !p.viewing ? tabs[p.sessionKey] ?? "chat" : "chat";
-  const setTab = (t: "chat" | "term") => setTabs((cur) => ({ ...cur, [p.sessionKey]: t }));
+  const offered: Tab[] = p.viewing ? ["chat"] : ["chat", ...(con?.capable ? ["term" as const] : []), ...(p.device ? ["dev" as const] : [])];
+  const tab = offered.includes(tabs[p.sessionKey] ?? "chat") ? tabs[p.sessionKey] ?? "chat" : "chat";
+  const setTab = (t: Tab) => setTabs((cur) => ({ ...cur, [p.sessionKey]: t }));
   const picker = useRef<HTMLInputElement>(null);
   const uploading = files.some((f) => !f.path);
 
@@ -356,7 +359,10 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const past = [...(p.session?.past_sessions ?? [])].reverse();
   const on = tenure(p.session);
 
-  useImperativeHandle(ref, () => ({ focus: () => input.current?.focus() }));
+  useImperativeHandle(ref, () => ({
+    focus: () => input.current?.focus(),
+    show: (t, key) => setTabs((cur) => ({ ...cur, [key]: t })),
+  }));
 
   useEffect(() => { stick.current = true; }, [p.sessionKey, p.viewing]);
   useLayoutEffect(() => {
@@ -448,13 +454,13 @@ export const ChatPanel = forwardRef<ChatHandle, {
             return <div className={`truncate px-0.5 text-[11px] ${by.yours ? "text-human" : "text-accent"}`}>{by.text} · 历史实时同步</div>;
           })()}
         </div>
-        {con?.capable && !p.viewing && (
+        {offered.length > 1 && (
           <div className="flex shrink-0 rounded-lg bg-sunken p-0.5 text-[12px]">
-            {(["chat", "term"] as const).map((t) => (
-              <button key={t} onClick={() => setTab(t)}
+            {offered.map((t) => (
+              <button key={t} onClick={() => setTab(t)} title={t === "term" ? "它的 AI 终端" : t === "dev" ? "你自己直接连到机器人上操作，不经过 AI" : undefined}
                       className={`flex items-center gap-1.5 rounded-md px-2 py-1 ${tab === t ? "bg-panel font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}>
-                {t === "chat" ? "对话" : "终端"}
-                {t === "term" && (
+                {t === "chat" ? "对话" : t === "term" ? "终端" : "直连"}
+                {t === "term" && con && (
                   <span title={con.state === "ready" || con.state === "busy" ? "终端常开中" : "终端没开"}
                         className={`h-1.5 w-1.5 rounded-full ${con.state === "ready" || con.state === "busy" ? "bg-good" : con.state === "held" ? "bg-human" : "bg-line"}`} />
                 )}
@@ -509,6 +515,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
           <TerminalView sessionKey={p.sessionKey} info={con} />
         </>
       )}
+      {tab === "dev" && p.device}
       {tab === "chat" && <>
       <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4"
            onScroll={(e) => {

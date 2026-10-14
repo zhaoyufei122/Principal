@@ -1,9 +1,10 @@
-import { useState } from "react";
-import { api, errorText } from "../api";
+import { useRef, useState } from "react";
+import { api, errorText, shellUrl } from "../api";
 import type { Catalog, Lab, Resource } from "../types";
 import { VENDOR_ICON } from "../util";
-import { PlusIcon, RefreshIcon, RobotIcon } from "./icons";
+import { PlusIcon, RefreshIcon, RobotIcon, TerminalIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
+import { XTerm } from "./Terminal";
 import { ago, factsLine, ResourceModal, SectionHead, span, SshFields, useKeys, where, why } from "./Resources";
 import { BrainPicker, Button, Field, inputCls, Modal, type Brain } from "./ui";
 
@@ -154,12 +155,12 @@ export function RobotForm({ edit, catalog, onClose, onDone }: {
             <Field label="负责人用谁" hint="之后可以随时换">
               <BrainPicker catalog={catalog} value={brain} onChange={setBrain} />
             </Field>
-            <Field label="开发目录" hint={mode === "new" ? `会在 ~/Desktop/${name || "名字"} 新建文件夹，接口代码和笔记都放这里` : "已有的代码会保留，负责人会先读一遍"}>
+            <Field label="开发目录" hint={mode === "new" ? `放在 Principal 里面（data/robots/${name || "名字"}），不占桌面；接口代码和笔记都在这里` : "已有的代码会保留，负责人会先读一遍"}>
               <div className="flex rounded-lg bg-sunken p-0.5 text-[12.5px]">
                 {(["new", "import"] as const).map((m) => (
                   <button key={m} onClick={() => setMode(m)}
                           className={`flex-1 rounded-md py-1.5 ${mode === m ? "bg-panel font-medium shadow-sm" : "text-muted"}`}>
-                    {m === "new" ? "新建文件夹" : "用已有的文件夹"}
+                    {m === "new" ? "Principal 里新建" : "用已有的文件夹"}
                   </button>
                 ))}
               </div>
@@ -184,7 +185,7 @@ export function RobotForm({ edit, catalog, onClose, onDone }: {
 }
 
 /** On a robot's page: the device itself, whether it is up, what it has, who is using it. */
-export function DevicePanel({ r, all, catalog }: { r: Resource; all: Resource[]; catalog: Catalog }) {
+export function DevicePanel({ r, all, catalog, onTerminal }: { r: Resource; all: Resource[]; catalog: Catalog; onTerminal?: () => void }) {
   const [checking, setChecking] = useState(false);
   const [open, setOpen] = useState<"details" | "edit" | null>(null);
   const check = async () => {
@@ -214,6 +215,12 @@ export function DevicePanel({ r, all, catalog }: { r: Resource; all: Resource[];
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {onTerminal && (
+            <button onClick={onTerminal} title="你自己直接连到它上面操作（ssh），不经过 AI，适合手动测试"
+                    className="flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-sunken hover:text-ink">
+              <TerminalIcon className="h-3.5 w-3.5" /> 直连
+            </button>
+          )}
           <button onClick={check} disabled={checking} title="现在检查它在不在线、有什么"
                   className="flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-muted hover:bg-sunken hover:text-ink disabled:opacity-60">
             <RefreshIcon className={`h-3 w-3 ${checking ? "animate-spin" : ""}`} /> {checking ? "检查中…" : "检查"}
@@ -230,5 +237,32 @@ export function DevicePanel({ r, all, catalog }: { r: Resource; all: Resource[];
       {open === "details" && <ResourceModal r={r} all={all} onClose={() => setOpen(null)} onEdit={() => setOpen("edit")} />}
       {open === "edit" && <RobotForm edit={r} catalog={catalog} onClose={() => setOpen(null)} onDone={() => setOpen(null)} />}
     </section>
+  );
+}
+
+/** 直连: your own shell on the robot (ssh; a shell here, in its folder, for one plugged into this computer), with no
+ *  agent in between (core/shells.py). For quick tests by hand, where a model's turn is too slow. */
+export function DeviceTerminal({ r, all }: { r: Resource; all: Resource[] }) {
+  const [up, setUp] = useState<boolean | null>(null);
+  const control = useRef<((m: object) => boolean) | null>(null);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-2 px-4 pt-2.5 text-[11.5px]">
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${up ? "bg-good" : up === false ? "bg-line" : "animate-pulse bg-accent"}`} />
+        <span className="min-w-0 flex-1 truncate text-ink2" title="命令直接在机器人上执行：不经过 AI，也不用确认">
+          {up ? "已连上" : up === false ? "没连着" : "连接中…"}
+          <span className="text-muted"> · {r.ssh ? `ssh ${where(r, all)}` : "这台电脑上，开发目录里"} · 你直接操作，不经过 AI</span>
+        </span>
+        <button onClick={() => control.current?.({ type: up ? "stop" : "start" })}
+                className="shrink-0 rounded-md px-2 py-0.5 text-muted hover:bg-sunken hover:text-ink">
+          {up ? "断开" : "连接"}
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 p-2.5">
+        <div className="h-full overflow-hidden rounded-xl bg-[#111318] px-2 py-1.5 ring-1 ring-black/20">
+          <XTerm url={shellUrl(r.id)} control={control} onMessage={(m) => { if (m.type === "state") setUp(!!m.up); }} />
+        </div>
+      </div>
+    </div>
   );
 }

@@ -207,8 +207,10 @@ async def amain(args):
     protect = Protect(labs)
     labs.approvals = approvals
     resources.approvals = approvals
+    from core.shells import Shells
+    shells = Shells(resources)
     server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs,
-                                                       Commands(sessions, accounts, labs), updates, resources)),
+                                                       Commands(sessions, accounts, labs), updates, resources, shells)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()
@@ -236,6 +238,7 @@ async def amain(args):
             t.cancel()
         await sessions.shutdown()
         await consoles.shutdown()
+        await shells.shutdown()
         await relay.close()
         CORE_INFO.unlink(missing_ok=True)
         log.info("core stopped")

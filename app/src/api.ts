@@ -114,6 +114,8 @@ export const fileUrl = (path: string) =>
 /** WebSocket of a role's always-on terminal: raw output out, keystrokes and size in. */
 export const consoleUrl = (key: string) =>
   `ws://127.0.0.1:${port}/ws/console/${encodeURIComponent(key)}?token=${encodeURIComponent(token)}`;
+export const shellUrl = (rid: string) =>
+  `ws://127.0.0.1:${port}/ws/shell/${encodeURIComponent(rid)}?token=${encodeURIComponent(token)}`;
 
 /** Error text from core (FastAPI puts it in "detail"). */
 export function errorText(e: unknown): string {

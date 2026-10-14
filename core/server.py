@@ -43,6 +43,7 @@ class Ctx:
     commands: Commands
     updates: Updates
     resources: object = None  # core.resources.Resources
+    shells: object = None     # core.shells.Shells: your own terminal on a robot
 
 
 class ApprovalIn(BaseModel):
@@ -455,6 +456,16 @@ def create_app(ctx: Ctx) -> FastAPI:
             return
         await sock.accept()
         await ctx.consoles.attach(key, sock)
+
+    @app.websocket("/ws/shell/{rid}")
+    async def shell_ws(sock: WebSocket, rid: str):
+        """直连: your own shell on a robot (core/shells.py)."""
+        if (not hmac.compare_digest(sock.query_params.get("token", ""), ctx.token) or ctx.shells is None
+                or not any(r["id"] == rid for r in ctx.resources.items)):
+            await sock.close(code=4401)
+            return
+        await sock.accept()
+        await ctx.shells.attach(rid, sock)
 
     @app.get("/api/sessions/{key}/history", dependencies=[Depends(auth)])
     async def history(key: str, limit: int = 200, session_id: str | None = None):
