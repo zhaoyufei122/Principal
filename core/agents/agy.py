@@ -9,16 +9,24 @@ after a stop, and after half an hour unused.
 agy's print mode cannot ask for permission and does not run hooks, so it runs with --dangerously-skip-permissions
 and every dangerous command goes through the command gate on PATH. Its stream has no thinking, so only the reply
 text and tool steps are shown.
+
+A turn is judged by its own steps, not by the result's status: once a request in a conversation has failed (a proxy
+node dropping the connection, say), agy reports that same error with status ERROR in every later result of the
+conversation, even in a fresh process and even when the turn went fine. A turn failed only if an error step was the
+last thing it did; an error step followed by an answer or a tool is one agy retried past.
 """
 
 import asyncio
 import json
+import logging
 import shutil
 import time
 from pathlib import Path
 
 from core.agents.base import Adapter, TurnResult, clean_env, die_with_parent
 from core.config import BIN_DIR, DATA
+
+log = logging.getLogger("agy")
 
 GATE_DIR = DATA / "gate"
 IDLE_LIMIT = 1800  # seconds an unused process is kept
@@ -47,8 +55,9 @@ def tool_summary(name: str, params: dict) -> tuple[str, str]:
 class _Warm:
     """A running agy process of one role, and what it was started with."""
 
-    def __init__(self, proc, sig: tuple, conv: str | None):
+    def __init__(self, proc, sig: tuple, sid: str, conv: str | None):
         self.proc, self.sig, self.conv, self.used = proc, sig, conv, time.time()
+        self.sid = sid  # the role's session it was started for (before agy names a new one, Principal's own id)
 
 
 class AgyAdapter(Adapter):
@@ -83,7 +92,9 @@ class AgyAdapter(Adapter):
         self._reap()
         key = spec["key"]
         w = self.warm.get(key)
-        same_session = w and (not spec.get("started") or spec["session_id"] == w.conv)
+        # a new person in the role (a new session, not started yet) gets a new process: the old one is still in
+        # the previous person's conversation
+        same_session = w and spec["session_id"] in (w.sid, w.conv)
         if w and w.proc.returncode is None and w.sig == self._sig(spec) and same_session:
             return w
         if w and w.proc.returncode is None:
@@ -95,7 +106,7 @@ class AgyAdapter(Adapter):
             *self.build_cmd(spec), cwd=spec["cwd"], env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, limit=16 * 1024 * 1024,
             preexec_fn=die_with_parent)
-        w = self.warm[key] = _Warm(proc, self._sig(spec), spec["session_id"] if spec.get("started") else None)
+        w = self.warm[key] = _Warm(proc, self._sig(spec), spec["session_id"], spec["session_id"] if spec.get("started") else None)
         return w
 
     async def run_turn(self, spec, prompt, on_event, on_proc) -> TurnResult:
@@ -109,6 +120,7 @@ class AgyAdapter(Adapter):
             self.warm.pop(spec["key"], None)
             return TurnResult(False, "", spec["session_id"], error="agy 进程已经退出，下一条消息会重新启动它。")
         conv, result, steps, texts, noise = w.conv, None, {}, {}, []
+        last_error = last_progress = -1  # step index of this turn's last error, and of its last answer or tool
         while result is None:
             raw = await proc.stdout.readline()
             if not raw:  # the process ended mid-turn (stopped, or it crashed)
@@ -123,7 +135,11 @@ class AgyAdapter(Adapter):
             body = ev.get(kind) or {}
             if kind == "init":
                 conv = body.get("conversation_id") or ev.get("conversation_id") or conv
-            elif kind == "step_update" and body.get("step_type") == "agent_response" and body.get("text_delta"):
+            if kind == "step_update" and body.get("step_type") == "error_message":
+                last_error = max(last_error, body.get("step_index", 0))
+            elif kind == "step_update" and body.get("step_type") in ("agent_response", "tool"):
+                last_progress = max(last_progress, body.get("step_index", 0))
+            if kind == "step_update" and body.get("step_type") == "agent_response" and body.get("text_delta"):
                 texts[body.get("step_index")] = texts.get(body.get("step_index"), "") + body["text_delta"]
             elif kind == "step_update" and body.get("step_type") == "tool":
                 info = body.get("tool_info") or {}
@@ -144,7 +160,10 @@ class AgyAdapter(Adapter):
                  "actions": [{"text": s["text"], "ok": s["detail"].get("ok")} for s in ordered
                              if s["text"].startswith(("运行：", "修改："))],
                  "progressed": bool(steps or texts)}
-        if result and result.get("status") == "SUCCESS":
+        if result and (result.get("status") == "SUCCESS" or last_progress > last_error):
+            if result.get("status") != "SUCCESS":
+                log.info("%s: agy said %s (%s), but the turn went on past it", spec["key"], result.get("status"),
+                         (result.get("error") or "")[:160])
             return TurnResult(True, (result.get("response") or "").strip() or "（这一轮没有文字回复）", conv, extra=extra)
         err = (result or {}).get("error") or "\n".join(noise).strip() or f"agy 退出码 {proc.returncode}"
         if result and result.get("denied_actions"):
