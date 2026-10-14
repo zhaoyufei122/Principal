@@ -108,7 +108,8 @@ function createWindow() {
   if (SCREENSHOT) {
     win.webContents.once("did-finish-load", () => {
       setTimeout(async () => {
-        // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919@300" drags x1 -> x2 at y (default 400); x:x clicks
+        // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919@300" drags x1 -> x2 at y (default 400); x:x clicks;
+        // "w:x:y:dy" turns the mouse wheel at x,y; "j:<base64>" runs a script in the page
         const drags = (process.env.PRINCIPAL_SCREENSHOT_DRAG || "").split(",").filter(Boolean);
         if (drags.length) { // a hidden window swallows its first click; spend it on an empty spot
           win.webContents.sendInputEvent({ type: "mouseDown", x: 900, y: 45, button: "left", clickCount: 1 });
@@ -116,6 +117,22 @@ function createWindow() {
           await new Promise((r) => setTimeout(r, 200));
         }
         for (const pair of drags) {
+          if (pair.startsWith("j:")) { // "j:<base64>" runs that script in the page, in between clicks
+            await win.webContents.executeJavaScript(Buffer.from(pair.slice(2), "base64").toString());
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+          if (pair.startsWith("w:")) { // "w:x:y:dy" scrolls the wheel there, in between clicks
+            const [wx, wy, dy] = pair.slice(2).split(":").map(Number);
+            win.webContents.sendInputEvent({ type: "mouseMove", x: wx, y: wy });
+            await new Promise((r) => setTimeout(r, 100));
+            for (let i = 0; i < 10; i++) {
+              win.webContents.sendInputEvent({ type: "mouseWheel", x: wx, y: wy, deltaX: 0, deltaY: dy / 10 });
+              await new Promise((r) => setTimeout(r, 30));
+            }
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
           const [xs, ys] = pair.split("@");
           const [x1, x2] = xs.split(":").map(Number);
           const y = Number(ys || 400);

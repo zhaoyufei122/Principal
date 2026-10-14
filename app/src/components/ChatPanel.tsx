@@ -364,11 +364,18 @@ export const ChatPanel = forwardRef<ChatHandle, {
     show: (t, key) => setTabs((cur) => ({ ...cur, [key]: t })),
   }));
 
-  useEffect(() => { stick.current = true; }, [p.sessionKey, p.viewing]);
+  // A conversation opens at its latest message: another role, an old session, or back from the terminal tab (the
+  // list is drawn afresh then, from the top). Reading further up stops the following; coming back down resumes it.
+  const opened = useRef("");
   useLayoutEffect(() => {
+    const now = `${p.sessionKey}|${p.viewing ?? ""}|${tab}`;
+    if (opened.current !== now) {  // noted while the terminal shows too: coming back is opening it again
+      opened.current = now;
+      stick.current = true;
+    }
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [p.messages.length, working, p.activity, p.approvals.length, p.sessionKey, p.viewing, p.live]);
+  }, [p.messages.length, working, p.activity, p.approvals.length, p.sessionKey, p.viewing, p.live, tab]);
 
   useEffect(() => {
     const el = input.current;
@@ -521,7 +528,8 @@ export const ChatPanel = forwardRef<ChatHandle, {
            onScroll={(e) => {
              const el = e.currentTarget;
              stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-           }}>
+           }}
+           onLoadCapture={(e) => { if (stick.current) e.currentTarget.scrollTop = e.currentTarget.scrollHeight; }}>
         {p.messages.length === 0 && (
           <div className="mt-16 text-center text-[13px] text-muted">
             {isLab ? "这个岗位还没有对话。" : <>这里会显示你和秘书的全部对话，<br />包括从飞书、Telegram 发来的。</>}
