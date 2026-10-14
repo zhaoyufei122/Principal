@@ -112,7 +112,7 @@ Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | 任何岗位，有终端 | Claude 订阅或 API |
 | [Codex CLI](https://github.com/openai/codex) | 任何岗位，有终端 | ChatGPT 账号 |
 | Antigravity CLI（`agy`） | 任何岗位 | Gemini 等模型 |
-| [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) | 任何岗位 | Kimi Code 订阅 |
+| [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) | 任何岗位，有终端 | Kimi Code 订阅 |
 | DeepSeek | 任何岗位 | 借 Claude Code 运行，在 APP 设置里填 API key |
 
 ```bash

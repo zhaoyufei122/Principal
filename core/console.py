@@ -44,15 +44,15 @@ from pathlib import Path
 
 import pyte
 
-from core.agents import codex
+from core.agents import codex, kimi
 from core.agents.base import TurnResult, clean_env, die_with_parent
 from core.agents.claude import record_event, session_file
 from core.config import BIN_DIR, DATA, ROOT
-from core.history import busy_elsewhere, codex_file
+from core.history import busy_elsewhere, codex_file, kimi_file
 
 log = logging.getLogger("console")
 
-PROVIDERS = {"claude", "deepseek", "codex"}  # Claude Code underneath the first two; Kimi and Gemini come later
+PROVIDERS = {"claude", "deepseek", "codex", "kimi"}  # Claude Code underneath the first two; Gemini comes later
 SETTINGS = DATA / "console_settings.json"
 REGISTRY = Path.home() / ".claude/sessions"  # Claude Code lists its running sessions here, one file per process
 COLS, ROWS = 120, 36
@@ -390,6 +390,7 @@ class Console(Pty):
     cli = "Claude Code"
     inject_ok = True   # a message typed in mid-turn is queued for the model (see Consoles.inject)
     menus = True       # asks things in its own menus without a hook (see Consoles._check_dialog)
+    prompt_in_hook = True  # UserPromptSubmit says what was sent (Kimi's is empty)
 
     def __init__(self, key: str, spec: dict, on_output, on_exit):
         super().__init__(key, on_output, on_exit)
@@ -490,6 +491,10 @@ class Console(Pty):
     def held(spec: dict, ours: set[int]) -> int | None:
         return held_elsewhere(spec["session_id"], ours)
 
+    def locate(self, session_id: str) -> Path | None:
+        """Its session file, when SessionStart does not say (Kimi)."""
+        return None
+
     async def submit(self, text: str) -> Turn:
         """Type a message into the prompt box and press Enter."""
         text = typeable(text)
@@ -538,6 +543,8 @@ class Console(Pty):
 
     def scan_queue(self, pos: int):
         """Look ahead for interjections the model took, without moving the turn's reading position."""
+        if self.transcript is None:
+            return
         try:
             with open(self.transcript, "rb") as f:
                 f.seek(pos)
@@ -641,23 +648,99 @@ class CodexConsole(Console):
     @staticmethod
     def held(spec: dict, ours: set[int]) -> int | None:
         """pid of a Codex you opened yourself on this session (`codex resume <id>` in a terminal of your own)."""
-        if not spec.get("started"):
-            return None
-        sid = spec["session_id"].encode()
-        for d in Path("/proc").iterdir():
-            if not d.name.isdigit() or int(d.name) in ours:
-                continue
+        return _cli_on(spec, ours, b"codex", b"exec")
+
+
+class KimiConsole(CodexConsole):
+    """One interactive Kimi (`kimi --yolo -S <id>`). Like Codex it takes a message as one bracketed paste. Its
+    hooks: SessionStart at start-up, with the session's id (a new session has one at once); UserPromptSubmit
+    without the text; Stop without the last message, which comes from wire.jsonl; StopFailure with the error.
+    Esc ends a turn with no hook at all: wire.jsonl then has TurnEnd and the screen says "Interrupted by user"."""
+
+    cli = "Kimi"
+    prompt_in_hook = False
+
+    def __init__(self, key: str, spec: dict, on_output, on_exit):
+        Console.__init__(self, key, spec, on_output, on_exit)
+        self.transcript = kimi_file(spec["session_id"]) if spec.get("started") else None
+
+    def locate(self, session_id: str) -> Path | None:
+        return kimi_file(session_id)
+
+    def size(self) -> int:
+        if self.transcript is None:  # a new session's wire.jsonl appears with its first message
+            self.transcript = kimi_file(self.session_id)
+        return super().size()
+
+    async def boot(self) -> bool:
+        """Wait for its input box (── input ──) and the status line under it."""
+        end = time.monotonic() + BOOT_WAIT
+        while time.monotonic() < end and self.alive:
+            await asyncio.sleep(0.3)
+            if "── input ─" in self.text() and "context:" in self.text(4):  # the box grows: its top may be high up
+                await asyncio.sleep(0.5)
+                self.ready.set()
+                return True
+        return False
+
+    def read_new(self, turn: Turn) -> list[dict]:
+        """Steps written since the turn was last read, as `kimi --print` stream-json messages, up to TurnEnd."""
+        if self.transcript is None:
+            self.transcript = kimi_file(self.session_id)
+        if turn.closed or self.transcript is None:
+            return []
+        try:
+            with open(self.transcript, "rb") as f:
+                f.seek(turn.pos)
+                chunk = f.read()
+        except OSError:
+            return []
+        out = []
+        for raw in chunk.split(b"\n")[:-1]:
+            turn.pos += len(raw) + 1
             try:
-                argv = (d / "cmdline").read_bytes().split(b"\0")
-                ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
-            except (OSError, ValueError, IndexError):
+                m = json.loads(raw).get("message") or {}
+            except ValueError:
                 continue
-            if ppid not in ours and argv and argv[0].endswith(b"codex") and sid in argv and b"exec" not in argv:
-                return int(d.name)
+            if m.get("type") == "TurnEnd":
+                turn.closed = True
+                turn.outcome = ("cancel", None) if "Interrupted by user" in self.text() else ("stop", None)
+                break
+            if ev := kimi.wire_event(m):
+                out.append(ev)
+        return out
+
+    def record(self, ev: dict, turn: Turn):
+        kimi.record_event(ev, turn.texts, turn.actions)
+
+    @staticmethod
+    def held(spec: dict, ours: set[int]) -> int | None:
+        """pid of a Kimi you opened yourself on this session (`kimi -S <id>` in a terminal of your own)."""
+        return _cli_on(spec, ours, b"kimi", b"--print")
+
+
+def _cli_on(spec: dict, ours: set[int], name: bytes, skip: bytes) -> int | None:
+    """pid of a `name` process on this session that Principal did not start (nor one of its own runs, `skip`)."""
+    if not spec.get("started"):
         return None
+    sid = spec["session_id"].encode()
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit() or int(d.name) in ours:
+            continue
+        try:
+            argv = (d / "cmdline").read_bytes().split(b"\0")
+            ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if ppid in ours or not argv or sid not in argv or skip in argv:
+            continue
+        # a Python CLI (Kimi) runs as `python …/bin/kimi …`: look at the first two words
+        if any(a.rsplit(b"/", 1)[-1] == name for a in argv[:2]):
+            return int(d.name)
+    return None
 
 
-CONSOLE = {"claude": Console, "deepseek": Console, "codex": CodexConsole}
+CONSOLE = {"claude": Console, "deepseek": Console, "codex": CodexConsole, "kimi": KimiConsole}
 
 
 class _Interrupt:
@@ -1008,7 +1091,8 @@ class Consoles:
         if kind == "cancel":
             return TurnResult(False, "", c.session_id, error="你叫停了这一轮。", extra={**rec, "cancelled": True})
         error = {
-            "fail": lambda: " · ".join(str(x) for x in ((data or {}).get("error"), (data or {}).get("error_details")) if x),
+            "fail": lambda: " · ".join(str(x) for x in ((data or {}).get("error"), (data or {}).get("error_details"),
+                                                         (data or {}).get("error_message")) if x),
             "exit": lambda: f"终端里的 {c.cli} 退出了（退出码 {data}）",
             "untaken": lambda: "消息没能送进终端（可能有个确认框挡着）。打开 APP 里这个岗位的终端看看。",
             "lost": lambda: "这一轮在终端里被中断了。",
@@ -1050,9 +1134,11 @@ class Consoles:
             return {}
         event = data.get("hook_event_name")
         if event == "SessionStart":
+            sid = data.get("session_id")
             if data.get("transcript_path"):
                 c.transcript = Path(data["transcript_path"])
-            sid = data.get("session_id")
+            elif sid and (found := c.locate(sid)):
+                c.transcript = found
             if sid and sid != c.session_id and not self.sessions.specs[key].get("started"):
                 # Codex names a new session only with its first message: the same person, now with its real id
                 self.sessions.adopt_id(key, sid)
@@ -1088,14 +1174,14 @@ class Consoles:
         elif event == "UserPromptSubmit":
             prompt = data.get("prompt") or ""
             t = c.expect
-            if t and t.matches(prompt):
+            if t and (t.matches(prompt) or (not prompt and not c.prompt_in_hook)):
                 c.expect = None
                 t.pos = min(t.pos, c.size())
             else:
                 auto = data.get("source") not in (None, "user") or prompt.lstrip().startswith("<task-notification>")
                 t = Turn("auto" if auto else "terminal", pos=c.size())  # a finished background task wakes it too
                 self.sessions.console_busy(key, t.source)
-                if t.source == "terminal" and self.labs and not prompt.lstrip().startswith("/"):
+                if t.source == "terminal" and self.labs and prompt and not prompt.lstrip().startswith("/"):
                     self.labs.terminal_prompt(key, prompt)
                 log.info("%s: a turn Principal did not type (%s)%s: %r", key, t.source,
                          ", while waiting for its own" if c.expect else "", prompt[:120])

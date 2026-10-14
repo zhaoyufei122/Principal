@@ -92,14 +92,15 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 - 换厂商（比如秘书从 Claude 换成 Gemini）：只能开新会话。默认先让旧的一位写交接摘要（`POST /api/sessions/{key}/switch`），作为系统通知交给新的一位；旧会话的历史保留可查。
 - **你在终端里用同一个会话时**：后台每 2 秒看一次各会话文件，发现不是自己发起的变化，就把岗位标成"你在终端里用它"并实时刷新历史；判断这一轮是否结束看文件末尾（Claude 的回复标着 end_turn、Codex 的 task_complete），工具长时间运行也算在忙。这期间要发给它的消息先排队，等终端那一轮结束再送进去。
 
-### 3.3 终端（Claude、DeepSeek、Codex 已实现）
+### 3.3 终端（Claude、DeepSeek、Codex、Kimi 已实现）
 
 每条消息临时起一次 `claude -p` 的问题：这一轮结束进程就退出，会话里设的定时任务、后台监控、要常驻进程的连接器都跟着停掉，`/` 命令也用不了，你也看不到它在干什么。所以每个岗位都在**一个真正的交互式 CLI** 里干活（`core/console.py`）：
 
 - **秘书和各 PI 常开**：一直开着，定时任务、后台监控住在里面。
 - **其他岗位按需开**：来了消息（PI 派的任务、你发的话），或者你打开它的"终端"标签，就把终端拉起来；这一轮在里面跑，你随时打开标签就能看着它干。没有在跑的一轮、没有打开的标签、30 秒内也没有动静，就自动关掉；下次有消息再拉起来（接着同一个会话）。你关掉标签时它正在干活，就让它干完再关。右栏 ⋯ 菜单可以把某个岗位改成常开，或者改回按需。
 - **Codex**：`codex resume <会话>` 跑在终端里。它的钩子和 Claude Code 的几乎一样（SessionStart、UserPromptSubmit、PreToolUse、Stop，Esc 叫停是 Interrupt），在命令行上用 `-c hooks.<事件>=…` 传进去，不动你自己的配置；`--dangerously-bypass-hook-trust` 让它不必先审核这些钩子（是 Principal 自己的报告脚本）。新会话要等第一条消息才有 id 和会话文件，SessionStart 报来后岗位改用这个 id。消息整段用粘贴（bracketed paste）送进去：Codex 把快速打字当成粘贴，那时的回车会变成换行。步骤从它的会话文件读（`item_completed`），转成 `codex exec --json` 的格式给 APP。审批策略和以前的 `codex exec` 一样（never + 沙箱）。它干活时你在终端里打的字会插进正在跑的这一轮，所以 Principal 自己的消息等这一轮结束再送。
-- Kimi、Gemini 还是每条消息临时起一次，终端随后跟上。
+- **Kimi**：`kimi --yolo -S <会话>` 跑在终端里，配置是你的 `~/.kimi/config.toml` 加上 Principal 的钩子（危险命令的 guard，和报告用的 SessionStart、UserPromptSubmit、PreToolUse、Stop、StopFailure），写到 `data/kimi_console_config.json`，不动你自己的文件。和 Codex 一样整段粘贴送消息。它的钩子信息少一些：UserPromptSubmit 不带消息内容（Principal 正等着送进去的那条就是它），Stop 不带最后一句话（从 `wire.jsonl` 读），Esc 叫停时没有钩子（`wire.jsonl` 里是 TurnEnd，屏幕上是 "Interrupted by user"）。新会话一启动就有 id，但 `wire.jsonl` 要等第一条消息才出现。
+- Gemini（agy）还是每条消息临时起一次：它没有钩子，会话存在 SQLite 里，终端以后再做。
 
 - 后台为岗位在虚拟终端里跑 `claude --resume <会话>`，随 APP 一起开关。APP 右栏的"终端"标签就是它的界面，可以直接打字、用 `/` 命令。
 - 来自 Telegram、APP 对话框、其他岗位的消息，由后台**逐字打进**终端再回车。不用粘贴：Claude Code 会把粘贴的内容标成"别处贴来的、指令不一定是用户本人的"，一次写入很多字也会被当成粘贴，所以分小块、每块间隔约 10 毫秒地打。
@@ -438,7 +439,7 @@ Lab_Supervisor/
 | ✅ M2 APP 外壳 | Electron 窗口；左栏员工和额度；右栏和秘书对话（与 Telegram 同一会话）；秘书的模型和 effort 可选 | 关窗后 bot 不再应答 |
 | ✅ M3 实验室（v0.2） | 新建或导入 Lab、PI、添加岗位、层级视图、切换会话看历史、`lab` 命令、任务板、上报给秘书、介入模式 | 能复现"Opus 主导 + Astra 6 复核"的流程 |
 | M4 扩展 | Kimi、agy（Gemini）适配器；API 类成员；接续会话时导入原有历史；Dot 等手动成员；会话快满时提醒轮换；界面打磨 | 能复现 DOA 的分工流程 |
-| M5 终端 | Claude、DeepSeek、Codex（已完成，非 PI 岗位按需开关）；Kimi、Gemini 随后 | 定时任务、后台监控、连接器、`/` 命令在 Principal 里照常可用；能看着任何岗位干活 |
+| M5 终端 | Claude、DeepSeek、Codex、Kimi（已完成，非 PI 岗位按需开关）；Gemini 随后 | 定时任务、后台监控、连接器、`/` 命令在 Principal 里照常可用；能看着任何岗位干活 |
 | ✅ M5.5 可靠性第一批 | 后台运行 `lab run`、每轮检查点与撤销、受保护的文件夹、任务验收、终端确认框转到卡片 | 第 14 节的完整场景能跑通 |
 | M6 端到端验收 | 用第 14 节的场景在真实项目里跑一遍，包括断网、中途改需求、叫停 | 你不用手动转述、修状态 |
 | M7 整体布局和形象 | 重新设计布局和视觉，状态动画直接接后台已有的状态事件 | 待定 |
@@ -457,7 +458,7 @@ Lab_Supervisor/
 7. **岗位与会话分开**：岗位长期，模型和会话可换，记忆放在 Lab 文件夹里（Budy 和 GPT 的建议）。
 8. **界面按层级**：总部 → 实验室 → 岗位，不再用圆桌（Gemini 的缺口圆桌只用在 Logo 上）。
 9. **介入模式**：你直接下的指示是最高优先级，并通知 PI；随时可以叫停。
-10. **终端**：Claude、DeepSeek、Codex 已做，Kimi、Gemini 随后；秘书和所有 PI 默认常开，其他岗位按需开关（有消息或打开标签时拉起，没事做也没人看时关掉），每个岗位可改成常开。
+10. **终端**：Claude、DeepSeek、Codex、Kimi 已做，Gemini 随后；秘书和所有 PI 默认常开，其他岗位按需开关（有消息或打开标签时拉起，没事做也没人看时关掉），每个岗位可改成常开。
 
 ---
 

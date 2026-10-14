@@ -151,7 +151,7 @@ export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: 
   const live = capable && ["starting", "ready", "busy", "off"].includes(info!.state);
 
   if (!capable) {
-    return <Note title="这个岗位还没有终端">终端目前支持 Claude、DeepSeek 和 Codex 担任的岗位，Kimi、Gemini 随后跟上。</Note>;
+    return <Note title="这个岗位还没有终端">终端目前支持 Claude、DeepSeek、Codex 和 Kimi 担任的岗位，Gemini 随后跟上。</Note>;
   }
   if (!live) return <Why sessionKey={sessionKey} info={info!} />;
   return (

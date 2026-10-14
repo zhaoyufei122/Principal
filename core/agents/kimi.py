@@ -4,6 +4,9 @@
 at the end of the first run). Print mode approves every tool call by itself, so dangerous shell commands are held
 by a PreToolUse hook (core/hooks/guard.py) in a generated config: the user's ~/.kimi/config.toml plus that hook,
 written as JSON to data/, so the user's own file is never touched.
+
+A role's terminal (core/console.py) runs `kimi --yolo -S <id>` with the same config plus the reporter hooks
+(SessionStart, UserPromptSubmit, PreToolUse, Stop, StopFailure); its steps are read from wire.jsonl.
 """
 
 import hashlib
@@ -18,7 +21,9 @@ from core.config import BIN_DIR, DATA, ROOT
 
 USER_CONFIG = Path.home() / ".kimi/config.toml"
 GEN_CONFIG = DATA / "kimi_config.json"
+CONSOLE_CONFIG = DATA / "kimi_console_config.json"
 HOOK_WAIT = 540  # Kimi gives a hook 600 s at most and then lets the call run; answer well before that
+REPORT = f"/usr/bin/python3 {ROOT / 'core/hooks/console_hook.py'}"
 
 
 def models() -> list[dict]:
@@ -30,17 +35,56 @@ def models() -> list[dict]:
             for mid, m in (cfg.get("models") or {}).items()]
 
 
-def write_config() -> str:
-    """The user's Kimi config with Principal's guard hook added (rewritten each turn to pick up their edits)."""
+def write_config(console: bool = False) -> str:
+    """The user's Kimi config with Principal's guard hook added (rewritten each turn to pick up their edits); for a
+    role's terminal (console) also the reporter of what happens inside (core/hooks/console_hook.py)."""
     cfg = tomllib.loads(USER_CONFIG.read_text())
     guard = ROOT / "core/hooks/guard.py"
     cfg["hooks"] = [h for h in cfg.get("hooks") or [] if "Lab_Supervisor" not in h.get("command", "")] + [
         {"event": "PreToolUse", "matcher": "^Shell$", "timeout": 600,
          "command": f"/usr/bin/python3 {guard} --max-wait {HOOK_WAIT}"}]
-    GEN_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    GEN_CONFIG.write_text(json.dumps(cfg, ensure_ascii=False))
-    GEN_CONFIG.chmod(0o600)  # holds the user's Kimi credentials reference
-    return str(GEN_CONFIG)
+    if console:
+        cfg["hooks"] += [{"event": e, "command": REPORT, "timeout": 10}
+                         for e in ("SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "StopFailure")]
+    out = CONSOLE_CONFIG if console else GEN_CONFIG
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(cfg, ensure_ascii=False))
+    out.chmod(0o600)  # holds the user's Kimi credentials reference
+    return str(out)
+
+
+def wire_event(m: dict) -> dict | None:
+    """A step in a terminal's wire.jsonl, in the shape `kimi --print --output-format stream-json` gives it."""
+    kind, p = m.get("type"), m.get("payload") or {}
+    if kind == "ContentPart" and p.get("type") in ("text", "think"):
+        return {"role": "assistant", "content": [p]}
+    if kind == "ToolCall":
+        return {"role": "assistant", "content": [], "tool_calls": [{"id": p.get("id"), "function": p.get("function") or {}}]}
+    if kind == "ToolResult":
+        rv = p.get("return_value") or {}
+        out = str(rv.get("output") or rv.get("message") or "")[:8000]
+        return {"role": "tool", "tool_call_id": p.get("tool_call_id"),
+                "content": [{"type": "text", "text": ("<system>ERROR</system>\n" if rv.get("is_error") else "") + out}]}
+    return None
+
+
+def record_event(ev: dict, texts: list[str], actions: dict) -> None:
+    """Fold one stream-json message into the turn's record for the asker: what it said, what it ran and changed."""
+    if ev.get("role") == "assistant":
+        if said := "".join(_texts(ev, "text")).strip():
+            texts.append(said)
+        for tc in ev.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            text, _ = tool_summary(fn.get("name", ""), args)
+            if text.startswith(("运行：", "修改：")):
+                actions[tc.get("id")] = {"text": text, "ok": None}
+    elif ev.get("role") == "tool" and ev.get("tool_call_id") in actions:
+        out = "\n".join(_texts(ev, "text"))
+        actions[ev["tool_call_id"]]["ok"] = "<system>ERROR" not in out and "Blocked by" not in out
 
 
 def _texts(msg: dict, kind: str) -> list[str]:
@@ -108,15 +152,19 @@ class KimiAdapter(Adapter):
             out.append({"id": d.name, "title": title, "updated": wire.stat().st_mtime})
         return sorted(out, key=lambda c: c["updated"], reverse=True)[:limit]
 
-    def build_cmd(self, spec: dict, prompt: str) -> list[str]:
-        cmd = [self.exe, "--print", "--output-format", "stream-json", "-m", spec["model"],
+    def build_cmd(self, spec: dict, prompt: str = "", interactive: bool = False, settings: str | None = None) -> list[str]:
+        """One --print run, or (interactive) the Kimi of a role's terminal: --yolo approves as print mode does, and
+        the guard hook still holds dangerous shell commands."""
+        cmd = [self.exe, *([] if interactive else ["--print", "--output-format", "stream-json"]), "-m", spec["model"],
                "--thinking" if spec.get("effort") != "low" else "--no-thinking",
-               "-w", spec["cwd"], "--config-file", write_config()]
+               "-w", spec["cwd"], "--config-file", write_config(console=interactive)]
+        if interactive:
+            cmd.append("--yolo")
         if spec.get("permission") == "read":
             cmd.append("--plan")
         if spec.get("started"):
-            cmd += ["-r", spec["session_id"]]
-        return cmd + [f"--prompt={prompt}"]
+            cmd += ["-S" if interactive else "-r", spec["session_id"]]
+        return cmd if interactive else cmd + [f"--prompt={prompt}"]
 
     async def run_turn(self, spec, prompt, on_event, on_proc) -> TurnResult:
         env = clean_env({"LAB_SESSION_KEY": spec["key"], "LAB_CALL_CHAIN": ",".join(spec.get("call_chain", ())),
