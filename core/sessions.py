@@ -293,8 +293,9 @@ class SessionManager:
         as is; one that was cut off midway gets "continue from where you stopped", so nothing is done twice."""
         emit = lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev)
         for attempt in range(len(RETRY_WAIT) + 1):
-            # roles with an always-on terminal get the message typed into it; the rest run one CLI call per turn
-            runner = self.consoles if self.consoles and self.consoles.wanted(key) else adapter
+            # roles whose CLI runs in a terminal get the message typed into it (opened if needed); the rest run one
+            # CLI call per turn
+            runner = self.consoles if self.consoles and self.consoles.capable(key) else adapter
             more = {"attach": True} if attach and runner is self.consoles else {}
             attach = False  # a retry types the message afresh
             result = await runner.run_turn({**spec, "call_chain": chain + (key,)}, prompt, on_event=emit,

@@ -461,7 +461,7 @@ export const ChatPanel = forwardRef<ChatHandle, {
                       className={`flex items-center gap-1.5 rounded-md px-2 py-1 ${tab === t ? "bg-panel font-medium text-ink shadow-sm" : "text-muted hover:text-ink"}`}>
                 {t === "chat" ? "对话" : t === "term" ? "终端" : "直连"}
                 {t === "term" && con && (
-                  <span title={con.state === "ready" || con.state === "busy" ? "终端常开中" : "终端没开"}
+                  <span title={con.state === "ready" || con.state === "busy" ? (con.enabled ? "终端一直开着" : "终端开着（没事做时自动关）") : con.enabled ? "终端没开" : "终端按需打开：现在关着"}
                         className={`h-1.5 w-1.5 rounded-full ${con.state === "ready" || con.state === "busy" ? "bg-good" : con.state === "held" ? "bg-human" : "bg-line"}`} />
                 )}
               </button>
@@ -478,8 +478,8 @@ export const ChatPanel = forwardRef<ChatHandle, {
                 <div className="absolute right-0 top-9 z-40 w-60 rounded-xl bg-panel py-1.5 text-[12.5px] shadow-2xl ring-1 ring-line">
                   {con?.capable && (
                     <MenuItem onClick={() => { setMenu(false); api.console(p.sessionKey, !con.enabled).catch(() => {}); }}>
-                      {con.enabled ? "关闭常开终端" : "打开常开终端"}
-                      <small>{con.enabled ? "改回每条消息临时启动一次（这一轮结束后关）" : "一直开着：定时任务、后台监控、/ 命令都能用"}</small>
+                      {con.enabled ? "终端改成按需打开" : "终端一直开着"}
+                      <small>{con.enabled ? "没事做、也没人看时自动关掉，有消息或你打开终端时再开" : "定时任务、后台监控要它一直开着"}</small>
                     </MenuItem>
                   )}
                   {con?.capable && isLab && <div className="mx-3 my-1 border-t border-line" />}

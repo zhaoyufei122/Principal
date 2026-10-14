@@ -147,11 +147,11 @@ export function XTerm({ url, control, onMessage }: {
 /** The role's always-on CLI, live: what core runs in a pseudo-terminal (core/console.py). */
 export function TerminalView({ sessionKey, info }: { sessionKey: string; info?: ConsoleInfo }) {
   const capable = !!info?.capable;
-  // a terminal to show: running, or on its way up (otherwise a card says why not)
-  const live = capable && (["starting", "ready", "busy"].includes(info!.state) || (info!.state === "off" && info!.enabled));
+  // a terminal to show: running, on its way up, or off until this tab asks for it (otherwise a card says why not)
+  const live = capable && ["starting", "ready", "busy", "off"].includes(info!.state);
 
   if (!capable) {
-    return <Note title="这个岗位还没有终端">常开终端目前支持 Claude 和 DeepSeek 担任的岗位，Codex、Kimi、Gemini 随后跟上。</Note>;
+    return <Note title="这个岗位还没有终端">终端目前支持 Claude 和 DeepSeek 担任的岗位，Codex、Kimi、Gemini 随后跟上。</Note>;
   }
   if (!live) return <Why sessionKey={sessionKey} info={info!} />;
   return (
@@ -178,11 +178,10 @@ function Why({ sessionKey, info }: { sessionKey: string; info: ConsoleInfo }) {
     try { await api.console(sessionKey, true); } finally { setBusy(false); }
   };
   const card = {
-    off: { title: "这个岗位没有常开终端", body: "现在它每来一条消息临时启动一次，答完就退出。打开常开终端后，它会一直开着：定时任务、后台监控、连接器和 / 命令都能用，你也可以在这里直接操作它。", action: "打开常开终端" },
     held: { title: "这个会话正开在你自己的终端里", body: `${info.error ?? ""}\n这期间发给它的消息会照旧一条一条处理。`, action: null },
     failed: { title: "终端没能启动", body: info.error ?? "", action: "重试" },
     stopped: { title: "终端已退出", body: info.error ?? "", action: "重新打开" },
-  }[info.state as "off" | "held" | "failed" | "stopped"];
+  }[info.state as "held" | "failed" | "stopped"];
   if (!card) return null;
   return (
     <div className="grid flex-1 place-items-center p-6">

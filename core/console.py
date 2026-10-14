@@ -1,8 +1,12 @@
-"""Always-on terminals (常开终端): a real interactive Claude Code per role, kept running in a pseudo-terminal.
+"""Terminals (终端): a real interactive Claude Code per role, kept running in a pseudo-terminal.
 
 `claude -p` ends with its turn, and with it the scheduled tasks, background monitors and connectors a session set
 up; slash commands do not exist there at all. Here the CLI stays up between messages. The APP shows it in a terminal
 tab where you can use it directly, and messages from your chat app (Telegram, 飞书), the APP or other roles are typed into it.
+
+Every role that can have one works in its terminal. The secretary and the PIs keep theirs open (常开: scheduled tasks
+and monitors live there); for the others it is opened when needed, when a message comes or you open its tab, and
+closed again once nobody needs it: no turn running, no tab open, nothing for LINGER seconds.
 
 Claude Code's hooks (core/hooks/console_hook.py) say what happens inside:
   SessionStart        which session it is on (also after /clear or /resume typed in the terminal)
@@ -53,6 +57,7 @@ REGISTRY = Path.home() / ".claude/sessions"  # Claude Code lists its running ses
 COLS, ROWS = 120, 36
 KEEP = 1_500_000   # bytes of recent output replayed to a terminal tab that opens
 BOOT_WAIT = 90     # seconds for the prompt box to come up
+LINGER = 30        # seconds a terminal opened when needed stays up after its last turn or its tab closing
 TAKE_WAIT = 20     # seconds for a typed message to be taken
 CHUNK, GAP = 60, 0.012  # typing speed: bytes per write, seconds between writes (faster counts as a paste)
 DIALOG = ("Enter to confirm", "Esc to cancel", "Do you want to", "trust this folder", "Resume full session")
@@ -63,7 +68,7 @@ ANSWERS = re.compile(rb"\x1b\[[?>][\d;]*c|\x1b\[\d+;\d+R|\x1b\[\?[\d;]*\$y|\x1b\
 
 
 def default_on(key: str) -> bool:
-    """The secretary and every PI keep a terminal open unless you turn it off; other roles only when you ask."""
+    """The secretary and every PI keep a terminal open unless you turn it off; others open theirs when needed."""
     return key == "secretary" or key.endswith(":pi")
 
 
@@ -566,17 +571,25 @@ class Consoles:
         self.locks: dict[str, asyncio.Lock] = {}
         self.starting: dict[str, asyncio.Task] = {}
         self._shown: dict[str, dict] = {}
+        self.active: dict[str, float] = {}  # when a terminal opened when needed last had something to do
         self.settings = write_settings()
         self.labs = None  # core.labs.Labs, set in main: what you type in a lab role's terminal goes in its feed
         sessions.consoles = self
 
     # ---- which roles, and how they are doing ----
+    def capable(self, key: str) -> bool:
+        """Its CLI can run in a terminal here: its turns go into one, opened when needed."""
+        return (self.sessions.specs.get(key) or {}).get("provider") in PROVIDERS
+
     def wanted(self, key: str) -> bool:
-        spec = self.sessions.specs.get(key)
-        if not spec or spec.get("provider") not in PROVIDERS:
+        """Kept open all the time (常开), not only when needed."""
+        if not self.capable(key):
             return False
-        on = spec.get("console")
+        on = self.sessions.specs[key].get("console")
         return default_on(key) if on is None else bool(on)
+
+    def touch(self, key: str):
+        self.active[key] = time.monotonic()
 
     def running(self, key: str) -> bool:
         c = self.live.get(key)
@@ -590,7 +603,7 @@ class Consoles:
             state = "busy" if c.busy else "ready" if c.ready.is_set() else "starting"
         else:
             state = note.get("state", "off")
-        return {"capable": spec.get("provider") in PROVIDERS, "enabled": self.wanted(key), "state": state,
+        return {"capable": self.capable(key), "enabled": self.wanted(key), "state": state,
                 "error": note.get("error") if state == note.get("state") else None}
 
     def publish(self, key: str):
@@ -640,6 +653,7 @@ class Consoles:
             self.publish(key)
             return None
         self.live[key] = c
+        self.touch(key)
         self._broadcast(key, b"\x1bc")  # open terminal tabs start over with the new process
         self.publish(key)
         log.info("%s: terminal started (pid %s)", key, c.pid)
@@ -704,20 +718,23 @@ class Consoles:
     async def _tend(self, key: str):
         c = self.live.get(key)
         busy_starting = key in self.starting and not self.starting[key].done()
-        if not self.wanted(key):
-            if c and not c.busy:
-                await self._stop(c)
-            if self.notes.get(key, {}).get("state") in ("held", "failed", "stopped"):
-                self.notes.pop(key, None)
-            self.publish(key)
-            return
         if c and c.alive:
-            if c.ready.is_set() and not c.busy and signature(self.sessions.specs[key]) != c.sig:
+            idle = c.ready.is_set() and not c.busy
+            if idle and signature(self.sessions.specs[key]) != c.sig:
                 log.info("%s: settings changed, restarting the terminal", key)
+                await self._stop(c)
+            elif idle and not self.wanted(key) and not self.clients.get(key) \
+                    and time.monotonic() - self.active.get(key, 0) > LINGER:
+                log.info("%s: nobody needs the terminal now, closing it", key)
                 await self._stop(c)
             else:
                 self._check_lost(c)
                 self._check_dialog(c)
+            self.publish(key)
+            return
+        if not self.wanted(key):
+            if not self.clients.get(key) and self.notes.get(key, {}).get("state") in ("held", "failed", "stopped"):
+                self.notes.pop(key, None)
             self.publish(key)
             return
         if busy_starting or self.notes.get(key, {}).get("state") == "stopped":
@@ -851,6 +868,7 @@ class Consoles:
     async def _finish_turn(self, c: Console, turn: Turn, on_event) -> TurnResult:
         reader = asyncio.create_task(self._follow(c, turn, on_event))
         kind, data = await turn.end
+        self.touch(c.key)
         await asyncio.sleep(0.4)  # the last lines of the session file
         reader.cancel()
         for d in c.read_new(turn):
@@ -937,6 +955,7 @@ class Consoles:
         elif event in ("Stop", "StopFailure"):
             t = c.turn
             c.set_turn(None)
+            self.touch(key)
             if t and t.taken.is_set():
                 c.scan_queue(t.pos)  # interjections it took that the reader has not reached yet
             left = [q for q in c.queued if q.confirmed and not q.consumed] if event == "Stop" else []
@@ -1020,9 +1039,13 @@ class Consoles:
         """One terminal tab: output out, keystrokes and size in."""
         q: asyncio.Queue = asyncio.Queue(maxsize=5000)
         self.clients.setdefault(key, set()).add(q)
-        if c := self.live.get(key):
+        self.touch(key)
+        if (c := self.live.get(key)) and c.alive:
             await sock.send_bytes(c.replay())
             await sock.send_text(json.dumps({"type": "size", "cols": c.cols, "rows": c.rows}))
+        elif self.capable(key) and self.notes.get(key, {}).get("state") not in ("held", "failed") \
+                and not (key in self.starting and not self.starting[key].done()):
+            self.starting[key] = asyncio.create_task(self.ensure(key))  # opening the tab is asking for it
 
         async def pump():
             while True:
@@ -1050,8 +1073,6 @@ class Consoles:
                     self._broadcast(key, {"type": "size", "cols": c.cols, "rows": c.rows})
                 elif m.get("type") == "start":
                     self.notes.pop(key, None)
-                    if not self.wanted(key):
-                        self.sessions.update(key, console=True)
                     self.starting[key] = asyncio.create_task(self.ensure(key, force=True))
 
         tasks = [asyncio.create_task(pump()), asyncio.create_task(listen())]
@@ -1064,6 +1085,7 @@ class Consoles:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             self.clients.get(key, set()).discard(q)
+            self.touch(key)
 
     async def shutdown(self):
         await asyncio.gather(*(self._stop(c) for c in list(self.live.values())), return_exceptions=True)
