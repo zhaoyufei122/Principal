@@ -215,8 +215,10 @@ async def amain(args):
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(sig, lambda: setattr(server, "should_exit", True))
     async def agy_models():
-        await asyncio.to_thread(refresh_agy_models)
-        bus.publish("catalog")  # the APP refetches the model lists
+        while True:
+            if await asyncio.to_thread(refresh_agy_models):
+                bus.publish("catalog")  # the APP refetches the model lists
+            await asyncio.sleep(3600)
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),

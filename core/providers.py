@@ -31,18 +31,22 @@ def _codex_models() -> list[dict]:
     return out or [{"id": "gpt-6-astra", "name": "GPT-6-Astra", "efforts": ["low", "medium", "high", "xhigh", "max"]}]
 
 
-def refresh_agy_models(max_age: float = 86400) -> None:
-    """`agy models` takes a few seconds, so its list is cached and refreshed at most daily (core start)."""
+def refresh_agy_models(max_age: float = 6 * 3600) -> bool:
+    """`agy models` takes a few seconds, so its list is cached. Google unlocks models (Argon) without a CLI
+    update, so the core looks again every few hours. True when the list changed."""
     cached = read_json(AGY_CACHE, None)
     if cached and time.time() - cached.get("ts", 0) < max_age or not shutil.which("agy"):
-        return
+        return False
     try:
         out = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=30).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return
+        return False
     rows = [l.split("\t", 1) for l in out.splitlines() if "\t" in l]
-    if rows:
-        write_json(AGY_CACHE, {"ts": time.time(), "models": [{"id": i.strip(), "name": n.strip()} for i, n in rows]})
+    if not rows:
+        return False
+    models = [{"id": i.strip(), "name": n.strip()} for i, n in rows]
+    write_json(AGY_CACHE, {"ts": time.time(), "models": models})
+    return models != (cached or {}).get("models")
 
 
 def _agy_models() -> list[dict]:
