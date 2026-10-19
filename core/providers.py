@@ -81,8 +81,10 @@ def catalog() -> dict:
     if km := kimi_models():
         out["kimi"] = {"name": "Kimi", "icon": "kimi", "models": km, "efforts": ["low", "high"]}
     if DEEPSEEK_KEY_FILE and installed("claude"):  # DeepSeek runs on Claude Code
-        from core.agents.deepseek import MODELS
-        out["deepseek"] = {"name": "DeepSeek", "icon": "deepseek", "models": MODELS, "efforts": ["medium", "high"]}
+        from core.agents.deepseek import models as deepseek_models
+        ds = deepseek_models()
+        out["deepseek"] = {"name": "DeepSeek", "icon": "deepseek", "models": ds,
+                           "efforts": sorted({e for m in ds for e in m["efforts"]}, key=EFFORT_ORDER.index)}
     if agy:
         out["agy"] = {"name": "Gemini · Antigravity", "icon": "gemini", "models": agy,
                       "efforts": sorted({e for m in agy for e in m["efforts"]}, key=EFFORT_ORDER.index)}

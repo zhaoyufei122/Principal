@@ -80,7 +80,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 | Gemini（agy） | 每个岗位一个常驻进程：`agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=`，每条消息是 stdin 上的一行 `{"event":"user","message":{"content":…}}`，一轮以 `result` 事件结束。agy 光启动就要约 5 秒，常驻后每轮从 9–11 秒降到 3–5 秒；换模型、叫停、闲置半小时后重启并接回原对话 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
-| DeepSeek | Claude Code + 环境变量 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_AUTH_TOKEN=<key>`：DeepSeek 没有自己的 agent CLI，借 Claude Code 跑，工具、拦截 hook、会话文件都和 Claude 一样 | 同 Claude |
+| DeepSeek | Claude Code + 环境变量 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_AUTH_TOKEN=<key>`：DeepSeek 没有自己的 agent CLI，借 Claude Code 跑，工具、拦截 hook、会话文件都和 Claude 一样。模型列表来自 DeepSeek 的 `/models`（缓存在 `data/deepseek_models.json`，几小时更新一次）；1M 上下文的模型传给 Claude Code 时加 `[1m]`（否则它按 200k 算、过早压缩），opus/sonnet/haiku 别名、子代理和后台请求都指向 DeepSeek（`ANTHROPIC_DEFAULT_*_MODEL`、`CLAUDE_CODE_SUBAGENT_MODEL`）；DeepSeek 停用的旧名字（deepseek-chat 等）启动时换成新的 | 同 Claude |
 | Kimi（CLI） | `kimi --print --output-format stream-json -m <M> --thinking/--no-thinking -w <目录> --config-file <生成的配置> [-r <ID>] --prompt=<消息>`；会话 ID 在 stderr 的 `kimi -r <ID>` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 
 这个模式在 `smolvla_realsense/.claude_tools/codex_ask.sh`（Opus 调用 Astra 6）和 `kimi_ask.sh` 里已经用过，可靠。

@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+from core.agents.deepseek import upgrade as upgrade_model
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
 from core.providers import model_name
@@ -152,13 +153,18 @@ class Labs:
         self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
         self.resources = None  # core.resources.Resources, set in main (lab status lists them)
         sessions.on_external.append(self.external_turn)
+        upgraded = []
         for entry in read_json(REGISTRY, {"labs": []})["labs"]:
             lab = read_json(Path(entry["path"]) / ".lab/lab.json", None)
             if lab:
                 lab["path"] = entry["path"]
                 self.labs[lab["id"]] = lab
+                if sum(map(upgrade_model, lab["roles"])):  # a retired model name (see core/agents/deepseek.py)
+                    upgraded.append(lab)
                 for role in lab["roles"]:
                     self._ensure_session(lab, role)
+        for lab in upgraded:  # once all are loaded: saving rewrites the lab registry
+            self._save(lab)
         sessions.brief_for = self.brief_for
 
     # ---------------------------------------------------------------- storage

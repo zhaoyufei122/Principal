@@ -24,7 +24,7 @@ from core.accounts import Accounts
 from core.agents.agy import GATE_DIR, AgyAdapter
 from core.agents.claude import ClaudeAdapter
 from core.agents.codex import CodexAdapter
-from core.agents.deepseek import DeepSeekAdapter
+from core.agents.deepseek import DeepSeekAdapter, refresh_models as refresh_deepseek_models
 from core.agents.kimi import KimiAdapter
 from core import providers
 from core.approvals import Approvals
@@ -218,7 +218,10 @@ async def amain(args):
         loop.add_signal_handler(sig, lambda: setattr(server, "should_exit", True))
     async def agy_models():
         while True:
-            if await asyncio.to_thread(refresh_agy_models):
+            changed = await asyncio.to_thread(refresh_agy_models)
+            if ds and await asyncio.to_thread(refresh_deepseek_models, ds["key_file"]):
+                changed = True
+            if changed:
                 bus.publish("catalog")  # the APP refetches the model lists
             await asyncio.sleep(3600)
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),

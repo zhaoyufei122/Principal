@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from core.agents.base import Adapter, TurnResult
+from core.agents.deepseek import upgrade as upgrade_model
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
 from core.history import busy_elsewhere, driven_by, native, native_path
@@ -65,6 +66,8 @@ class SessionManager:
         self.bus = bus
         self.adapters = adapters
         self.specs: dict[str, dict] = read_json(SPECS_PATH, {})
+        if sum(map(upgrade_model, self.specs.values())):  # a retired model name (see core/agents/deepseek.py)
+            self._save()
         self.queues: dict[str, list[Item]] = {}
         self.injected: dict[str, list[Item]] = {}       # interjections typed into the running turn
         self.wake: dict[str, asyncio.Event] = {}
