@@ -99,6 +99,14 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def hook_prompt(data: dict) -> str:
+    """The text a UserPromptSubmit hook reports (Kimi Code sends it as content parts, the legacy Kimi CLI not at all)."""
+    p = data.get("prompt") or ""
+    if isinstance(p, list):
+        return "\n".join(x.get("text", "") for x in p if isinstance(x, dict) and x.get("type") == "text")
+    return p if isinstance(p, str) else ""
+
+
 def typeable(text: str) -> str:
     """Text as keystrokes for the prompt box: newlines stay (they arrive as Ctrl+J), tabs become spaces, other
     control characters go. A trailing @word would leave the file picker open, so Enter would pick a file."""
@@ -171,7 +179,7 @@ def _tool_text(tool: str, args) -> str:
 # Files whose change reaches beyond the work: logins and keys, shell setup, the system, Principal itself.
 SENSITIVE = [Path.home() / p for p in (".ssh", ".gnupg", ".aws", ".config/gh", ".netrc", ".git-credentials", ".bashrc",
                                        ".bash_profile", ".profile", ".zshrc", ".claude/settings.json", ".claude.json",
-                                       ".codex/config.toml", ".kimi")] + [Path("/etc"), ROOT / "config.json", ROOT / "core",
+                                       ".codex/config.toml", ".kimi", ".kimi-code")] + [Path("/etc"), ROOT / "config.json", ROOT / "core",
                                                                           ROOT / "data", ROOT / "app", ROOT / "bin"]
 
 
@@ -652,10 +660,10 @@ class CodexConsole(Console):
 
 
 class KimiConsole(CodexConsole):
-    """One interactive Kimi (`kimi --yolo -S <id>`). Like Codex it takes a message as one bracketed paste. Its
-    hooks: SessionStart at start-up, with the session's id (a new session has one at once); UserPromptSubmit
-    without the text; Stop without the last message, which comes from wire.jsonl; StopFailure with the error.
-    Esc ends a turn with no hook at all: wire.jsonl then has TurnEnd and the screen says "Interrupted by user"."""
+    """One interactive Kimi (`kimi --auto -S <id>`). Like Codex it takes a message as one bracketed paste. Its
+    hooks: SessionStart at start-up, with the session's id (a new session has one at once); UserPromptSubmit;
+    Stop without the last message, which comes from wire.jsonl; StopFailure with the error; Interrupt for Esc
+    (the legacy CLI had none: wire.jsonl then has TurnEnd and the screen says "Interrupted by user")."""
 
     cli = "Kimi"
     prompt_in_hook = False
@@ -673,11 +681,16 @@ class KimiConsole(CodexConsole):
         return super().size()
 
     async def boot(self) -> bool:
-        """Wait for its input box (── input ──) and the status line under it."""
-        end = time.monotonic() + BOOT_WAIT
+        """Wait for its input box and the status line under it (legacy and 2.x layouts), trusting a new lab's folder
+        first (Kimi Code asks once per folder; its default would exit)."""
+        end, trusted = time.monotonic() + BOOT_WAIT, 0.0
         while time.monotonic() < end and self.alive:
             await asyncio.sleep(0.3)
-            if "── input ─" in self.text() and "context:" in self.text(4):  # the box grows: its top may be high up
+            if "Trust and continue" in self.text() and time.monotonic() - trusted > 3:
+                trusted = time.monotonic()
+                await self.choose("Trust and continue")
+                continue
+            if ("── input ─" in self.text() or "│ >" in self.text()) and "context:" in self.text():
                 await asyncio.sleep(0.5)
                 self.ready.set()
                 return True
@@ -699,12 +712,18 @@ class KimiConsole(CodexConsole):
         for raw in chunk.split(b"\n")[:-1]:
             turn.pos += len(raw) + 1
             try:
-                m = json.loads(raw).get("message") or {}
+                m = kimi.wire_message(json.loads(raw))
             except ValueError:
                 continue
             if m.get("type") == "TurnEnd":
+                p = m.get("payload") or {}
                 turn.closed = True
-                turn.outcome = ("cancel", None) if "Interrupted by user" in self.text() else ("stop", None)
+                if p.get("reason") == "cancelled" or "Interrupted by user" in self.text():
+                    turn.outcome = ("cancel", None)
+                elif p.get("reason") == "failed":
+                    turn.outcome = ("fail", {"error": (p.get("error") or {}).get("message") or "Kimi 出错"})
+                else:
+                    turn.outcome = ("stop", None)
                 break
             if ev := kimi.wire_event(m):
                 out.append(ev)
@@ -715,8 +734,16 @@ class KimiConsole(CodexConsole):
 
     @staticmethod
     def held(spec: dict, ours: set[int]) -> int | None:
-        """pid of a Kimi you opened yourself on this session (`kimi -S <id>` in a terminal of your own)."""
-        return _cli_on(spec, ours, b"kimi", b"--print")
+        """pid of a Kimi you opened yourself on this session (`kimi -S <id>` in a terminal of your own): Kimi locks a
+        session while a process has it open. Principal's own one-off runs (stream-json) do not count."""
+        pid = kimi.session_holder(spec["session_id"]) if spec.get("started") else None
+        if pid is None or pid in ours:
+            return None
+        try:
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return None
+        return None if b"stream-json" in argv else pid
 
 
 def _cli_on(spec: dict, ours: set[int], name: bytes, skip: bytes) -> int | None:
@@ -1162,7 +1189,7 @@ class Consoles:
             return {}
         elif event == "UserPromptSubmit" and c.turn is not None and c.expect is None:
             # typed while a turn runs (an interjection, or you in the terminal): Claude Code queues it for the model
-            prompt = data.get("prompt") or ""
+            prompt = hook_prompt(data)
             q = next((q for q in c.queued if q.principal and not q.confirmed and q.matches(prompt)), None)
             if q is None:
                 s = _squash(prompt)
@@ -1172,7 +1199,7 @@ class Consoles:
             q.confirmed = True
             return {}
         elif event == "UserPromptSubmit":
-            prompt = data.get("prompt") or ""
+            prompt = hook_prompt(data)
             t = c.expect
             if t and (t.matches(prompt) or (not prompt and not c.prompt_in_hook)):
                 c.expect = None

@@ -166,7 +166,9 @@ async def _run(cmd: list[str], timeout: float, cwd: Path | None = None) -> str:
 
 
 async def kimi(http: httpx.AsyncClient) -> dict | None:
-    cred_path = HOME / ".kimi/credentials/kimi-code.json"
+    cred_path = HOME / ".kimi-code/credentials/kimi-code.json"
+    if not cred_path.exists():
+        cred_path = HOME / ".kimi/credentials/kimi-code.json"
     if not cred_path.exists():
         return None
     acc = _account("kimi", "kimi", "Kimi", "cli", plan="Kimi Code")

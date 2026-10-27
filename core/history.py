@@ -234,9 +234,10 @@ def codex_file(session_id: str) -> Path | None:
 
 
 def kimi_file(session_id: str) -> Path | None:
-    """Kimi's event log of a session: every turn with its time. (context.jsonl is only what the model still sees:
-    after a compaction it starts over.)"""
-    hits = sorted((Path.home() / ".kimi/sessions").glob(f"*/{session_id}/wire.jsonl"))
+    """Kimi's complete event log, including records no longer in the model's compacted context."""
+    hits = sorted((Path.home() / ".kimi-code/sessions").glob(f"*/{session_id}/agents/main/wire.jsonl"))
+    if not hits:  # Sessions created by the legacy Python CLI.
+        hits = sorted((Path.home() / ".kimi/sessions").glob(f"*/{session_id}/wire.jsonl"))
     return hits[-1] if hits else None
 
 
@@ -275,8 +276,10 @@ def _kimi_rows(line: str, state: dict) -> list[dict]:
     (TurnBegin; SteerInput when typed into a running turn), then its thinking, words, tool calls and results.
     A slash command typed in the terminal (/afk, /compact) shows with its answer, like Principal's own."""
     d = json.loads(line)
-    m = d.get("message") or {}
-    kind, p, ts = m.get("type"), m.get("payload") or {}, float(d.get("timestamp") or 0)
+    from core.agents.kimi import tool_summary, wire_message
+    m = wire_message(d)
+    kind, p = m.get("type"), m.get("payload") or {}
+    ts = float(d.get("timestamp") or (d.get("time") or 0) / 1000)
     if kind in ("TurnBegin", "SteerInput"):
         text = _kimi_input(p.get("user_input"))
         state["kimi_cmd"] = None
@@ -300,7 +303,6 @@ def _kimi_rows(line: str, state: dict) -> list[dict]:
             args = json.loads(fn.get("arguments") or "{}")
         except json.JSONDecodeError:
             args = {}
-        from core.agents.kimi import tool_summary
         text, shown = tool_summary(fn.get("name", ""), args)
         row = {"role": "tool", "text": text, "ts": ts, "detail": {"input": _clip(shown, IN_MAX)}}
         state["tools"][p.get("id")] = row
@@ -348,11 +350,15 @@ def busy_elsewhere(provider: str, path: Path) -> bool:
                 return idle_for < 7200
         return False
     if provider == "kimi":
+        from core.agents.kimi import session_holder, wire_message
         for line in reversed(_tail(path)):
-            kind = ((json.loads(line) if line.strip().startswith("{") else {}).get("message") or {}).get("type")
+            d = json.loads(line) if line.strip().startswith("{") else {}
+            kind = wire_message(d).get("type")
             if kind == "TurnEnd":
                 return False
             if kind == "TurnBegin":
+                if path.parent.name == "main":  # Kimi Code: a process killed mid-turn never ends it, so ask the lock
+                    return session_holder(path.parents[2].name) is not None
                 return idle_for < 7200
         return False
     return False

@@ -81,7 +81,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 | Gemini（agy） | 每个岗位一个常驻进程：`agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=`，每条消息是 stdin 上的一行 `{"event":"user","message":{"content":…}}`，一轮以 `result` 事件结束。agy 光启动就要约 5 秒，常驻后每轮从 9–11 秒降到 3–5 秒；换模型、叫停、闲置半小时后重启并接回原对话 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
 | DeepSeek | Claude Code + 环境变量 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_AUTH_TOKEN=<key>`：DeepSeek 没有自己的 agent CLI，借 Claude Code 跑，工具、拦截 hook、会话文件都和 Claude 一样。模型列表来自 DeepSeek 的 `/models`（缓存在 `data/deepseek_models.json`，几小时更新一次）；1M 上下文的模型传给 Claude Code 时加 `[1m]`（否则它按 200k 算、过早压缩），opus/sonnet/haiku 别名、子代理和后台请求都指向 DeepSeek（`ANTHROPIC_DEFAULT_*_MODEL`、`CLAUDE_CODE_SUBAGENT_MODEL`）；DeepSeek 停用的旧名字（deepseek-chat 等）启动时换成新的 | 同 Claude |
-| Kimi（CLI） | `kimi --print --output-format stream-json -m <M> --thinking/--no-thinking -w <目录> --config-file <生成的配置> [-r <ID>] --prompt=<消息>`；会话 ID 在 stderr 的 `kimi -r <ID>` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
+| Kimi（Kimi Code 2.x） | `kimi -m <M> [-S <ID>] --output-format stream-json --prompt=<消息>`，环境变量 `KIMI_CODE_HOME=data/kimi_code`（你的 `~/.kimi-code/config.toml` 加上 Principal 的钩子；登录、会话、会话锁都链接回你自己的）、`KIMI_MODEL_THINKING_EFFORT=<effort>`；新会话的 ID 在 `session.resume_hint` 事件里。只读岗位不用 Plan 模式（Kimi Code 的计划一律要人批准，没人批就一直停着），改用钩子拦 Write/Edit（环境变量 `PRINCIPAL_READ_ONLY=1`）。旧版 kimi-cli 的会话要 `kimi migrate` 才能接着用，迁过来叫 `ses_<旧 ID>`，Principal 启动时自动跟过去 | `~/.kimi-code/sessions/*/<ID>/agents/main/wire.jsonl` |
 
 这个模式在 `smolvla_realsense/.claude_tools/codex_ask.sh`（Opus 调用 Astra 6）和 `kimi_ask.sh` 里已经用过，可靠。
 
@@ -99,7 +99,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 - **秘书和各 PI 常开**：一直开着，定时任务、后台监控住在里面。
 - **其他岗位按需开**：来了消息（PI 派的任务、你发的话），或者你打开它的"终端"标签，就把终端拉起来；这一轮在里面跑，你随时打开标签就能看着它干。没有在跑的一轮、没有打开的标签、30 秒内也没有动静，就自动关掉；下次有消息再拉起来（接着同一个会话）。你关掉标签时它正在干活，就让它干完再关。右栏 ⋯ 菜单可以把某个岗位改成常开，或者改回按需。
 - **Codex**：`codex resume <会话>` 跑在终端里。它的钩子和 Claude Code 的几乎一样（SessionStart、UserPromptSubmit、PreToolUse、Stop，Esc 叫停是 Interrupt），在命令行上用 `-c hooks.<事件>=…` 传进去，不动你自己的配置；`--dangerously-bypass-hook-trust` 让它不必先审核这些钩子（是 Principal 自己的报告脚本）。新会话要等第一条消息才有 id 和会话文件，SessionStart 报来后岗位改用这个 id。消息整段用粘贴（bracketed paste）送进去：Codex 把快速打字当成粘贴，那时的回车会变成换行。步骤从它的会话文件读（`item_completed`），转成 `codex exec --json` 的格式给 APP。审批策略和以前的 `codex exec` 一样（never + 沙箱）。它干活时你在终端里打的字会插进正在跑的这一轮，所以 Principal 自己的消息等这一轮结束再送。
-- **Kimi**：`kimi --yolo -S <会话>` 跑在终端里，配置是你的 `~/.kimi/config.toml` 加上 Principal 的钩子（危险命令的 guard，和报告用的 SessionStart、UserPromptSubmit、PreToolUse、Stop、StopFailure），写到 `data/kimi_console_config.json`，不动你自己的文件。和 Codex 一样整段粘贴送消息。它的钩子信息少一些：UserPromptSubmit 不带消息内容（Principal 正等着送进去的那条就是它），Stop 不带最后一句话（从 `wire.jsonl` 读），Esc 叫停时没有钩子（`wire.jsonl` 里是 TurnEnd，屏幕上是 "Interrupted by user"）。新会话一启动就有 id，但 `wire.jsonl` 要等第一条消息才出现。
+- **Kimi**：`kimi --auto -S <会话>` 跑在终端里（Never Ask：终端前没人回答问题；`--yolo` 在 Kimi Code 里是"需要时才问"，计划和风险操作还会停下来问）。配置是你的 `~/.kimi-code/config.toml` 加上 Principal 的钩子（危险命令的 guard、只读岗位拦写文件，和报告用的 SessionStart、UserPromptSubmit、PreToolUse、Stop、StopFailure、Interrupt），放在 `data/kimi_console/`，不动你自己的文件。和 Codex 一样整段粘贴送消息。UserPromptSubmit 的 prompt 是内容块列表；Stop 不带最后一句话（从 `wire.jsonl` 读）。新文件夹第一次打开会问是否信任，Principal 选"Trust and continue"。会话被谁打开看 `~/.kimi-code/locks/sessions/<ID>.lock` 里的 pid：进程被杀时 `wire.jsonl` 里没有 turn.ended，只看文件会误以为还在忙。
 - Gemini（agy）还是每条消息临时起一次：它没有钩子，会话存在 SQLite 里，终端以后再做。
 
 - 后台为岗位在虚拟终端里跑 `claude --resume <会话>`，随 APP 一起开关。APP 右栏的"终端"标签就是它的界面，可以直接打字、用 `/` 命令。
@@ -188,7 +188,7 @@ agent 说"改了 A、删了 B"不一定准。所以每个能写文件的岗位�
 - 实现方式：
   - **Claude**：PreToolUse hook（`core/hooks/guard.py`）。
   - **agy**：后台模式下既不能请示也不执行 hooks.json（已实测：项目级、全局都不生效），所以用**命令门卫**：`data/gate/` 里放 `rm`、`sudo`、`git`、`kill` 等同名链接，指向 `core/hooks/gate.py`，并放在 agent 的 PATH 最前面。规则和 Claude 共用 `guard_rules.json`。
-  - **Kimi**：Kimi 自己的 PreToolUse hook（`config.toml` 的 `[[hooks]]`）。不改你的配置文件：每轮把你的配置加上 hook 写成 `data/kimi_config.json` 再交给它。Kimi 的 hook 最多等 600 秒、超时会放行，所以它的确认最多等 540 秒，超时一律拒绝。实测：没有 hook 只靠门卫时，Kimi 会主动绕过；有 hook 后拦得住。
+  - **Kimi**：Kimi 自己的 PreToolUse hook（`config.toml` 的 `[[hooks]]`）。不改你的配置文件：每轮把你的配置加上 hook 写到 `data/kimi_code/config.toml`（`KIMI_CODE_HOME` 指过去）再交给它。Kimi 的 hook 最多等 600 秒、超时会放行，所以它的确认最多等 540 秒，超时一律拒绝。实测：没有 hook 只靠门卫时，Kimi 会主动绕过；有 hook 后拦得住。
   - **Codex**：只读岗位用只读沙箱，执行岗位只能写实验室文件夹。
   - 两种拦截都只挡常见命令，挡不住 agent 自己写脚本去删文件。
   - 规则按"真正执行的程序"判断（`guard_rules.json` 里写程序名和参数）：先把命令拆成一条条子命令，识别 `sudo`/`xargs`/`timeout`/`bash -c` 这类包装，引号里的文字不算命令，所以 `grep "rm"` 不会被当成删除。
@@ -237,7 +237,7 @@ agent 说"改了 A、删了 B"不一定准。所以每个能写文件的岗位�
 | 手动成员（后续） | 不自动接任务，只有你手动触发时才干活 | 视情况 | DOA 里做 P3 的 Dot。第一版不做 |
 
 权限对应到各 CLI：
-- 只读：`codex -s read-only`、`kimi --plan`、`claude --permission-mode plan`。
+- 只读：`codex -s read-only`、Kimi 用钩子拦 Write/Edit、`claude --permission-mode plan`。
 - 可写：限制在 Lab 文件夹内。
 
 **协作模式模板**，新建 Lab 时选一个，之后可改：
