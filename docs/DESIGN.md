@@ -186,7 +186,7 @@ agent 说"改了 A、删了 B"不一定准。所以每个能写文件的岗位�
   - 你的这条"确认/拒绝"由中继截下，不转给秘书。
   - 超时未答按拒绝处理。
 - 实现方式：
-  - **Claude**：PreToolUse hook（`core/hooks/guard.py`）。
+  - **Claude**：PreToolUse hook（`core/hooks/guard.py`），管 Bash 和 Monitor（后台盯着跑的命令，子代理常用来等训练、盯日志）。两者都在 `--allowedTools` 里，Claude Code 自己不再问（Monitor 不在里面时，带引号的命令每次都弹"Quoted text in this command can't be checked"），危险的只由 guard 拦。
   - **agy**：后台模式下既不能请示也不执行 hooks.json（已实测：项目级、全局都不生效），所以用**命令门卫**：`data/gate/` 里放 `rm`、`sudo`、`git`、`kill` 等同名链接，指向 `core/hooks/gate.py`，并放在 agent 的 PATH 最前面。规则和 Claude 共用 `guard_rules.json`。
   - **Kimi**：Kimi 自己的 PreToolUse hook（`config.toml` 的 `[[hooks]]`）。不改你的配置文件：每轮把你的配置加上 hook 写到 `data/kimi_code/config.toml`（`KIMI_CODE_HOME` 指过去）再交给它。Kimi 的 hook 最多等 600 秒、超时会放行，所以它的确认最多等 540 秒，超时一律拒绝。实测：没有 hook 只靠门卫时，Kimi 会主动绕过；有 hook 后拦得住。
   - **Codex**：只读岗位用只读沙箱，执行岗位只能写实验室文件夹。

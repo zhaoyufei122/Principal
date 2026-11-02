@@ -208,7 +208,8 @@ def ask_core(payload: dict, wait: float = 890) -> dict:
         return json.load(r)
 
 
-SHELL_TOOLS = {"Bash", "Shell"}  # Claude Code calls its shell tool Bash, Kimi CLI calls it Shell
+SHELL_TOOLS = {"Bash", "Monitor", "Shell"}  # Claude Code: Bash, and Monitor (a command watched in the background);
+                                           # Kimi CLI: Shell
 
 
 def main():

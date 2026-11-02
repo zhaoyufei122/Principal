@@ -79,7 +79,7 @@ def write_settings() -> str:
     report = f"{py} {ROOT / 'core/hooks/console_hook.py'}"
     quick = [{"hooks": [{"type": "command", "command": report, "timeout": 10}]}]
     settings = {"hooks": {
-        "PreToolUse": [{"matcher": "Bash", "hooks": [
+        "PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [
             {"type": "command", "command": f"{py} {ROOT / 'core/hooks/guard.py'}", "timeout": 900}]}, *quick],
         "SessionStart": quick, "UserPromptSubmit": quick, "Stop": quick, "StopFailure": quick,
         "PermissionRequest": [{"hooks": [{"type": "command", "command": report, "timeout": 900}]}]}}

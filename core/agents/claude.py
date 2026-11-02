@@ -8,7 +8,7 @@ from pathlib import Path
 from core.agents.base import Adapter, TurnResult, clean_env, session_title, spawn
 from core.config import BIN_DIR, DATA, ROOT
 
-WRITE_TOOLS = "Bash,Read,Glob,Grep,WebFetch,WebSearch"
+WRITE_TOOLS = "Bash,Monitor,Read,Glob,Grep,WebFetch,WebSearch"  # Monitor: a shell command watched in the background
 READ_TOOLS = "Read,Glob,Grep,WebFetch,WebSearch"
 
 
@@ -27,10 +27,11 @@ def has_conversation(path: Path) -> bool:
 
 
 def hook_settings() -> str:
-    """Settings file that routes every Bash call through the guard (dangerous ones need approval)."""
+    """Settings file that routes every shell command (Bash, and Monitor's watcher) through the guard (dangerous ones
+    need approval)."""
     path = DATA / "claude_guard_settings.json"
     guard = ROOT / "core/hooks/guard.py"
-    settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+    settings = {"hooks": {"PreToolUse": [{"matcher": "Bash|Monitor", "hooks": [
         {"type": "command", "command": f"/usr/bin/python3 {guard}", "timeout": 900}]}]}}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings, indent=2))
