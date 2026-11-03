@@ -60,6 +60,7 @@ KEEP = 1_500_000   # bytes of recent output replayed to a terminal tab that open
 BOOT_WAIT = 90     # seconds for the prompt box to come up
 LINGER = 30        # seconds a terminal opened when needed stays up after its last turn or its tab closing
 TAKE_WAIT = 20     # seconds for a typed message to be taken
+COMPACT_WAIT = 900 # seconds a CLI may spend on a message before it reports taking it (Codex compacting first)
 CHUNK, GAP = 60, 0.012  # typing speed: bytes per write, seconds between writes (faster counts as a paste)
 DIALOG = ("Enter to confirm", "Esc to cancel", "Do you want to", "trust this folder", "Resume full session")
 MODE = re.compile(rb"\x1b\[\?([\d;]+)([hl])")
@@ -495,6 +496,11 @@ class Console(Pty):
     def own_status(self) -> str | None:
         return own_status(self.pid)
 
+    def begun(self, turn: Turn) -> tuple | None:
+        """Whether it started on the message before reporting it (UserPromptSubmit): None if it cannot tell or
+        has not; ("working",) while it is busy on it; ("ended", kind, data) if that turn ended unreported."""
+        return None
+
     @staticmethod
     def held(spec: dict, ours: set[int]) -> int | None:
         return held_elsewhere(spec["session_id"], ours)
@@ -653,6 +659,39 @@ class CodexConsole(Console):
     def own_status(self) -> str | None:
         return None
 
+    def begun(self, turn: Turn) -> tuple | None:
+        """A nearly full context is compacted first, and UserPromptSubmit comes only after that (93 s for 400k
+        tokens), but the session file has task_started at once."""
+        if self.transcript is None:
+            return None
+        try:
+            with open(self.transcript, "rb") as f:
+                f.seek(turn.pos)
+                chunk = f.read()
+        except OSError:
+            return None
+        state, error = None, None
+        for raw in chunk.split(b"\n")[:-1]:
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            p = d.get("payload") or {}
+            kind = p.get("type") if d.get("type") == "event_msg" else None
+            if kind == "task_started":
+                state = ("working",)
+            elif kind == "error" and state:
+                error = p.get("message")
+            elif kind == "turn_aborted" and state:
+                if p.get("reason") == "interrupted":
+                    return ("ended", "cancel", None)
+                return ("ended", "fail", {"error": error or p.get("reason") or "Codex 没能开始这一轮"})
+            elif kind == "task_complete" and state:
+                if error:
+                    return ("ended", "fail", {"error": error})
+                return ("ended", "stop", {"last_assistant_message": p.get("last_agent_message")})
+        return state
+
     @staticmethod
     def held(spec: dict, ours: set[int]) -> int | None:
         """pid of a Codex you opened yourself on this session (`codex resume <id>` in a terminal of your own)."""
@@ -667,6 +706,7 @@ class KimiConsole(CodexConsole):
 
     cli = "Kimi"
     prompt_in_hook = False
+    begun = Console.begun
 
     def __init__(self, key: str, spec: dict, on_output, on_exit):
         Console.__init__(self, key, spec, on_output, on_exit)
@@ -1084,19 +1124,29 @@ class Consoles:
                 pass
         turn = await c.submit(prompt)
         on_proc(_Interrupt(c, turn))
-        deadline, retried = time.monotonic() + TAKE_WAIT, False
+        deadline, retried, working = time.monotonic() + TAKE_WAIT, False, 0.0
         while not turn.taken.is_set() and not turn.end.done():
             if c.turn is not None:  # another turn got in first; Claude Code sends ours after it
                 deadline = time.monotonic() + TAKE_WAIT
             elif time.monotonic() > deadline:
-                if not retried and c.still_typed(prompt):  # Enter went to a menu that popped up while typing
+                begun = c.begun(turn)
+                if begun and begun[0] == "ended":
+                    log.info("%s: the turn ended before %s reported taking the message: %s", key, c.cli, begun[1])
+                    turn.finish(begun[1], begun[2])
+                elif begun and (not working or time.monotonic() - working < COMPACT_WAIT):
+                    if not working:  # it is on it (compacting a full context first): wait, the terminal stays up
+                        working = time.monotonic()
+                        log.info("%s: %s began on the message before reporting it (compacting first?)", key, c.cli)
+                        on_event({"type": "principal_compacting", "cli": c.cli})
+                    deadline = time.monotonic() + 2
+                elif not retried and c.still_typed(prompt):  # Enter went to a menu that popped up while typing
                     c.write(b"\r")
                     retried, deadline = True, time.monotonic() + 10
                 else:
-                    if c.expect is turn:
-                        c.expect = None
                     turn.finish("untaken")
             await asyncio.sleep(0.3)
+        if turn.end.done() and c.expect is turn:  # never taken (or stopped by you first): the terminal is free again
+            c.expect = None
         return await self._finish_turn(c, turn, on_event)
 
     async def _finish_turn(self, c: Console, turn: Turn, on_event) -> TurnResult:

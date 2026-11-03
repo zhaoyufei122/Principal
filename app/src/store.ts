@@ -203,6 +203,7 @@ function liveStep(live: Live | undefined, ev: any): Live {
 /** One line describing what an agent is doing right now, from its raw stream event. */
 export function describe(ev: any): string | null {
   if (ev?.type === "principal_wait_external") return "等终端里正在进行的这一轮结束，再把消息送进去…";
+  if (ev?.type === "principal_compacting") return `${ev.cli} 上下文快满了，正在压缩，压完就处理这条消息…`;
   if (ev?.type === "principal_tool") return toolSummary(ev.name, ev.input); // a terminal's tool, as it starts
   if (ev?.type === "principal_retry") return `网络中断，${ev.wait} 秒后重试（第 ${ev.attempt}/${ev.of} 次）`;
   if (ev?.type === "system" && ev.subtype === "init") return "准备中…";
