@@ -38,7 +38,7 @@ from core.settings import default_secretary
 from core.update import Updates
 from core.config import CORE_INFO, DATA, ROOT, SECRETARY_DIR, load_config, write_json
 from core.labs import Labs
-from core.providers import refresh_agy_models
+from core.providers import refresh_agy_models, refresh_claude_models
 from core.relay import SECRETARY, Relay
 from core.server import Ctx, create_app
 from core.sessions import SessionManager
@@ -219,11 +219,13 @@ async def amain(args):
     async def agy_models():
         while True:
             changed = await asyncio.to_thread(refresh_agy_models)
+            if await asyncio.to_thread(refresh_claude_models):
+                changed = True
             if ds and await asyncio.to_thread(refresh_deepseek_models, ds["key_file"]):
                 changed = True
             if changed:
                 bus.publish("catalog")  # the APP refetches the model lists
-            await asyncio.sleep(3600)
+            await asyncio.sleep(600)  # each list keeps its own age; Claude Code's also follows its updates
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),

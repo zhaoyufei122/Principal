@@ -1,5 +1,7 @@
 """Which vendors can fill a role, with their models and effort levels (for the APP's pickers)."""
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -9,15 +11,61 @@ from pathlib import Path
 from core.config import DATA, read_json, write_json
 
 AGY_CACHE = DATA / "agy_models.json"
+CLAUDE_CACHE = DATA / "claude_models.json"
 EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra"]
 
-CLAUDE_MODELS = [
+CLAUDE_FALLBACK = [  # until Claude Code has been asked (or when it cannot be)
     {"id": "claude-opus-5-5", "name": "Opus 5.5"},
     {"id": "claude-fable-5-1", "name": "Fable 5.1"},
     {"id": "claude-sonnet-5-5", "name": "Sonnet 5.5"},
     {"id": "claude-haiku-5-5", "name": "Haiku 5.5"},
 ]
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+
+def refresh_claude_models(max_age: float = 6 * 3600) -> bool:
+    """The models of Claude Code's /model menu, from the handshake its SDK mode answers (no message, no tokens).
+    Asked again when Claude Code updates itself (a new version is a new file) and every few hours (a model can
+    open up without an update). True when the list changed."""
+    exe = shutil.which("claude")
+    if not exe:
+        return False
+    build = os.path.realpath(exe)
+    cached = read_json(CLAUDE_CACHE, None)
+    if cached and cached.get("build") == build and time.time() - cached.get("ts", 0) < max_age:
+        return False
+    from core.agents.base import clean_env
+    hello = json.dumps({"type": "control_request", "request_id": "models", "request": {"subtype": "initialize"}})
+    try:
+        out = subprocess.run([exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                              "--no-session-persistence"], input=hello + "\n", capture_output=True, text=True,
+                             timeout=60, cwd=DATA, env=clean_env()).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    rows = []
+    for line in out.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "control_response" and (ev.get("response") or {}).get("request_id") == "models":
+            rows = ((ev["response"].get("response") or {}).get("models")) or []
+    models, seen = [], set()
+    for m in rows:  # the latest of each family (opus, fable, sonnet, haiku) first, then the older ones
+        mid = m.get("resolvedModel") or m.get("value")
+        if m.get("value") == "default" or not mid or mid in seen:
+            continue
+        seen.add(mid)
+        models.append({"id": mid, "name": m.get("displayName") or mid,
+                       "efforts": [e for e in m.get("supportedEffortLevels") or [] if e in EFFORT_ORDER]})
+    if not models:
+        return False
+    write_json(CLAUDE_CACHE, {"ts": time.time(), "build": build, "models": models})
+    return models != (cached or {}).get("models")
+
+
+def _claude_models() -> list[dict]:
+    return read_json(CLAUDE_CACHE, {}).get("models") or CLAUDE_FALLBACK
 
 
 def _codex_models() -> list[dict]:
@@ -71,9 +119,12 @@ def catalog() -> dict:
     from core.settings import installed
     codex = _codex_models()
     agy = _agy_models()
+    claude = _claude_models()
     out = {}
     if installed("claude"):
-        out["claude"] = {"name": "Claude", "icon": "claude", "models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS}
+        out["claude"] = {"name": "Claude", "icon": "claude", "models": claude,
+                         "efforts": sorted({e for m in claude for e in m.get("efforts") or []}, key=EFFORT_ORDER.index)
+                         or CLAUDE_EFFORTS}
     if installed("codex"):
         out["codex"] = {"name": "ChatGPT · Codex", "icon": "openai", "models": codex,
                         "efforts": sorted({e for m in codex for e in m["efforts"]}, key=EFFORT_ORDER.index)}

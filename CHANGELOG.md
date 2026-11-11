@@ -30,6 +30,7 @@ APP 检查更新时，会把比你当前版本新的几节显示出来。每节�
 - **Kimi 跟上新版 Kimi Code**：Kimi 担任的岗位不再干到一半被中断（新版报告消息的格式变了，Principal 以为消息没送进去，过半分钟就把终端关了）；也不再自己进 Plan 模式卡住等批准（复核岗位以前用 Plan 模式表示只读，新版的计划一律要人批准；现在改成直接拦住改文件）。新实验室的文件夹第一次打开时自动信任；被中途打断的会话不再一直显示"终端里在忙"。旧版 Kimi 的会话用 `kimi migrate` 迁过来后，岗位会自动接着用。
 - **DeepSeek 换成 V4.1 Flash**：模型列表直接从 DeepSeek 拉取（现在是 V4.1 Flash 和 V4 Pro），以后出新模型会自动出现；思考强度改成 DeepSeek 支持的低、高、最高三档。上下文按 1M 算，不会过早压缩；Claude Code 自己的后台请求和子代理也都走 DeepSeek。还在用旧的 DeepSeek Chat / Reasoner 的岗位，自动换成 V4.1 Flash，会话接着用。
 - 秘书汇报实验室进展更准：按各岗位最近真实说过的话来报（包括你在终端里打的），不再凭旧会话的标题猜。
+- **Claude 出了新模型，APP 里马上能选**：模型列表直接问 Claude Code 要，和它 `/model` 菜单里的一样（现在有 Fable 5.2），每个模型可选的思考强度也跟着它；Claude Code 自己更新后十分钟内刷新。以前列表写死在 Principal 里，要等 Principal 更新。
 - **GPT（Codex）岗位不再在上下文快满时被打断**：Codex 先压缩上下文再处理消息，压缩要一两分钟，Principal 以前等 20 秒就判"消息没能送进终端"，再过半分钟把终端关了，压缩被打断（屏幕上是 "Conversation interrupted"），下次还是满的。现在等它压完，APP 里显示"上下文快满了，正在压缩"。
 - 岗位（和它派出的子代理）在后台盯日志、等训练跑完时，不再弹"Quoted text in this command can't be checked before it runs"要你点 Yes；这类命令也按同样的危险规则检查。
 - 通过 `ssh` 在别的设备上执行的命令，也按同样的危险规则检查（比如 `ssh 树莓派 "sudo …"` 会问你）。

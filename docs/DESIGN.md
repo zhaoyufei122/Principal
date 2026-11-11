@@ -76,7 +76,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 
 | 厂商 | 一轮对话的命令（示意） | 会话历史存在哪 |
 |---|---|---|
-| Claude Code | `claude -p --resume <ID> --model <M> --effort <E> --output-format stream-json`（首轮用 `--session-id <uuid>` 指定 ID） | `~/.claude/projects/<目录名>/<ID>.jsonl` |
+| Claude Code | `claude -p --resume <ID> --model <M> --effort <E> --output-format stream-json`（首轮用 `--session-id <uuid>` 指定 ID）。模型列表就是它 `/model` 菜单里的：用 SDK 模式的握手问它（`--input-format stream-json` 发一条 `control_request` `initialize`，回答里的 `models` 带每个模型的思考强度；不发消息、不耗额度），缓存在 `data/claude_models.json`；Claude Code 自己更新后（换了版本文件）马上重问，否则几小时一次 | `~/.claude/projects/<目录名>/<ID>.jsonl` |
 | Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
 | Gemini（agy） | 每个岗位一个常驻进程：`agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=`，每条消息是 stdin 上的一行 `{"event":"user","message":{"content":…}}`，一轮以 `result` 事件结束。agy 光启动就要约 5 秒，常驻后每轮从 9–11 秒降到 3–5 秒；换模型、叫停、闲置半小时后重启并接回原对话 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
