@@ -118,7 +118,7 @@ class Progress:
             return self._tool("WebSearch", {"query": item.get("query", "")}, item.get("id", ""))
         if ev.get("event") == "step_update":  # Gemini (agy)
             b = ev.get("step_update") or {}
-            if b.get("step_type") == "tool":
+            if b.get("step_type") == "tool" and not self.live:  # a terminal reported it as it started
                 cmd = (b.get("tool_info") or {}).get("parameters", {}).get("CommandLine")
                 return self._tool("Bash" if cmd else b.get("tool_name", ""), {"command": cmd} if cmd else {})
         return False

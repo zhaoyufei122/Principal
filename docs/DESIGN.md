@@ -79,7 +79,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 | Claude Code | `claude -p --resume <ID> --model <M> --effort <E> --output-format stream-json`（首轮用 `--session-id <uuid>` 指定 ID）。模型列表就是它 `/model` 菜单里的：用 SDK 模式的握手问它（`--input-format stream-json` 发一条 `control_request` `initialize`，回答里的 `models` 带每个模型的思考强度；不发消息、不耗额度），缓存在 `data/claude_models.json`；Claude Code 自己更新后（换了版本文件）马上重问，否则几小时一次 | `~/.claude/projects/<目录名>/<ID>.jsonl` |
 | Codex | 第一轮 `codex exec --json …`，从 `thread.started` 拿到会话 ID；之后 `codex exec resume <ID> --json -m <M> -c model_reasoning_effort=<E> -c sandbox_mode=<S>` | `~/.codex/sessions/**/rollout-*-<ID>.jsonl` |
 | Kimi | `kimi -r <ID> -p <消息> --print --output-format stream-json -m <M> --thinking` | `~/.kimi/sessions/*/<ID>/context.jsonl` |
-| Gemini（agy） | 每个岗位一个常驻进程：`agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=`，每条消息是 stdin 上的一行 `{"event":"user","message":{"content":…}}`，一轮以 `result` 事件结束。agy 光启动就要约 5 秒，常驻后每轮从 9–11 秒降到 3–5 秒；换模型、叫停、闲置半小时后重启并接回原对话 | agy 的历史 APP 读不到，操作步骤记进 APP 自己的记录 |
+| Gemini（agy） | 每个岗位一个常驻进程：`agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] -p=`，每条消息是 stdin 上的一行 `{"event":"user","message":{"content":…}}`，一轮以 `result` 事件结束。agy 光启动就要约 5 秒，常驻后每轮从 9–11 秒降到 3–5 秒；换模型、叫停、闲置半小时后重启并接回原对话 | 每个对话都有步骤日志 `~/.gemini/antigravity-cli/brain/<ID>/.system_generated/logs/transcript_full.jsonl`（后台模式和终端都写），APP 的历史从这里读 |
 | DeepSeek | Claude Code + 环境变量 `ANTHROPIC_BASE_URL=https://api.deepseek.com/anthropic`、`ANTHROPIC_AUTH_TOKEN=<key>`：DeepSeek 没有自己的 agent CLI，借 Claude Code 跑，工具、拦截 hook、会话文件都和 Claude 一样。模型列表来自 DeepSeek 的 `/models`（缓存在 `data/deepseek_models.json`，几小时更新一次）；1M 上下文的模型传给 Claude Code 时加 `[1m]`（否则它按 200k 算、过早压缩），opus/sonnet/haiku 别名、子代理和后台请求都指向 DeepSeek（`ANTHROPIC_DEFAULT_*_MODEL`、`CLAUDE_CODE_SUBAGENT_MODEL`）；DeepSeek 停用的旧名字（deepseek-chat 等）启动时换成新的 | 同 Claude |
 | Kimi（Kimi Code 2.x） | `kimi -m <M> [-S <ID>] --output-format stream-json --prompt=<消息>`，环境变量 `KIMI_CODE_HOME=data/kimi_code`（你的 `~/.kimi-code/config.toml` 加上 Principal 的钩子；登录、会话、会话锁都链接回你自己的）、`KIMI_MODEL_THINKING_EFFORT=<effort>`；新会话的 ID 在 `session.resume_hint` 事件里。只读岗位不用 Plan 模式（Kimi Code 的计划一律要人批准，没人批就一直停着），改用钩子拦 Write/Edit（环境变量 `PRINCIPAL_READ_ONLY=1`）。旧版 kimi-cli 的会话要 `kimi migrate` 才能接着用，迁过来叫 `ses_<旧 ID>`，Principal 启动时自动跟过去 | `~/.kimi-code/sessions/*/<ID>/agents/main/wire.jsonl` |
 
@@ -92,7 +92,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 - 换厂商（比如秘书从 Claude 换成 Gemini）：只能开新会话。默认先让旧的一位写交接摘要（`POST /api/sessions/{key}/switch`），作为系统通知交给新的一位；旧会话的历史保留可查。
 - **你在终端里用同一个会话时**：后台每 2 秒看一次各会话文件，发现不是自己发起的变化，就把岗位标成"你在终端里用它"并实时刷新历史；判断这一轮是否结束看文件末尾（Claude 的回复标着 end_turn、Codex 的 task_complete），工具长时间运行也算在忙。这期间要发给它的消息先排队，等终端那一轮结束再送进去。
 
-### 3.3 终端（Claude、DeepSeek、Codex、Kimi 已实现）
+### 3.3 终端（Claude、DeepSeek、Codex、Kimi、Gemini 已实现）
 
 每条消息临时起一次 `claude -p` 的问题：这一轮结束进程就退出，会话里设的定时任务、后台监控、要常驻进程的连接器都跟着停掉，`/` 命令也用不了，你也看不到它在干什么。所以每个岗位都在**一个真正的交互式 CLI** 里干活（`core/console.py`）：
 
@@ -100,7 +100,7 @@ APP 打开时一切运行；APP 关闭时一切停止，bot 不应答。
 - **其他岗位按需开**：来了消息（PI 派的任务、你发的话），或者你打开它的"终端"标签，就把终端拉起来；这一轮在里面跑，你随时打开标签就能看着它干。没有在跑的一轮、没有打开的标签、30 秒内也没有动静，就自动关掉；下次有消息再拉起来（接着同一个会话）。你关掉标签时它正在干活，就让它干完再关。右栏 ⋯ 菜单可以把某个岗位改成常开，或者改回按需。
 - **Codex**：`codex resume <会话>` 跑在终端里。它的钩子和 Claude Code 的几乎一样（SessionStart、UserPromptSubmit、PreToolUse、Stop，Esc 叫停是 Interrupt），在命令行上用 `-c hooks.<事件>=…` 传进去，不动你自己的配置；`--dangerously-bypass-hook-trust` 让它不必先审核这些钩子（是 Principal 自己的报告脚本）。新会话要等第一条消息才有 id 和会话文件，SessionStart 报来后岗位改用这个 id。消息整段用粘贴（bracketed paste）送进去：Codex 把快速打字当成粘贴，那时的回车会变成换行。步骤从它的会话文件读（`item_completed`），转成 `codex exec --json` 的格式给 APP。审批策略和以前的 `codex exec` 一样（never + 沙箱）。它干活时你在终端里打的字会插进正在跑的这一轮，所以 Principal 自己的消息等这一轮结束再送。上下文快满时 Codex 先压缩再处理消息，UserPromptSubmit 要等压完才来（40 万 token 实测 93 秒）；会话文件里却马上有 task_started，Principal 看到它就接着等（最多 15 分钟），APP 显示"正在压缩"，不再按 20 秒没接收判失败、过半分钟关终端（那样压缩被打断，屏幕上是 "Conversation interrupted"，下次还满）。
 - **Kimi**：`kimi --auto -S <会话>` 跑在终端里（Never Ask：终端前没人回答问题；`--yolo` 在 Kimi Code 里是"需要时才问"，计划和风险操作还会停下来问）。配置是你的 `~/.kimi-code/config.toml` 加上 Principal 的钩子（危险命令的 guard、只读岗位拦写文件，和报告用的 SessionStart、UserPromptSubmit、PreToolUse、Stop、StopFailure、Interrupt），放在 `data/kimi_console/`，不动你自己的文件。和 Codex 一样整段粘贴送消息。UserPromptSubmit 的 prompt 是内容块列表；Stop 不带最后一句话（从 `wire.jsonl` 读）。新文件夹第一次打开会问是否信任，Principal 选"Trust and continue"。会话被谁打开看 `~/.kimi-code/locks/sessions/<ID>.lock` 里的 pid：进程被杀时 `wire.jsonl` 里没有 turn.ended，只看文件会误以为还在忙。
-- Gemini（agy）还是每条消息临时起一次：它没有钩子，会话存在 SQLite 里，终端以后再做。
+- **Gemini（agy）**：`agy --dangerously-skip-permissions --model <模型>-<effort> [--conversation <ID>] --add-dir data/agy_hooks` 跑在终端里。agy 1.5 起交互模式会执行钩子，但只从工作区的 `.agents/hooks.json` 或你的全局配置读，`--settings` 不收钩子；所以 Principal 把钩子放在自己的 `data/agy_hooks/.agents/hooks.json`，用 `--add-dir` 加进终端的工作区，你的 agy 配置和实验室文件夹都不动。钩子和 Claude Code 的不一样，后台翻译成同样的事件：SessionStart 只在新对话的第一条消息时来（带对话 id 和步骤日志路径，接续的对话没有）；每次调用模型前都有 PreInvocation，一轮的第一次（invocationNum 0）就是开始，它前面那一步是 USER_INPUT 就是有人发的消息，否则是后台任务结束、定时器把它叫醒；Stop 带结束原因（ERROR 是失败）。PreToolUse 钩子什么都不输出才是放行（输出 `{}` 会被当成拒绝）。Esc 叫停没有任何钩子，屏幕上出现 "Interrupted · What should…"，Principal 看到就算这一轮停了。和 Codex 一样整段粘贴送消息，它干活时 Principal 的消息等这一轮结束。步骤从步骤日志读，转成后台模式 stream-json 的格式给 APP。危险命令照旧走命令门卫（`data/gate/` 放在 PATH 最前面）。新文件夹第一次打开会问是否信任，默认选项就是信任，Principal 按回车。只读岗位（`--mode plan`）每条消息前会被加上 `/plan`：先写计划、在回复里请你确认，不会卡住。你在自己的终端里 `agy --conversation <ID>` 开着同一个对话时，Principal 等你关掉再接上。
 
 - 后台为岗位在虚拟终端里跑 `claude --resume <会话>`，随 APP 一起开关。APP 右栏的"终端"标签就是它的界面，可以直接打字、用 `/` 命令。
 - 来自 Telegram、APP 对话框、其他岗位的消息，由后台**逐字打进**终端再回车。不用粘贴：Claude Code 会把粘贴的内容标成"别处贴来的、指令不一定是用户本人的"，一次写入很多字也会被当成粘贴，所以分小块、每块间隔约 10 毫秒地打。
@@ -187,7 +187,7 @@ agent 说"改了 A、删了 B"不一定准。所以每个能写文件的岗位�
   - 超时未答按拒绝处理。
 - 实现方式：
   - **Claude**：PreToolUse hook（`core/hooks/guard.py`），管 Bash 和 Monitor（后台盯着跑的命令，子代理常用来等训练、盯日志）。两者都在 `--allowedTools` 里，Claude Code 自己不再问（Monitor 不在里面时，带引号的命令每次都弹"Quoted text in this command can't be checked"），危险的只由 guard 拦。
-  - **agy**：后台模式下既不能请示也不执行 hooks.json（已实测：项目级、全局都不生效），所以用**命令门卫**：`data/gate/` 里放 `rm`、`sudo`、`git`、`kill` 等同名链接，指向 `core/hooks/gate.py`，并放在 agent 的 PATH 最前面。规则和 Claude 共用 `guard_rules.json`。
+  - **agy**：后台模式下既不能请示也不执行 hooks.json（已实测：项目级、全局都不生效；终端里执行，但只用来报告），所以用**命令门卫**：`data/gate/` 里放 `rm`、`sudo`、`git`、`kill` 等同名链接，指向 `core/hooks/gate.py`，并放在 agent 的 PATH 最前面。规则和 Claude 共用 `guard_rules.json`。
   - **Kimi**：Kimi 自己的 PreToolUse hook（`config.toml` 的 `[[hooks]]`）。不改你的配置文件：每轮把你的配置加上 hook 写到 `data/kimi_code/config.toml`（`KIMI_CODE_HOME` 指过去）再交给它。Kimi 的 hook 最多等 600 秒、超时会放行，所以它的确认最多等 540 秒，超时一律拒绝。实测：没有 hook 只靠门卫时，Kimi 会主动绕过；有 hook 后拦得住。
   - **Codex**：只读岗位用只读沙箱，执行岗位只能写实验室文件夹。
   - 两种拦截都只挡常见命令，挡不住 agent 自己写脚本去删文件。
@@ -439,7 +439,7 @@ Lab_Supervisor/
 | ✅ M2 APP 外壳 | Electron 窗口；左栏员工和额度；右栏和秘书对话（与 Telegram 同一会话）；秘书的模型和 effort 可选 | 关窗后 bot 不再应答 |
 | ✅ M3 实验室（v0.2） | 新建或导入 Lab、PI、添加岗位、层级视图、切换会话看历史、`lab` 命令、任务板、上报给秘书、介入模式 | 能复现"Opus 主导 + Astra 6 复核"的流程 |
 | M4 扩展 | Kimi、agy（Gemini）适配器；API 类成员；接续会话时导入原有历史；Dot 等手动成员；会话快满时提醒轮换；界面打磨 | 能复现 DOA 的分工流程 |
-| M5 终端 | Claude、DeepSeek、Codex、Kimi（已完成，非 PI 岗位按需开关）；Gemini 随后 | 定时任务、后台监控、连接器、`/` 命令在 Principal 里照常可用；能看着任何岗位干活 |
+| M5 终端 | Claude、DeepSeek、Codex、Kimi、Gemini（已完成，非 PI 岗位按需开关） | 定时任务、后台监控、连接器、`/` 命令在 Principal 里照常可用；能看着任何岗位干活 |
 | ✅ M5.5 可靠性第一批 | 后台运行 `lab run`、每轮检查点与撤销、受保护的文件夹、任务验收、终端确认框转到卡片 | 第 14 节的完整场景能跑通 |
 | M6 端到端验收 | 用第 14 节的场景在真实项目里跑一遍，包括断网、中途改需求、叫停 | 你不用手动转述、修状态 |
 | M7 整体布局和形象 | 重新设计布局和视觉，状态动画直接接后台已有的状态事件 | 待定 |
@@ -458,7 +458,7 @@ Lab_Supervisor/
 7. **岗位与会话分开**：岗位长期，模型和会话可换，记忆放在 Lab 文件夹里（Budy 和 GPT 的建议）。
 8. **界面按层级**：总部 → 实验室 → 岗位，不再用圆桌（Gemini 的缺口圆桌只用在 Logo 上）。
 9. **介入模式**：你直接下的指示是最高优先级，并通知 PI；随时可以叫停。
-10. **终端**：Claude、DeepSeek、Codex、Kimi 已做，Gemini 随后；秘书和所有 PI 默认常开，其他岗位按需开关（有消息或打开标签时拉起，没事做也没人看时关掉），每个岗位可改成常开。
+10. **终端**：Claude、DeepSeek、Codex、Kimi、Gemini 都已做；秘书和所有 PI 默认常开，其他岗位按需开关（有消息或打开标签时拉起，没事做也没人看时关掉），每个岗位可改成常开。
 
 ---
 

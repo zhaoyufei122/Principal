@@ -15,7 +15,7 @@ export type Account = {
 
 /** The role's always-on terminal (core/console.py). */
 export type ConsoleInfo = {
-  capable: boolean;  // its CLI can run as one (Claude, DeepSeek so far)
+  capable: boolean;  // its CLI can run as one (Claude, DeepSeek, Codex, Kimi, Gemini)
   enabled: boolean;  // kept open (secretary and PIs by default)
   state: "off" | "starting" | "ready" | "busy" | "held" | "failed" | "stopped";
   error: string | null;

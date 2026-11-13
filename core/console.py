@@ -44,7 +44,7 @@ from pathlib import Path
 
 import pyte
 
-from core.agents import codex, kimi
+from core.agents import agy, codex, kimi
 from core.agents.base import TurnResult, clean_env, die_with_parent
 from core.agents.claude import record_event, session_file
 from core.config import BIN_DIR, DATA, ROOT
@@ -52,7 +52,7 @@ from core.history import busy_elsewhere, codex_file, kimi_file
 
 log = logging.getLogger("console")
 
-PROVIDERS = {"claude", "deepseek", "codex", "kimi"}  # Claude Code underneath the first two; Gemini comes later
+PROVIDERS = {"claude", "deepseek", "codex", "kimi", "agy"}  # Claude Code underneath the first two; agy is Gemini
 SETTINGS = DATA / "console_settings.json"
 REGISTRY = Path.home() / ".claude/sessions"  # Claude Code lists its running sessions here, one file per process
 COLS, ROWS = 120, 36
@@ -218,6 +218,7 @@ class Turn:
     carried: list = field(default_factory=list)   # ids left over: Claude Code runs them as the next turn
     tid: str = ""          # Codex: the turn's id in its hooks
     outcome: tuple | None = None  # Codex: how the session file says it ended, should its hook not come
+    inputs: int = 0        # agy: messages read in its log (a second one starts the next turn)
 
     def finish(self, kind: str, data=None):
         if not self.end.done():
@@ -500,6 +501,14 @@ class Console(Pty):
         """Whether it started on the message before reporting it (UserPromptSubmit): None if it cannot tell or
         has not; ("working",) while it is busy on it; ("ended", kind, data) if that turn ended unreported."""
         return None
+
+    def hook(self, data: dict) -> dict | None:
+        """A hook's report in Claude Code's terms (agy's differ); None: nothing to act on."""
+        return data
+
+    def interrupted(self, turn: Turn) -> bool:
+        """Esc ended the turn though its log does not say so (agy)."""
+        return False
 
     @staticmethod
     def held(spec: dict, ours: set[int]) -> int | None:
@@ -786,6 +795,93 @@ class KimiConsole(CodexConsole):
         return None if b"stream-json" in argv else pid
 
 
+class AgyConsole(CodexConsole):
+    """One interactive Gemini (agy, Antigravity CLI). Its hooks (core/agents/agy.py) are translated into Claude Code's:
+    SessionStart only for a new conversation, with its first message; the first PreInvocation of a turn is its start;
+    Stop says how it ended. Esc ends a turn with no hook: the screen then says "Interrupted". Its step log is read for
+    the steps and the answer. Like Codex it takes a message as one bracketed paste and Principal waits for a running turn."""
+
+    cli = "Gemini"
+    begun = Console.begun
+
+    def __init__(self, key: str, spec: dict, on_output, on_exit):
+        Console.__init__(self, key, spec, on_output, on_exit)
+        self.transcript = agy.transcript_file(spec["session_id"]) if spec.get("started") else None
+        self.pending: dict = {}  # tool calls in the log still waiting for their result step, by its index
+
+    def locate(self, session_id: str) -> Path | None:
+        return agy.transcript_file(session_id)
+
+    def hook(self, data: dict) -> dict | None:
+        path = Path(data["transcriptPath"]) if data.get("transcriptPath") else self.transcript
+        trigger = None
+        if data.get("hookEventName") == "PreInvocation" and not data.get("invocationNum") and path:
+            trigger = agy.find_step(path, int(data.get("initialNumSteps") or 0) - 1)
+        return agy.hook_event(data, trigger)
+
+    async def boot(self) -> bool:
+        """Wait for its prompt line with nothing running, trusting a new lab's folder first (agy asks once per folder;
+        the highlighted answer is Yes)."""
+        end, trusted, tries = time.monotonic() + BOOT_WAIT, 0.0, 0
+        while time.monotonic() < end and self.alive:
+            await asyncio.sleep(0.3)
+            bottom = self.text(10)
+            if "? for shortcuts" in bottom and "esc to cancel" not in bottom:
+                await asyncio.sleep(0.8)
+                self.ready.set()
+                return True
+            # the question stays on screen once answered, until the prompt comes up below it
+            if "> Yes, I trust this folder" in self.text() and tries < 3 and time.monotonic() - trusted > 5:
+                trusted, tries = time.monotonic(), tries + 1
+                self.write(b"\r")
+        return False
+
+    def still_typed(self, text: str) -> bool:
+        return "[Pasted" in self.text(16) or super().still_typed(text)
+
+    def interrupted(self, turn: Turn) -> bool:
+        """Esc ended the turn (pressed in the terminal or sent by Principal): agy says so on screen, no hook comes.
+        The note goes away with the next message."""
+        return time.time() - turn.started > 3 and "Interrupted · What should" in self.text(16)
+
+    def read_new(self, turn: Turn) -> list[dict]:
+        """Steps logged since the turn was last read, as print mode's stream-json events, up to the next message."""
+        if self.transcript is None:
+            self.transcript = agy.transcript_file(self.session_id)
+        if turn.closed:
+            return []
+        try:
+            with open(self.transcript, "rb") as f:
+                f.seek(turn.pos)
+                chunk = f.read()
+        except OSError:
+            return []
+        out = []
+        for raw in chunk.split(b"\n")[:-1]:
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                turn.pos += len(raw) + 1
+                continue
+            if d.get("type") == "USER_INPUT":
+                if turn.inputs:  # the next message's: it belongs to the next turn
+                    turn.closed = True
+                    break
+                turn.inputs += 1
+            turn.pos += len(raw) + 1
+            out += agy.step_events(d, self.pending)
+        return out
+
+    def record(self, ev: dict, turn: Turn):
+        agy.record_event(ev, turn.texts, turn.actions)
+
+    @staticmethod
+    def held(spec: dict, ours: set[int]) -> int | None:
+        """pid of a Gemini you opened yourself on this conversation (`agy --conversation <id>` in a terminal of your own).
+        Principal's own one-off process (stream-json) does not count."""
+        return _cli_on(spec, ours, b"agy", b"stream-json")
+
+
 def _cli_on(spec: dict, ours: set[int], name: bytes, skip: bytes) -> int | None:
     """pid of a `name` process on this session that Principal did not start (nor one of its own runs, `skip`)."""
     if not spec.get("started"):
@@ -807,7 +903,7 @@ def _cli_on(spec: dict, ours: set[int], name: bytes, skip: bytes) -> int | None:
     return None
 
 
-CONSOLE = {"claude": Console, "deepseek": Console, "codex": CodexConsole, "kimi": KimiConsole}
+CONSOLE = {"claude": Console, "deepseek": Console, "codex": CodexConsole, "kimi": KimiConsole, "agy": AgyConsole}
 
 
 class _Interrupt:
@@ -910,6 +1006,8 @@ class Consoles:
 
     async def _start(self, key: str, spec: dict) -> Console | None:
         adapter = self.adapters[spec["provider"]]
+        if release := getattr(adapter, "release", None):  # agy: its one-off process for this role, kept warm
+            release(key)
         c = CONSOLE[spec["provider"]](key, spec, self._broadcast, self._exited)
         env = clean_env({"LAB_SESSION_KEY": key, "PRINCIPAL_CONSOLE": c.cid, "TERM": "xterm-256color",
                          "COLORTERM": "truecolor", "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}",
@@ -1017,6 +1115,12 @@ class Consoles:
         """A turn of yours or a scheduled one whose end was never reported (stopped with Esc in the terminal: no
         Stop hook follows). Principal's own turns notice the interrupt in the session file (see _follow)."""
         t = c.turn
+        if t and t.source != "principal" and c.interrupted(t):
+            log.info("%s: the turn was stopped in the terminal", c.key)
+            t.finish("cancel")
+            c.set_turn(None)
+            self.sessions.console_idle(c.key)
+            return
         if not t or t.source == "principal" or time.time() - t.started < 30:
             return
         if c.transcript is None:
@@ -1190,6 +1294,11 @@ class Consoles:
                     turn.finish("cancel")
                     if c.turn is turn:
                         c.set_turn(None)
+            if turn.taken.is_set() and c.interrupted(turn) and not turn.end.done():  # agy: only its screen says so
+                log.info("%s: the turn was stopped in the terminal", c.key)
+                turn.finish("cancel")
+                if c.turn is turn:
+                    c.set_turn(None)
             try:
                 quiet = time.time() - c.transcript.stat().st_mtime
             except (OSError, AttributeError):
@@ -1208,6 +1317,9 @@ class Consoles:
     async def on_hook(self, key: str, cid: str, data: dict) -> dict:
         c = self.live.get(key)
         if not c or c.cid != cid:
+            return {}
+        data = c.hook(data)
+        if data is None:
             return {}
         event = data.get("hook_event_name")
         if event == "SessionStart":

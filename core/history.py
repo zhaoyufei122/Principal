@@ -1,6 +1,7 @@
 """Read a session's full history from the CLI's own files, so adopted sessions show what came before.
 
 Claude Code: ~/.claude/projects/<folder>/<id>.jsonl      Codex: ~/.codex/sessions/**/rollout-*-<id>.jsonl
+Kimi: ~/.kimi-code/sessions/*/<id>/agents/main/wire.jsonl  Gemini (agy): ~/.gemini/antigravity-cli/brain/<id>/…/transcript_full.jsonl
 
 Rows use the APP's message shape: {role: user|assistant|thinking|tool|system, text, via, label, ts};
 tool rows also carry detail: {input, output, ok} so the APP can unfold them like a terminal session. Prompts that
@@ -242,7 +243,7 @@ def kimi_file(session_id: str) -> Path | None:
 
 
 def native_path(provider: str, cwd: str, session_id: str) -> Path | None:
-    """The CLI's own file for this session, if it exists (agy keeps none the APP can read)."""
+    """The CLI's own file for this session, if it exists."""
     if not session_id:
         return None
     if provider in ("claude", "deepseek"):  # DeepSeek runs on Claude Code
@@ -252,10 +253,15 @@ def native_path(provider: str, cwd: str, session_id: str) -> Path | None:
         return codex_file(session_id)
     if provider == "kimi":
         return kimi_file(session_id)
+    if provider == "agy":
+        from core.agents.agy import transcript_file
+        f = transcript_file(session_id)
+        return f if f.exists() else None
     return None
 
 
-PARSERS = {"claude": "_claude_rows", "deepseek": "_claude_rows", "codex": "_codex_rows", "kimi": "_kimi_rows"}
+PARSERS = {"claude": "_claude_rows", "deepseek": "_claude_rows", "codex": "_codex_rows", "kimi": "_kimi_rows",
+           "agy": "_agy_rows"}
 
 
 def native(provider: str, cwd: str, session_id: str) -> list[dict] | None:
@@ -315,6 +321,36 @@ def _kimi_rows(line: str, state: dict) -> list[dict]:
     return []
 
 
+# ---------------------------------------------------------------- Gemini (agy)
+
+def _agy_rows(line: str, state: dict) -> list[dict]:
+    """transcript_full.jsonl: one step per line. A message (USER_INPUT), the model's answer with its thinking and
+    tool calls (PLANNER_RESPONSE), then each call's result as a step of its own (GENERIC) numbered after the call."""
+    from core.agents.agy import request_text, result_index, step_output, tool_summary
+    d = json.loads(line)
+    kind, ts = d.get("type"), _ts(d.get("created_at"))
+    if kind == "USER_INPUT":
+        text = request_text(d.get("content") or "")
+        return split_prompt(text, ts) if text else []
+    if kind == "PLANNER_RESPONSE":
+        rows = []
+        if (d.get("thinking") or "").strip():
+            rows.append({"role": "thinking", "text": d["thinking"].strip(), "ts": ts})
+        if (d.get("content") or "").strip():
+            rows.append({"role": "assistant", "text": d["content"].strip(), "ts": ts})
+        for k, call in enumerate(d.get("tool_calls") or []):
+            text, shown = tool_summary(call.get("name", ""), call.get("args") or {})
+            row = {"role": "tool", "text": text, "ts": ts, "detail": {"input": _clip(shown, IN_MAX)}}
+            state["tools"][result_index(d, k)] = row
+            rows.append(row)
+        return rows
+    if kind == "GENERIC":
+        _attach(state, d.get("step_index"), step_output(d), d.get("status") not in ("ERROR", "INVALID"))
+    elif kind == "CHECKPOINT":
+        return [{"role": "system", "text": "Gemini 压缩了对话记录（之前的内容它只记得摘要）", "ts": ts}]
+    return []
+
+
 # ---------------------------------------------------------------- is someone using this session elsewhere?
 
 def _tail(path: Path, nbytes: int = 400_000) -> list[str]:
@@ -360,6 +396,15 @@ def busy_elsewhere(provider: str, path: Path) -> bool:
                 if path.parent.name == "main":  # Kimi Code: a process killed mid-turn never ends it, so ask the lock
                     return session_holder(path.parents[2].name) is not None
                 return idle_for < 7200
+        return False
+    if provider == "agy":  # an answer without a tool call ends a turn
+        for line in reversed(_tail(path)):
+            d = json.loads(line) if line.strip().startswith("{") else {}
+            kind = d.get("type")
+            if kind == "PLANNER_RESPONSE":
+                return bool(d.get("tool_calls")) and idle_for < 7200
+            if kind in ("GENERIC", "USER_INPUT", "SYSTEM_MESSAGE"):
+                return idle_for < (7200 if kind == "GENERIC" else 180)
         return False
     return False
 

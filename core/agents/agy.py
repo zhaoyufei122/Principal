@@ -14,22 +14,178 @@ A turn is judged by its own steps, not by the result's status: once a request in
 node dropping the connection, say), agy reports that same error with status ERROR in every later result of the
 conversation, even in a fresh process and even when the turn went fine. A turn failed only if an error step was the
 last thing it did; an error step followed by an answer or a tool is one agy retried past.
+
+A role's terminal (core/console.py) runs agy interactively. Its hooks report what happens inside, but agy reads hooks
+only from a workspace's .agents/hooks.json or the user's global config, and --settings does not take them: they live
+in a folder of Principal's own that the terminal adds to its workspace (--add-dir), so neither your agy config nor the
+lab's folder is touched. Every conversation keeps a step log (brain/<id>/.system_generated/logs/transcript_full.jsonl)
+that the terminal and the APP's history read.
 """
 
 import asyncio
 import json
 import logging
+import re
 import shutil
 import time
 from pathlib import Path
 
 from core.agents.base import Adapter, TurnResult, clean_env, die_with_parent
-from core.config import BIN_DIR, DATA
+from core.config import BIN_DIR, DATA, ROOT
 
 log = logging.getLogger("agy")
 
 GATE_DIR = DATA / "gate"
+HOOK_DIR = DATA / "agy_hooks"  # added to a terminal's workspace: agy reads .agents/hooks.json there
+BRAIN = Path.home() / ".gemini/antigravity-cli/brain"
 IDLE_LIMIT = 1800  # seconds an unused process is kept
+REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.S)
+
+
+def transcript_file(conversation_id: str) -> Path:
+    """A conversation's step log, one JSON line per step (written by print mode and the terminal alike)."""
+    return BRAIN / conversation_id / ".system_generated/logs/transcript_full.jsonl"
+
+
+def write_hooks() -> str:
+    """The terminal's hooks, in the folder it adds to its workspace. A PreToolUse hook that prints nothing lets the
+    tool run as agy would have ({} denies it); the reporter prints nothing for agy."""
+    report = [{"type": "command", "command": f"/usr/bin/python3 {ROOT / 'core/hooks/console_hook.py'}", "timeout": 10}]
+    hooks = {"principal": {"SessionStart": report, "PreInvocation": report, "Stop": report,
+                           "PreToolUse": [{"matcher": "*", "hooks": report}]}}
+    f = HOOK_DIR / ".agents/hooks.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(hooks, indent=1)
+    if not f.exists() or f.read_text() != text:
+        f.write_text(text)
+    return str(HOOK_DIR)
+
+
+def request_text(content: str) -> str:
+    """What was sent, from a USER_INPUT step (agy wraps it with the time and settings changes, and puts /plan in front
+    of every message of a read-only role: --mode plan)."""
+    found = REQUEST.findall(content or "")
+    text = "\n".join(found).strip() if found else (content or "").strip()
+    return re.sub(r"^/plan\s+", "", text)
+
+
+def step_output(step: dict) -> str:
+    """A tool step's result without agy's Created At / Completed At lines."""
+    text = "\n".join(line for line in (step.get("content") or "").splitlines()
+                     if not line.startswith(("Created At:", "Completed At:")))
+    return text.strip() or step.get("error") or ""
+
+
+def result_index(step: dict, k: int) -> int:
+    """The step index of the result of a planner step's k-th tool call (a result that never got logged leaves a gap
+    in the numbering, so results are matched by index, not by order)."""
+    return step.get("step_index", 0) + 1 + k
+
+
+def step_events(step: dict, pending: dict) -> list[dict]:
+    """A step of the log as the stream-json events print mode gives (what the APP shows live). `pending` holds the
+    tool calls still waiting for their result, by the result's step index."""
+    kind, idx = step.get("type"), step.get("step_index", 0)
+    if kind == "PLANNER_RESPONSE":
+        out = []
+        if (step.get("content") or "").strip():
+            out.append({"event": "step_update", "step_update": {"step_index": idx, "step_type": "agent_response",
+                                                                "text_delta": step["content"]}})
+        for k, call in enumerate(step.get("tool_calls") or []):
+            sid = result_index(step, k)
+            info = {"name": call.get("name", ""), "parameters": call.get("args") or {}}
+            pending[sid] = info
+            out.append({"event": "step_update", "step_update": {"step_index": sid, "step_type": "tool",
+                                                                "tool_name": info["name"], "tool_info": info,
+                                                                "state": "RUNNING"}})
+        return out
+    if kind == "GENERIC" and idx in pending:
+        sid, info = idx, pending.pop(idx)
+        failed = step.get("status") in ("ERROR", "INVALID")
+        info = {**info, "output": step_output(step)[:8000], **({"error": step.get("error") or "失败"} if failed else {})}
+        return [{"event": "step_update", "step_update": {"step_index": sid, "step_type": "tool", "tool_name": info["name"],
+                                                         "tool_info": info, "state": "DONE"}}]
+    return []
+
+
+def record_event(ev: dict, texts: list[str], actions: dict) -> None:
+    """Fold one event (a terminal's log step made into one) into the turn's record."""
+    b = ev.get("step_update") or {}
+    if b.get("step_type") == "agent_response" and (b.get("text_delta") or "").strip():
+        texts.append(b["text_delta"].strip())
+    elif b.get("step_type") == "tool" and b.get("state") == "DONE":
+        info = b.get("tool_info") or {}
+        text, _ = tool_summary(info.get("name", ""), info.get("parameters"))
+        if text.startswith(("运行：", "修改：")):
+            actions[b.get("step_index")] = {"text": text, "ok": not info.get("error")}
+
+
+def claude_tool(name: str, args: dict) -> tuple[str, dict]:
+    """An agy tool call as the Claude Code tool the APP and the chat apps describe (运行, 读取, 修改, 搜索) and the
+    secretary's look follows (a `lab ask` command is her delegating)."""
+    path = args.get("AbsolutePath") or args.get("TargetFile") or args.get("FilePath") or args.get("Path") or ""
+    if name == "run_command":
+        return "Bash", {"command": args.get("CommandLine", "")}
+    if name in ("view_file", "view_file_outline", "read_file"):
+        return "Read", {"file_path": path}
+    if name.startswith(("write_to_file", "write_file", "replace_file_content", "multi_replace", "edit")):
+        return "Edit", {"file_path": path}
+    if name in ("grep_search", "find_by_name", "codebase_search", "list_dir"):
+        return "Grep", {"pattern": args.get("Query") or args.get("Pattern") or args.get("SearchPath")
+                        or args.get("DirectoryPath") or ""}
+    if name.startswith("search_web"):
+        return "WebSearch", {"query": args.get("query") or args.get("Query") or ""}
+    if name == "read_url_content":
+        return "WebFetch", {"url": args.get("Url") or args.get("url") or ""}
+    return name, args
+
+
+def hook_event(data: dict, trigger: dict | None) -> dict | None:
+    """An agy hook as the Claude Code hook the terminal code knows; None when there is nothing to report.
+    PreInvocation comes before every model call: the first of a turn (invocationNum 0) is its start, and the step
+    before it (`trigger`) says whether a message began it or agy woke by itself (a background task done, a timer).
+    Esc ends a turn without any hook (see Console.interrupted)."""
+    event = data.get("hookEventName")
+    base = {"session_id": data.get("conversationId"), "transcript_path": data.get("transcriptPath")}
+    if event == "SessionStart":  # a new conversation, with its first message (a resumed one has none)
+        return {**base, "hook_event_name": "SessionStart"}
+    if event == "PreInvocation" and not data.get("invocationNum"):
+        # one turn at a time: a new start while a turn runs means that one ended unseen (see Consoles.on_hook)
+        base["turn_id"] = f"agy-{data.get('initialNumSteps')}"
+        if trigger is not None and trigger.get("type") != "USER_INPUT":
+            return {**base, "hook_event_name": "UserPromptSubmit", "prompt": "", "source": "auto"}
+        prompt = request_text(trigger["content"]) if trigger else data.get("lastUserInput") or ""
+        return {**base, "hook_event_name": "UserPromptSubmit", "prompt": prompt}
+    if event == "PreToolUse":  # no id: the log has none to match it with (see relay.Progress.ready)
+        call = data.get("toolCall") or {}
+        name, args = claude_tool(call.get("name") or "", call.get("args") or {})
+        return {**base, "hook_event_name": "PreToolUse", "tool_name": name, "tool_input": args, "tool_use_id": ""}
+    if event == "Stop":
+        reason = data.get("terminationReason") or ""
+        if reason == "USER_CANCELED":
+            return {**base, "hook_event_name": "Interrupt"}
+        if reason == "ERROR":
+            return {**base, "hook_event_name": "StopFailure", "error": data.get("error") or "Gemini 出错"}
+        return {**base, "hook_event_name": "Stop"}
+    return None
+
+
+def find_step(path: Path, index: int) -> dict | None:
+    """The step with this index, looked for from the end of the log."""
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size - 400_000))
+            lines = f.read().split(b"\n")
+    except OSError:
+        return None
+    for raw in reversed(lines):
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if d.get("step_index") == index:
+            return d
+    return None
 
 
 def tool_summary(name: str, params: dict) -> tuple[str, str]:
@@ -42,7 +198,7 @@ def tool_summary(name: str, params: dict) -> tuple[str, str]:
     base = Path(path).name if path else ""
     if name in ("view_file", "view_file_outline", "read_file"):
         return f"读取：{base}", path
-    if name.startswith(("write_to_file", "replace_file_content", "multi_replace", "edit")):
+    if name.startswith(("write_to_file", "write_file", "replace_file_content", "multi_replace", "edit")):
         return f"修改：{base}", path
     if name in ("grep_search", "find_by_name", "codebase_search", "list_dir"):
         q = p.get("Query") or p.get("Pattern") or p.get("SearchPath") or p.get("DirectoryPath") or ""
@@ -67,14 +223,25 @@ class AgyAdapter(Adapter):
         self.exe = shutil.which("agy") or str(Path.home() / ".local/bin/agy")
         self.warm: dict[str, _Warm] = {}
 
-    def build_cmd(self, spec: dict) -> list[str]:
-        cmd = [self.exe, "--output-format", "stream-json", "--input-format", "stream-json",
-               "--dangerously-skip-permissions", "--model", f"{spec['model']}-{spec['effort']}"]
+    def build_cmd(self, spec: dict, interactive: bool = False, settings: str | None = None) -> list[str]:
+        cmd = [self.exe, "--dangerously-skip-permissions", "--model", f"{spec['model']}-{spec['effort']}"]
         if spec.get("permission") == "read":
             cmd += ["--mode", "plan"]
         if spec.get("started"):
             cmd += ["--conversation", spec["session_id"]]
-        return cmd + ["-p="]  # messages arrive on stdin
+        if interactive:  # a terminal: its hooks report to core
+            return cmd + ["--add-dir", write_hooks()]
+        return cmd + ["--output-format", "stream-json", "--input-format", "stream-json", "-p="]  # messages on stdin
+
+    def extra_env(self, spec: dict) -> dict:
+        """A terminal's commands go through the command gate too (dangerous ones are asked about)."""
+        return {"PATH": f"{GATE_DIR}:{BIN_DIR}:{clean_env().get('PATH', '')}"}
+
+    def release(self, key: str):
+        """The role's terminal takes over: the one-off process must not write the same conversation."""
+        w = self.warm.pop(key, None)
+        if w and w.proc.returncode is None:
+            w.proc.kill()
 
     @staticmethod
     def _sig(spec: dict) -> tuple:
