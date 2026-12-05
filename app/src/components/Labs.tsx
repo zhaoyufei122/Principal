@@ -97,7 +97,7 @@ export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catal
         ))}
       </div>
       {mode === "import" && (
-        <Field label="项目文件夹">
+        <Field label="项目文件夹" hint="以前就是实验室的文件夹会原样恢复，成员都在，下面的岗位和 PI 不用选">
           <div className="flex gap-2">
             <input className={inputCls} value={path} onChange={(e) => setPath(e.target.value)} placeholder="~/projects/my-robot-project" />
             <Button onClick={pick}>选择…</Button>

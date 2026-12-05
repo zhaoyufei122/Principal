@@ -153,6 +153,9 @@ class Labs:
         self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
         self.resources = None  # core.resources.Resources, set in main (lab status lists them)
         sessions.on_external.append(self.external_turn)
+        # labs whose folder is not there now (in the trash, say): they stay on the list, so with the folder back
+        # the lab is back too, members and all
+        self.missing: list[dict] = []
         upgraded = []
         for entry in read_json(REGISTRY, {"labs": []})["labs"]:
             lab = read_json(Path(entry["path"]) / ".lab/lab.json", None)
@@ -163,6 +166,9 @@ class Labs:
                     upgraded.append(lab)
                 for role in lab["roles"]:
                     self._ensure_session(lab, role)
+            else:
+                log.warning("%s: its folder or .lab/lab.json is gone; kept on the list until it is back", entry["path"])
+                self.missing.append(entry)
         for lab in upgraded:  # once all are loaded: saving rewrites the lab registry
             self._save(lab)
         sessions.brief_for = self.brief_for
@@ -171,14 +177,23 @@ class Labs:
     def _save(self, lab: dict):
         d = Path(lab["path"]) / ".lab"
         write_json(d / "lab.json", {k: v for k, v in lab.items() if k != "path"})
-        write_json(REGISTRY, {"labs": [{"id": l["id"], "path": l["path"]} for l in self.labs.values()]})
+        self._save_registry()
         self.bus.publish("labs", labs=self.listing())
 
-    def _ensure_session(self, lab: dict, role: dict):
+    def _save_registry(self):
+        here = {l["path"] for l in self.labs.values()}
+        self.missing = [e for e in self.missing if e["path"] not in here]  # imported again
+        write_json(REGISTRY, {"labs": [{"id": l["id"], "path": l["path"]} for l in self.labs.values()] + self.missing})
+
+    def _ensure_session(self, lab: dict, role: dict, fresh: bool = False):
+        """The role's session, in step with the roster: lab.json is what the APP shows, so it is what runs.
+        `fresh`: a new role, which does not take over a session an earlier role under the same id left behind."""
         key = key_of(lab["id"], role["id"])
-        self.sessions.ensure(key, label=f"{lab['name']} · {role['title']}", provider=role["provider"],
-                             model=role["model"], effort=role["effort"], cwd=lab["path"],
-                             permission="read" if role["kind"] == "reviewer" else "write", add_dirs=[])
+        attrs = dict(label=f"{lab['name']} · {role['title']}", provider=role["provider"], model=role["model"],
+                     effort=role["effort"], cwd=lab["path"],
+                     permission="read" if role["kind"] == "reviewer" else "write")
+        self.sessions.ensure(key, fresh=fresh, add_dirs=[], **attrs)
+        self.sessions.sync(key, **attrs)
         return key
 
     def get(self, lab_id: str) -> dict:
@@ -218,6 +233,9 @@ class Labs:
         folder = folder.resolve()
         if any(Path(l["path"]) == folder for l in self.labs.values()):
             raise LabError("这个文件夹已经是一个实验室了")
+        before = read_json(folder / ".lab/lab.json", None) if mode == "import" and not robot else None
+        if before and before.get("roles") and before.get("id") and before["id"] not in self.labs:
+            return self._restore(before, folder, name)
         lab_id = (robot if robot.startswith("robot") else f"robot-{robot}") if robot else _slug(folder.name, f"lab-{len(self.labs) + 1}")
         while lab_id in self.labs:
             lab_id += "-2"
@@ -240,10 +258,24 @@ class Labs:
             lab.update(kind="robot", robot=robot)
         self.labs[lab_id] = lab
         for r in roles:
-            self._ensure_session(lab, r)
+            self._ensure_session(lab, r, fresh=True)
         self._save(lab)
         what = "机器人的负责人上岗" if robot else "实验室创建"
         self.log(lab, {"kind": "system", "text": f"{what}（{'导入' if mode == 'import' else '新建'}：{folder}）"})
+        return lab
+
+    def _restore(self, lab: dict, folder: Path, name: str) -> dict:
+        """A folder that was a lab before (taken off the list, or back from the trash) is that lab again: its members,
+        and the sessions they were in if Principal still has them. A new team in it would take over the old members'
+        ids, and with them the vendors and conversations of whoever had them before."""
+        lab.update(name=name, path=str(folder))
+        for r in lab["roles"]:
+            upgrade_model(r)
+        self.labs[lab["id"]] = lab
+        for r in lab["roles"]:
+            self._ensure_session(lab, r)
+        self._save(lab)
+        self.log(lab, {"kind": "system", "text": f"实验室恢复（导入：{folder}），原来的 {len(lab['roles'])} 个岗位都在"})
         return lab
 
     def rename(self, lab_id: str, name: str):
@@ -259,7 +291,7 @@ class Labs:
         """Order of the lab cards on HQ (drag and drop); unknown ids are ignored, missing ones keep their place."""
         ordered = [i for i in ids if i in self.labs] + [i for i in self.labs if i not in ids]
         self.labs = {i: self.labs[i] for i in ordered}
-        write_json(REGISTRY, {"labs": [{"id": l["id"], "path": l["path"]} for l in self.labs.values()]})
+        self._save_registry()
         self.bus.publish("labs", labs=self.listing())
 
     def remove(self, lab_id: str):
@@ -268,7 +300,7 @@ class Labs:
         for r in lab["roles"]:
             self.sessions.remove(key_of(lab_id, r["id"]))
         del self.labs[lab_id]
-        write_json(REGISTRY, {"labs": [{"id": l["id"], "path": l["path"]} for l in self.labs.values()]})
+        self._save_registry()
         self.bus.publish("labs", labs=self.listing())
 
     def add_role(self, lab_id: str, title: str, kind: str, duty: str, provider: str, model: str, effort: str,
@@ -289,7 +321,7 @@ class Labs:
         if session_id and any(s.get("session_id") == session_id for s in self.sessions.specs.values()):
             raise LabError("这个会话已经被别的岗位用着了")
         lab["roles"].append(role)
-        self._ensure_session(lab, role)
+        self._ensure_session(lab, role, fresh=True)
         if session_id:
             self.sessions.adopt(key_of(lab_id, rid), session_id, session_title)
         self._save(lab)

@@ -96,7 +96,12 @@ class SessionManager:
     def _save(self):
         write_json(SPECS_PATH, self.specs)
 
-    def ensure(self, key: str, **defaults) -> dict:
+    def ensure(self, key: str, fresh: bool = False, **defaults) -> dict:
+        """The session of a role. `fresh`: the role is new, so whatever is still kept under its key belongs to someone
+        else (a member of a lab whose folder went away and was imported again) and goes."""
+        if fresh and key in self.specs:
+            log.info("%s: a new role under this id; the session left here by an earlier one goes", key)
+            self.remove(key)
         if key not in self.specs:
             self.specs[key] = {"key": key, "session_id": str(uuid.uuid4()), "started": False,
                                "created": time.time(), **defaults}
@@ -110,6 +115,21 @@ class SessionManager:
         spec.update({k: v for k, v in changes.items() if v is not None})
         self._save()
         self.bus.publish("session_updated", key=key, spec=spec)
+        return spec
+
+    def sync(self, key: str, **attrs) -> dict:
+        """Bring a role's session in step with what its lab says the role is (vendor, model, read-only…): what the APP
+        shows is what runs. Another vendor means another session, as in update()."""
+        spec = self.specs[key]
+        changed = {k: v for k, v in attrs.items() if spec.get(k) != v}
+        if changed:
+            log.info("%s: brought in step with its lab: %s", key,
+                     ", ".join(f"{k} {spec.get(k)!r} -> {v!r}" for k, v in changed.items()))
+            if "provider" in changed and spec.get("started"):
+                self._new_session(spec)
+            spec.update(changed)
+            self._save()
+            self.bus.publish("session_updated", key=key, spec=spec)
         return spec
 
     async def handover(self, key: str, to: str) -> str | None:
