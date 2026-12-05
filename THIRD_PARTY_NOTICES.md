@@ -44,11 +44,22 @@ Principal 自己的代码以 AGPL-3.0-only 发布（见 [LICENSE](LICENSE)）。
 
 ## 5. 字体
 
-仓库里**没有**打包任何字体，界面用系统已安装的字体。
+界面的西文和数字用 **Geist** 和 **Geist Mono**（Vercel 与 basement.studio），随仓库一起放在 `app/src/assets/fonts/`，只取了拉丁字符的可变字重文件：
+
+| 文件 | 字体 | 许可 |
+|---|---|---|
+| `geist-latin-wght-normal.woff2` | Geist | SIL Open Font License 1.1 |
+| `geist-mono-latin-wght-normal.woff2` | Geist Mono | SIL Open Font License 1.1 |
+
+许可全文和版权声明在同一目录的 `OFL.txt`（取自 https://github.com/vercel/geist-font ）。OFL 允许随软件一起分发，和 AGPL-3.0 不冲突；字体文件没有改动，也没有单独出售。
+
+中文和其它文字不打包字体，用系统已安装的（Noto Sans CJK SC、苹方等）。
 
 ## 6. 运行时依赖
 
-依赖不放在仓库里，安装时由 npm 和 uv 下载（版本见 `app/package-lock.json` 和 `core/requirements.txt`），各自保留原许可。
+依赖的源码不放在仓库里，由 npm 和 uv 下载（版本见 `app/package-lock.json` 和 `core/requirements.txt`），各自保留原许可。
+
+一个例外：每个发布版自带构建好的界面（`app/prebuilt/`，这样安装不需要 Node），里面打包了 React、xterm.js、react-markdown 等运行时依赖的代码（114 个包，113 个 MIT、1 个 ISC）。它们的版权声明和许可全文随这份构建一起放在 `app/prebuilt/THIRD_PARTY_LICENSES.txt`，由 `tools/prebuilt.py make` 从各个包里收集。Electron 不在仓库里，安装时单独下载。
 
 | 依赖 | 许可 |
 |---|---|

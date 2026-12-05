@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { PROVIDER_ICON } from "../util";
 import type { Catalog } from "../types";
 import { XIcon } from "./icons";
@@ -9,9 +10,11 @@ export function Modal({ title, onClose, children, footer, wide = false }: { titl
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/30 p-6" onMouseDown={onClose}>
-      <div className={`w-full ${wide ? "max-w-[900px]" : "max-w-[520px]"} rounded-2xl bg-panel shadow-2xl ring-1 ring-line`} onMouseDown={(e) => e.stopPropagation()}>
+  // on the page itself, not inside the glass column that opened it (a backdrop-filter keeps "fixed" children in)
+  return createPortal(
+    <div className="scrim p-6" style={{ zIndex: 50 }} onMouseDown={onClose}>
+      <div className={`w-full ${wide ? "max-w-[900px]" : "max-w-[520px]"} rounded-[20px] bg-pop/95 shadow-2xl ring-1 ring-line`}
+           style={{ animation: "rise .3s var(--ease) both" }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-5 pb-1 pt-4">
           <h3 className="text-[15px] font-semibold">{title}</h3>
           <button onClick={onClose} className="rounded-md p-1 text-muted hover:bg-sunken hover:text-ink"><XIcon /></button>
@@ -19,8 +22,7 @@ export function Modal({ title, onClose, children, footer, wide = false }: { titl
         <div className="max-h-[70vh] space-y-4 overflow-y-auto px-5 py-3">{children}</div>
         <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>
       </div>
-    </div>
-  );
+    </div>, document.body);
 }
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -41,7 +43,7 @@ export const selectCls =
 export function Button({ kind = "plain", ...p }: { kind?: "plain" | "primary" | "danger" } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   const cls = {
     plain: "text-ink2 ring-1 ring-line hover:bg-sunken",
-    primary: "bg-accent text-white hover:brightness-105",
+    primary: "bg-accent/20 text-accent hover:bg-accent/30",
     danger: "text-critical ring-1 ring-critical/40 hover:bg-critical/10",
   }[kind];
   return <button {...p} className={`rounded-lg px-3.5 py-1.5 text-[12.5px] font-medium disabled:opacity-50 ${cls} ${p.className ?? ""}`} />;
@@ -96,7 +98,7 @@ export function Select({ value, options, onChange, compact = false, up = false, 
               first button, which is this one, and would open the list again right after closing it */}
           <div className="fixed inset-0 z-40" onMouseDown={(e) => e.preventDefault()} onClick={(e) => { e.preventDefault(); setOpen(false); }} />
           <div style={pos} onClick={(e) => e.preventDefault()}
-               className="z-50 max-h-72 w-max max-w-[300px] overflow-y-auto rounded-xl bg-panel p-1 shadow-2xl ring-1 ring-line">
+               className="z-50 max-h-72 w-max max-w-[300px] overflow-y-auto rounded-xl bg-pop p-1 shadow-2xl ring-1 ring-line">
             {groups.map((g) => (
               <div key={g}>
                 {g && <div className="px-2.5 pb-0.5 pt-1.5 text-[10.5px] font-medium text-muted">{g}</div>}

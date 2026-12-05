@@ -17,6 +17,7 @@ import shutil
 import tomllib
 from pathlib import Path
 
+from core import sandbox
 from core.agents.base import Adapter, TurnResult, clean_env, spawn
 from core.config import BIN_DIR, DATA, ROOT
 
@@ -251,7 +252,7 @@ class KimiAdapter(Adapter):
     async def run_turn(self, spec, prompt, on_event, on_proc) -> TurnResult:
         env = clean_env({"LAB_SESSION_KEY": spec["key"], "LAB_CALL_CHAIN": ",".join(spec.get("call_chain", ())),
                          "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}", **run_env(spec, GEN_HOME)})
-        proc = await spawn(self.build_cmd(spec, prompt), spec["cwd"], env)
+        proc = await spawn(sandbox.wrap(self.build_cmd(spec, prompt), spec), spec["cwd"], env)
         on_proc(proc)
         texts, steps, last_text = [], {}, ""
         session = spec["session_id"]

@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+from core import sandbox
 from core.agents.deepseek import upgrade as upgrade_model
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
@@ -152,6 +153,7 @@ class Labs:
         self.protect = None    # core.protect.Protect, set in main
         self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
         self.resources = None  # core.resources.Resources, set in main (lab status lists them)
+        self.attention = None  # core.attention.Attention, set in main (what waits for you)
         sessions.on_external.append(self.external_turn)
         # labs whose folder is not there now (in the trash, say): they stay on the list, so with the folder back
         # the lab is back too, members and all
@@ -467,9 +469,16 @@ class Labs:
             lines.append("你在沙箱里运行，没有 `lab` 命令。直接回复即可，你的回复会自动交回给提问的人。")
         lines.append((ROBOT_RULES if robot else PI_RULES) if role["kind"] == "pi" else ROLE_RULES[role["kind"]])
         if role["kind"] == "pi" and role["provider"] in ("claude", "agy", "deepseek", "kimi"):
+            lines.append('请示时能给出选项就写上，用户在 APP 里点一下就能答复你：'
+                         '`lab report "<要用户决定的事>" --option "<选项一>" --option "<选项二>"`。')
+        if role["kind"] == "pi" and role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('派任务时可以写验收标准：`lab assign <成员> "<任务>" --check "<标准>"`。带标准的任务做完会进入"待验收"，'
                          '你核对后用 `lab accept <编号>` 通过，或 `lab reject <编号> "<原因>"` 退回重做。科研实验尽量写清：保留基线、'
                          '评测条件一致、记录配置和日志、结论能追到真实的运行记录。')
+        if sandbox.applies({"permission": "read" if role["kind"] == "reviewer" else "write", "provider": role["provider"],
+                            "cwd": lab["path"]}):
+            lines.append("实验室文件夹对你是系统级只读的：任何方式都写不进去，这是有意的，不是故障。"
+                         "核对时要生成临时文件（脚本、输出）就放到 /tmp 下面。")
         if lab.get("protected"):
             lines.append("这些文件夹是只读的（用户保护的原始数据）：" + "、".join(lab["protected"])
                          + "。不要修改、移动、删除里面的东西，也不要改它们的权限；确实需要时用 `lab report` 请示用户。")
@@ -643,6 +652,7 @@ class Labs:
         self._check_chain(caller, tkey, chain)
         caller_lab, who = self._who(caller)
         fut = self.sessions.submit(tkey, text, via="lab", label=f"来自 {who}", chain=tuple(chain) + (caller,))
+        self._answered(caller, tkey)
         self.log(lab, {"kind": "ask", "from": self._title(caller), "to": role["title"], "text": text})
         ticket = uuid.uuid4().hex[:8]
         self.tickets[ticket] = fut
@@ -660,8 +670,14 @@ class Labs:
             raise LabError("不能给自己留言")
         _, who = self._who(caller)
         self.sessions.submit(tkey, text, via="lab", label=f"来自 {who}（留言）")
+        self._answered(caller, tkey)
         self.log(lab, {"kind": "tell", "from": self._title(caller), "to": role["title"], "text": text})
         return {"text": f"已转给 {role['id']}（{role['title']}）。"}
+
+    def _answered(self, caller: str, target_key: str):
+        """The secretary writing to a role passes on what you said: whatever it had asked you is answered."""
+        if caller == SECRETARY and self.attention:
+            self.attention.told(target_key)
 
     def _log_reply(self, lab: dict, role: dict, to: str, fut: asyncio.Future):
         if fut.cancelled():
@@ -701,7 +717,7 @@ class Labs:
                                      + ("，带了验收标准，交回后先进入待验收。" if task["criteria"] else "。")}
 
     def _send_task(self, lab: dict, role: dict, task: dict, caller: str, text: str, label: str):
-        fut = self.sessions.submit(key_of(lab["id"], role["id"]), text, via="lab", label=label)
+        fut = self.sessions.submit(key_of(lab["id"], role["id"]), text, via="lab", label=label, task=task["id"])
 
         def done(f):
             t = asyncio.get_running_loop().create_task(self._task_done(lab, role, task, caller, f))
@@ -786,6 +802,8 @@ class Labs:
         return tasks
 
     async def _task_done(self, lab: dict, role: dict, task: dict, caller: str, fut: asyncio.Future):
+        if self.sessions.stopping:  # Principal is quitting and cut this turn off: the task stays open, and the next
+            return                  # start closes it and tells you and whoever assigned it (reconcile)
         r = fut.result()
         tasks = self.tasks(lab["id"])
         review = False
@@ -807,13 +825,66 @@ class Labs:
             self.sessions.submit(caller, text, via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
                                  notify=caller == SECRETARY)
 
-    def report(self, caller: str, text: str) -> dict:
+    def report(self, caller: str, text: str, options: list[str] | None = None) -> dict:
+        """To the secretary, who tells you; and into what waits for you in the APP, where you can answer at once
+        (the options, when the role gave some, are one click)."""
         lab, who = self._who(caller)
         if lab is None:
             raise LabError("秘书不需要 report，直接回复用户即可")
-        self.sessions.submit(SECRETARY, text, via="lab", label=f"{who} 上报", notify=True)
-        self.log(lab, {"kind": "report", "from": self._title(caller), "to": "秘书", "text": text})
-        return {"text": "已上报给秘书，秘书会转告用户。用户的答复会作为新消息发给你。"}
+        options = [o.strip() for o in options or [] if o.strip()]
+        choice = ("\n选项：" + "；".join(f"{n}. {o}" for n, o in enumerate(options, 1))) if options else ""
+        self.sessions.submit(SECRETARY, text + choice, via="lab", label=f"{who} 上报", notify=True)
+        self.log(lab, {"kind": "report", "from": self._title(caller), "to": "秘书", "text": text + choice})
+        if self.attention:
+            self.attention.ask(caller, text, options)
+        return {"text": "已上报给秘书，秘书会转告用户；用户也会在 APP 里直接看到。用户的答复会作为新消息发给你。"}
+
+    # ---------------------------------------------------------------- after a restart
+    def reconcile(self, cut: dict[str, dict]):
+        """`cut`: the roles the last run of core still owed a turn when it ended (SessionManager.cut_off): a turn was
+        running or messages were waiting, because you quit the APP while they worked, or core crashed. Their work is
+        gone and nobody would hear of it again, so you are told (what waits for you), with one click to send it out
+        again. A task such a role was doing is closed as not finished, and whoever assigned it reads so at its next
+        turn. Tasks of roles that were not working are left as they are, however old: no restart cut them off."""
+        for key, owed in cut.items():
+            if key not in self.sessions.specs or not self.attention:
+                continue
+            parsed = parse_key(key)
+            lab = self.labs.get(parsed[0]) if parsed else None
+            closed = []
+            if lab:
+                tasks = self.tasks(lab["id"])
+                closed = [t for t in tasks if t["id"] in owed.get("tasks", []) and t["owner"] == parsed[1]
+                          and t["status"] in ("todo", "doing")]
+                for t in closed:
+                    t.update(status="failed", finished=time.time(), result="Principal 重启时这一轮被打断，没有做完。")
+                if closed:
+                    self._save_tasks(lab, tasks)
+                name = self._title(key)
+                for t in closed:
+                    self.log(lab, {"kind": "system", "text": f"任务 #{t['id']}（{name}）在 Principal 重启时被打断，没有做完。"})
+                    if t.get("by") in self.sessions.specs:
+                        self.sessions.add_note(t["by"], f"你派给 {t['owner']}（{name}）的任务 #{t['id']}「{t['title']}」在 Principal "
+                                                        "重启时被打断，没有做完。先看看它做到了哪里，需要的话重新派一次。")
+                    self.attention.interrupted(key, f"任务 #{t['id']}「{t['title']}」在 Principal 重启时被打断，没有做完。", t["id"])
+            if not closed and not owed.get("asked"):  # (a `lab ask` alone: whoever asked was cut off too, and asks again)
+                self.attention.interrupted(key, "Principal 退出的时候它这一轮还没做完，被打断了。", None)
+            log.info("%s was cut off by the restart (%d task(s) closed as not finished)", key, len(closed))
+
+    def resend(self, lab_id: str, tid: int):
+        """Send a task that was cut off to its owner again, as the same task."""
+        lab = self.get(lab_id)
+        tasks, task = self._task(lab, tid)
+        role = self.role(lab, task["owner"])
+        task.update(status="doing", result=None)
+        task.pop("finished", None)
+        self._save_tasks(lab, tasks)
+        crit = f"\n\n验收标准（做完会按这个核对）：\n{task['criteria']}" if task.get("criteria") else ""
+        self._send_task(lab, role, task, task.get("by") or "",
+                        f"{task['detail']}{crit}\n\n（这个任务上次在 Principal 重启时被打断。先检查已经做到了哪里，从中断处继续，"
+                        f"不要重复已经完成的操作。做完直接回复结果，会自动交回给 {task['by_label']}。）",
+                        f"任务 #{tid} · 来自 {task['by_label']}（重启后继续）")
+        self.log(lab, {"kind": "assign", "from": "你", "to": role["title"], "task": tid, "text": f"重启后继续：{task['title']}"})
 
     def note(self, caller: str, text: str) -> dict:
         lab, who = self._who(caller)

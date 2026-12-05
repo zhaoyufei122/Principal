@@ -12,62 +12,85 @@
 <p align="center">
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-555">
   <img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-2ea44f">
-  <img alt="v0.6.0 alpha" src="https://img.shields.io/badge/version-0.6.0%20alpha-3b82f6">
+  <img alt="v0.7.0 alpha" src="https://img.shields.io/badge/version-0.7.0%20alpha-3b82f6">
   <img alt="Claude · Codex · Gemini · Kimi · DeepSeek" src="https://img.shields.io/badge/agents-Claude%20·%20Codex%20·%20Gemini%20·%20Kimi%20·%20DeepSeek-f59e0b">
 </p>
 
 <p align="center">
-  <img src="docs/images/hero.png" alt="Principal：总部、待你批准的事、和秘书的对话" width="100%">
+  <a href="https://zhaoyufei122.github.io/Principal/docs/demo/"><b>在线演示</b></a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#看看它">截图</a> ·
+  <a href="docs/DESIGN.md">设计文档</a> ·
+  <a href="CHANGELOG.md">版本记录</a> ·
+  <a href="#english">English</a>
 </p>
 
-> **English** · A Linux desktop app where you are the one decision maker and a team of AI agents works for you. Talk to a secretary from the app, Feishu (飞书) or Telegram; give each project (a "lab") a PI agent and members drawn from the AI CLIs already logged in on your machine — Claude Code, Codex, Gemini, Kimi, DeepSeek. Agents coordinate with a small `lab` command, every step is recorded, risky actions wait for your approval, and you can step in anywhere. Created and led by Yufei Zhao; licensed under AGPL-3.0-only. Version 0.6.0 alpha, Linux only, under active development; the interface is in Chinese for now.
+<p align="center">
+  <img src="docs/images/demo.gif" alt="演示：在总部问秘书一句话；打开一个实验室，让一个岗位去查问题，看它一步步读日志、改配置；回到总部批准一条删除命令" width="100%">
+</p>
+
+<p align="center">
+  <b><a href="https://zhaoyufei122.github.io/Principal/docs/demo/">▶ 在浏览器里亲自试试</a></b><br>
+  <sub>不用安装。界面是真的，数据是虚构的，回答是预先录好的。克隆后在本机也能开，见 <a href="docs/demo/README.md">docs/demo</a>。</sub>
+</p>
 
 ---
 
-## 给试用的朋友
+Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI 命令行工具（Claude Code、Codex、Gemini、Kimi、DeepSeek）组织成一个有分工的团队：**秘书**替你接话、汇报、转达，每个项目一位 **PI** 带几位成员干活，**你**随时介入、拍板。它们做的每一步你都看得到，危险的操作先问你。
 
-- **仓库是私有的。** 把你的 GitHub 用户名发给作者，收到邀请邮件后点接受，就能克隆了。
-- **最省事的装法：让你的 AI 来装。** 克隆下来以后，在文件夹里打开你的 AI 命令行（Claude Code、Codex 都行），对它说：
-  > 读 docs/SETUP_FOR_AI.md，照着帮我把 Principal 装好、配好。
-
-  它会检查环境、跑安装脚本，再告诉你哪些要你自己做（登录 AI 工具、填飞书或 Telegram）。说明在 [docs/SETUP_FOR_AI.md](docs/SETUP_FOR_AI.md)。
-- **它是作者自己每天在用的工具**，功能是边用边加、边用边改出来的，带着作者的工作习惯（机器人实验室、几家 AI 一起用）。用着不顺手的地方，用左下角的反馈按钮告诉作者。
-- **目前只支持 Linux**（在 Ubuntu 24.04 上开发）。想在 Windows 上用，可以自己或让 AI 移植，代码按 AGPL-3.0-only 开放；做好了欢迎发回来。
-- **请不要直接往这个仓库推送。** 私有仓库的协作者都有写权限；想改代码请新建分支、提 Pull Request，见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+> [!NOTE]
+> 现在是 **v0.7.0 Alpha**：只支持 Linux，界面只有中文，功能和界面还会变。它是作者自己每天在用的工具，功能是边用边加出来的，带着作者的工作习惯（机器人实验室、几家 AI 一起用）。
 
 ## 为什么做它
 
 同时用好几家 AI 时，它们是散的：每个开在各自的终端里，彼此不知道对方在干什么；离开电脑就管不了；额度分散在各家网站；AI 在后台删文件、`git push`、占满 GPU，没人把关。
 
-Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、转达；每个项目一位 **PI** 带几位成员分工；**你**随时介入、拍板。它不需要另外的账号或服务器，用的就是你电脑上已经登录好的 AI 工具和你自己的额度。
+Principal 把它们组织成一个实验室。它不需要另外的账号或服务器，用的就是你电脑上已经登录好的 AI 工具和你自己的额度。
+
+## 它能做什么
+
+| | |
+|---|---|
+| **按岗位分工** | 每个项目文件夹是一个实验室：PI 定方案、拆任务、验收，执行岗位干活，复核岗位只读、只给意见。每个岗位各自选厂商、模型和思考强度。 |
+| **一位秘书** | 在 APP、飞书或 Telegram 上跟她说话。她查各实验室的状态、替你派任务、把 PI 的请示报给你。 |
+| **每一步都看得到** | 谁在想什么、在跑哪条命令、跑了多久，实时显示。每一轮结束后列出实际改了哪些文件，改错了一键撤销。 |
+| **危险操作先问你** | `sudo`、`git push`、删实验室以外的东西、控制机械臂……在 APP 和手机上等你确认。原始数据可以设成只读。 |
+| **真正的 CLI** | 每个岗位背后就是那一家自己的命令行工具，切到"终端"就能直接打字、随时插话。 |
+| **长任务在后台跑** | 训练、评测交给 `lab run`，关掉 APP、断网都不影响，跑完结果自动交回。 |
+| **机器人和服务器** | SSH 能连上的机器人和 GPU 服务器登记在总部。每台机器人有一位负责它的 AI；训练这类重活排队，一次只给一个实验室。 |
+| **用你自己的订阅** | Principal 不提供模型，也没有自己的服务器。各家的额度集中显示在窗口右上角。 |
 
 ## 看看它
 
+### 总部：等你拍板的事都在这
+
+<img src="docs/images/hero.webp" alt="Principal 的总部：秘书、等你拍板的事、各个实验室" width="100%">
+
+打开就是**总部**：最上面的输入框直接跟秘书说话；等你批准的命令、岗位向你请示的事集中在"需要你"里，当场处理；下面是每个实验室现在的进度。
+
 ### 实验室：AI 按岗位分工
 
-<img src="docs/images/lab.png" alt="实验室：PI 在上，成员在下；动态、任务、后台运行" width="100%">
+<img src="docs/images/lab.webp" alt="实验室：PI 在中间，复核在旁边，执行在下面；动态、任务、后台运行" width="100%">
 
 每个项目文件夹是一个实验室，按真实团队来排：**PI 在中间**，定方案、拆任务、验收，可以自己动手也可以派活；**复核在 PI 右边**，和 PI 平级、独立、只读，只给意见；**执行（工程师）在 PI 下面**，PI 派活，做完交回验收。每个岗位各自选厂商、模型和思考强度。岗位之间用 `lab` 命令协作——问、派任务、上报、记决定——每次往来都记在"动态"里，长期记忆放在项目的 `.lab/` 文件夹，换模型、换会话都不丢。
 
-<table>
-<tr>
-<td width="44%" valign="top">
-<img src="docs/images/chat.png" alt="和 PI 的对话：每一步操作、实际改动、待批准的命令">
-</td>
-<td valign="top">
-<h3>看得到每一步，也能撤销</h3>
-<p>点任何岗位，右边就是和它的完整对话。它的思考和每个操作折叠成一行，点开看命令和输出；正在进行的一轮实时显示。</p>
-<p>每一轮结束后，Principal <b>自己对比</b>这一轮前后的项目文件，显示"改动了 2 个文件 · +4 −1"，不靠 AI 的自述。改错了，一键撤销。</p>
-<p>你直接对任何岗位说的话是<b>最高优先级</b>，PI 也会知道；任何一轮都能随时叫停。</p>
-</td>
-</tr>
-</table>
+### 对话：看得到每一步，也能撤销
+
+<img src="docs/images/chat.webp" alt="和 PI 的对话：它跑的三条命令和输出、回答、实际改动的文件、等你批准的命令" width="100%">
+
+点任何岗位，窗口就换成和它的完整对话，左上角的箭头回到实验室。它做完以后，思考和每个操作折叠成一行，点开看每一步的命令和输出（图里是点开的样子）；正在进行的一轮实时显示，最近的步骤在一个小框里滚动。
+
+每一轮结束后，Principal **自己对比**这一轮前后的项目文件，在回答下面列出改了哪些文件、增删了多少行（图里是 `README.md, eval.py`，+2 −2），不靠 AI 的自述。改错了，一键撤销。
+
+你直接对任何岗位说的话是**最高优先级**，PI 也会知道；任何一轮都能随时叫停。
 
 ### 危险操作先问你
 
-<img src="docs/images/approval.png" alt="确认卡片：删除文件，等你批准" width="78%">
+<img src="docs/images/approval.webp" alt="需要你：一条递归删除的命令，等你确认或拒绝" width="78%">
 
 你是老板，只有不可挽回或对外的事才问你：`sudo`、`git push`、格式化磁盘、控制机械臂、删除实验室文件夹以外的东西、`pkill python` 这种一扫一大片的……在 APP 和手机（飞书 / Telegram）上请你确认。启动训练、删改自己实验室里的文件、停掉自己的进程这类 PI 本职的事，它自己决定，都记在动态里，10 分钟没回应就按拒绝处理。原始数据可以设成**受保护的文件夹**：操作系统级只读，AI 自己写脚本也删不掉。
+
+### 真正的 CLI，随时接手
 
 <table>
 <tr>
@@ -75,21 +98,21 @@ Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、
 <img src="docs/images/terminal.png" alt="常开终端：真正的 Claude Code">
 </td>
 <td valign="top">
-<h3>真正的 CLI，一直开着</h3>
-<p>Claude 或 DeepSeek 担任的秘书和 PI 常开一个<b>真正的 Claude Code</b>，右栏切到"终端"就能直接用：定时任务、后台监控、连接器、<code>/</code> 命令都照常。</p>
-<p>手机和其他岗位发来的消息会打进这个终端，回复照常交回给发消息的人；你自己在终端里打字也行，两边不打架。</p>
-<img src="docs/images/commands.png" alt="输入 / 弹出命令菜单">
-<p>对话框里输入 <code>/</code> 也会像 CLI 一样弹出命令菜单，比如 <code>/usage</code> 看额度。</p>
+<p>每个岗位背后是它那一家<b>真正的命令行工具</b>：Claude Code、Codex、Kimi、Gemini（DeepSeek 借 Claude Code 运行）。在它的对话顶上切到"终端"就能直接用，工具自带的功能都照常，比如 Claude Code 的定时任务、后台监控、连接器和 <code>/</code> 命令。</p>
+<p>秘书和 PI 的终端一直开着，其他岗位的在有活时拉起来。手机和其他岗位发来的消息会打进这个终端，回复照常交回给发消息的人；你自己在终端里打字也行，两边不打架。</p>
+<p>对话框里输入 <code>/</code> 也会像 CLI 一样弹出命令菜单，比如 <code>/usage</code> 看额度（下图）。</p>
 </td>
 </tr>
 </table>
+
+<img src="docs/images/commands.webp" alt="在对话的输入框里输入 /，弹出命令菜单：/usage、/new、/stop、/help" width="78%">
 
 ### 任务验收，长任务在后台跑
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="docs/images/tasks.png" alt="任务板：验收标准、待验收、通过或退回"></td>
-<td width="50%" valign="top"><img src="docs/images/runs.png" alt="后台运行：训练日志实时滚动"></td>
+<td width="50%" valign="top"><img src="docs/images/tasks.webp" alt="任务板：验收标准、待验收、通过或退回"></td>
+<td width="50%" valign="top"><img src="docs/images/runs.webp" alt="后台运行：训练日志实时滚动"></td>
 </tr>
 <tr>
 <td valign="top">派任务时可以带<b>验收标准</b>，做完先"待验收"，核对后通过或退回。任务板上能看到每个任务在等什么：正在做、等你批准、在等谁回复。</td>
@@ -99,31 +122,32 @@ Principal 把它们组织成一个实验室：**秘书**替你接话、汇报、
 
 ### 深色模式
 
-<img src="docs/images/dark.png" alt="深色模式" width="100%">
+<img src="docs/images/dark.webp" alt="深色模式：一个岗位正在干活，它的步骤实时滚动" width="100%">
 
 ---
 
 ## 快速开始
 
-**需要**：Linux 桌面（在 Ubuntu 24.04 上开发），[uv](https://docs.astral.sh/uv/)（`curl -LsSf https://astral.sh/uv/install.sh | sh`），以及至少一个装好并登录的 AI 命令行工具：
+**需要**：Linux 桌面（在 Ubuntu 24.04 上开发），[uv](https://docs.astral.sh/uv/)（`curl -LsSf https://astral.sh/uv/install.sh | sh`），以及至少一个装好并登录的 AI 命令行工具。有一个就能用；装了几个，不同的岗位就能用不同的 AI。
 
-| 工具 | 担任什么 | 说明 |
-|---|---|---|
-| [Claude Code](https://docs.claude.com/en/docs/claude-code) | 任何岗位，有终端 | Claude 订阅或 API |
-| [Codex CLI](https://github.com/openai/codex) | 任何岗位，有终端 | ChatGPT 账号 |
-| Antigravity CLI（`agy`） | 任何岗位 | Gemini 等模型 |
-| [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) | 任何岗位，有终端 | Kimi Code 订阅 |
-| DeepSeek | 任何岗位 | 借 Claude Code 运行，在 APP 设置里填 API key |
+| 工具 | 说明 |
+|---|---|
+| [Claude Code](https://docs.claude.com/en/docs/claude-code) | Claude 订阅或 API |
+| [Codex CLI](https://github.com/openai/codex) | ChatGPT 账号 |
+| Antigravity CLI（`agy`） | Gemini 等模型 |
+| [Kimi CLI](https://github.com/MoonshotAI/kimi-cli) | Kimi Code 订阅 |
+| DeepSeek | 借 Claude Code 运行，在 APP 设置里填 API key |
 
 ```bash
-git clone git@github.com:zhaoyufei122/Principal.git    # 或 https://github.com/zhaoyufei122/Principal.git
+git clone https://github.com/zhaoyufei122/Principal.git
 cd Principal
 ./install.sh
 ```
 
-`install.sh` 不需要 sudo：建 Python 环境、装依赖、准备 Node 22（没有就下载到 `~/.local/opt`，只用来构建界面）、下载 Electron、构建界面、加到应用菜单。国内网络先 `export https_proxy=…`；Electron 下载慢可以加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。
+`install.sh` 不需要 sudo，也不需要 Node：建 Python 环境、装依赖、下载 Electron（一个压缩包，约 120 MB，按发布时记下的 sha256 核对）、放好这一版自带的构建好的界面、加到应用菜单，装完约 400 MB。国内网络先 `export https_proxy=…`；Electron 下载慢可以加 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。只有你自己改了界面源码（`app/src`）才需要 Node 22：这时 `install.sh` 改为在本机构建，没有合适的 Node 就下载到 `~/.local/opt`。
 
-> 仓库目前是私有的：需要作者把你加为协作者，并且你的 git 能登录 GitHub（推荐用 SSH 地址克隆；用 HTTPS 的话先 `gh auth login`）。APP 检查更新时用的就是这份登录。不想自己一步步来，就让你的 AI 照着 [docs/SETUP_FOR_AI.md](docs/SETUP_FOR_AI.md) 装。
+> [!TIP]
+> **最省事的装法：让你的 AI 来装。** 克隆以后，在文件夹里打开你的 AI 命令行（Claude Code、Codex 都行），对它说："读 docs/SETUP_FOR_AI.md，照着帮我把 Principal 装好、配好。"它会检查环境、跑安装脚本，再告诉你哪些要你自己做（登录 AI 工具、填飞书或 Telegram）。说明在 [docs/SETUP_FOR_AI.md](docs/SETUP_FOR_AI.md)。
 
 **第一次打开**：从应用菜单打开 **Principal**（或 `./principal.sh`），会弹出设置，都可以以后在左下角 ⚙ 里改：
 
@@ -150,7 +174,7 @@ cd Principal
 
 ## 用起来
 
-- **和秘书说话**：右栏对话框，或手机上的飞书、Telegram。秘书能查各实验室的状态、替你派任务、把 PI 的请示报给你。
+- **和秘书说话**：总部最上面的输入框，或点侧栏的"秘书"打开和她的对话，或手机上的飞书、Telegram。秘书能查各实验室的状态、替你派任务、把 PI 的请示报给你。
 - **秘书在做什么**：总部的秘书卡片上是她本人：思考、查资料、分派任务、等你确认、完成、出错……随真实事件切换，身边的 AI Core 是她现在用的模型。点她的图可以预览所有状态。
 - **建实验室**：总部点"新建实验室"，新建文件夹或导入已有项目；选协作模板（单人、主导 + 复核、主导 + 分工），之后随时加岗位。
 - **接续已有会话**：岗位可以接着你在终端里开过的 Claude Code / Codex 会话干，原来的上下文都在。
@@ -163,17 +187,38 @@ cd Principal
 AI 岗位能在你的电脑上执行命令。Principal 做了几层防护，也请清楚它们的边界：
 
 - **危险命令先请示**：规则在 `core/hooks/guard_rules.json`。它只认得常见命令，挡不住 AI 自己写脚本去删。
+- **复核岗位是系统级只读**：复核的 CLI 在沙箱（bubblewrap）里启动，实验室文件夹对它是只读挂载，用什么命令、写什么脚本都改不了。Codex 用它自己的只读沙箱。机器上没装 bubblewrap 或系统不允许时退回各家 CLI 自己的只读方式，APP 里会写明。
 - **受保护的文件夹**：操作系统级只读，挡得住脚本；但同一个用户能把权限改回来，所以防的是误操作，不是恶意。
 - **检查点**：代码改错了能按轮撤销（数据、权重、超过 10 MB 的文件不记）。
 - **授权只看你**：其他岗位说什么都批不了，确认只能由你在手机或 APP 里点。Codex 岗位在它自己的沙箱里运行。
 - 后台只监听本机地址，带随机令牌。
 
+## 常见问题
+
+**要花钱吗？**
+Principal 本身免费、开源。AI 用的是你自己的订阅或 API，花的是你在各家的额度。
+
+**我的对话和文件会被传到哪里？**
+Principal 没有自己的服务器，也不收集使用数据。对话记录和设置存在你的电脑上（`config.json`、`data/`、各项目的 `.lab/`）。和 AI 的对话照常由各家的命令行工具发给各家的模型，这和你直接用它们一样；用飞书或 Telegram 时，消息经过这两家。此外它只在读额度时访问各家的接口，检查更新时访问 GitHub。
+
+**只装了一家 AI 能用吗？**
+能。所有岗位都用这一家就行，以后装了别的，再给岗位换厂商。
+
+**macOS、Windows 呢？英文界面呢？**
+都还没有。代码按 AGPL-3.0-only 开放，欢迎移植，动手前先开个 Issue 说一声。
+
 ## 更新与反馈
 
-- **更新**：左下角会提示新版本，点开能看更新说明，"更新并重启"一键完成。你改过的文件不会被覆盖。也可以手动：`git pull && ./install.sh --update`。设置、对话记录、检查点都在 `config.json`、`data/` 和各项目的 `.lab/`，更新不会动。
+- **更新**：左下角会提示新版本，点开能看更新说明，"更新并重启"一键完成。你改过的文件不会被覆盖。也可以手动：`git pull && ./install.sh --update`。设置、对话记录、检查点都在 `config.json`、`data/` 和各项目的 `.lab/`，更新不会动。APP 只跟发布的版本（git 标签），平时的提交不会推给你。
 - **反馈**：左下角的反馈按钮会打开 GitHub 新建 Issue 的页面，自动带上版本、系统和最近的警告（不带任何对话内容，提交前你能看到全部）。也可以直接在 [Issues](../../issues) 里提。
 
 完整设计见 [docs/DESIGN.md](docs/DESIGN.md)，给别人看的概览见 [docs/Principal_设计概览.md](docs/Principal_设计概览.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 参与
+
+- **提问题、提想法**：在 [Issues](../../issues) 里。贴截图和日志之前，先把令牌、聊天内容和个人路径遮掉。
+- **改代码**：欢迎 Pull Request。先看 [CONTRIBUTING.md](CONTRIBUTING.md)：怎么测、哪些东西不要提交、贡献按什么许可。大一点的改动先开 Issue 商量，免得白做。
+- **还没有人做的**：macOS 和 Windows 的移植、英文界面。
 
 ## 开发
 
@@ -184,8 +229,9 @@ cd app && npm run build                       # 改了界面后重新构建
 ```
 
 - **隔离测试**：`LAB_SUPERVISOR_DATA=/tmp/p-data PRINCIPAL_CONFIG=/tmp/p-data/config.json`，不碰你的真实数据和配置。
-- **截图**：`PRINCIPAL_SCREENSHOT=/tmp/shot.png PRINCIPAL_THEME=dark ./principal.sh`；`PRINCIPAL_DEMO=<accounts.json>` 用演示额度代替你的真实账号（README 的图就是这样拍的）。
-- **发新版本**：改 `app/package.json` 的 version，在 `CHANGELOG.md` 最上面写一节 `## vX.Y.Z`，提交后打 tag（`git tag -a v0.6.0 -m … && git push && git push --tags`）。APP 只认 tag，平时的提交不会推给别人。
+- **截图**：`PRINCIPAL_SCREENSHOT=/tmp/shot.png PRINCIPAL_THEME=dark ./principal.sh`；`PRINCIPAL_DEMO=<accounts.json>` 用演示额度代替你的真实账号。
+- **演示页**：`docs/demo/` 是界面加一个浏览器里的假后台，回放录下来的虚构数据；在仓库根目录 `python3 -m http.server 8000`，打开 `http://127.0.0.1:8000/docs/demo/`。它读的是 `app/prebuilt/`，界面重新构建后自动跟上。说明在 [docs/demo/README.md](docs/demo/README.md)。
+- **发新版本**：改 `app/package.json` 的 version，在 `CHANGELOG.md` 最上面写一节 `## vX.Y.Z`，`tools/prebuilt.py make` 更新自带的界面，提交后打 tag（`git tag -a v0.7.0 -m … && git push && git push --tags`）。APP 只认 tag，平时的提交不会推给别人。完整步骤见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 <details>
 <summary>打开 Chromium 沙箱（可选）</summary>
@@ -213,12 +259,13 @@ sudo apparmor_parser -r /etc/apparmor.d/principal-electron
 | 路径 | 内容 |
 |---|---|
 | `core/` | Python 后台：飞书和 Telegram 中继、会话、常开终端、实验室、确认、额度 |
-| `app/` | Electron + React 界面 |
+| `app/` | Electron + React 界面；`app/prebuilt/` 是随版本发布的构建好的界面 |
 | `bin/lab` | 给 AI 岗位用的命令行工具 |
 | `secretary/` | 秘书的工作目录：`CLAUDE.base.md` 是共用说明，`local.md` 是你本机的部分 |
-| `tools/` | 秘书默认会用的本机工具（GPU、磁盘） |
+| `tools/` | 秘书默认会用的本机工具（GPU、磁盘）；`prebuilt.py` 是安装和发布用的 |
 | `examples/` | 作者实验室用的工具示例（相机、训练进度、机械臂），默认不启用 |
-| `docs/` | 设计文档和截图 |
+| `tests/` | 后台的测试，用替身 CLI，不调用模型 |
+| `docs/` | 设计文档、截图、演示页 |
 | `data/` | 运行数据，不进 git |
 </details>
 
@@ -234,7 +281,7 @@ Licensed under AGPL-3.0-only.
 
 Principal 由 Yufei Zhao 发起和主持，在 AI 编程工具的协助下开发和维护。其他开发者的贡献按实际贡献署名。
 
-当前版本 **v0.6.0 Alpha**：目前只正式支持 Linux，仍在积极开发中，功能和界面还会变化。想参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
+当前版本 **v0.7.0 Alpha**：目前只正式支持 Linux，仍在积极开发中，功能和界面还会变化。想参与开发请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 
@@ -255,4 +302,31 @@ Principal 的代码以 **GNU Affero General Public License v3.0 only**（SPDX：
 
 - 代码许可不包括 "Principal" 名称、Logo 和秘书形象的使用权。可以怎么用、修改版（fork）要注意什么，见 [docs/TRADEMARKS.md](docs/TRADEMARKS.md)。
 - 界面里的 Claude、ChatGPT、Gemini、Kimi、DeepSeek 图标是各公司的商标，只用来标明是哪家的工具；Principal 与这些公司没有隶属或背书关系。第三方素材和依赖的来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，它们不随本项目改为 AGPL。
-- 截图里的额度、项目和对话都是演示数据。
+- 截图、动图和演示页里的额度、项目和对话都是虚构的演示数据。
+
+---
+
+## English
+
+Principal is a Linux desktop app that turns the AI command-line tools already logged in on your machine (Claude Code, Codex, Gemini through the Antigravity CLI, Kimi, DeepSeek) into a team you direct. You are the one decision maker; the agents do the work.
+
+- **A secretary** you talk to from the app, Feishu (飞书) or Telegram. She checks on every lab, hands out tasks and brings you what needs a decision.
+- **Labs.** Each project folder gets a PI agent and members with roles: workers who do the work, reviewers who can only read. Every role picks its own vendor, model and effort. Agents coordinate with a small `lab` command, and every exchange is recorded.
+- **You see every step.** What each agent is thinking, which command it is running, and after each turn which files actually changed, with one-click undo.
+- **Risky actions wait for you.** `sudo`, `git push`, deleting outside the lab folder and the like ask for your approval in the app or on your phone.
+- **Real CLIs underneath.** Switch any role to its terminal and type into the vendor's own CLI.
+- **Long jobs run in the background** with `lab run` and report back when they finish.
+
+**Status:** v0.7.0 alpha, Linux only (developed on Ubuntu 24.04), and the interface is in Chinese for now. It runs on your own AI subscriptions; Principal has no server of its own and collects no usage data.
+
+**Try it without installing:** the [browser demo](https://zhaoyufei122.github.io/Principal/docs/demo/) is the real interface on made-up data with recorded answers.
+
+**Install** (needs [uv](https://docs.astral.sh/uv/) and at least one logged-in AI CLI):
+
+```bash
+git clone https://github.com/zhaoyufei122/Principal.git
+cd Principal
+./install.sh
+```
+
+Created and led by Yufei Zhao. Licensed under AGPL-3.0-only; see [LICENSE](LICENSE). The name, logo and secretary character are not covered by the code license; see [docs/TRADEMARKS.md](docs/TRADEMARKS.md).

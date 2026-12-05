@@ -19,6 +19,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from core import sandbox
 from core.agents.base import clean_env
 from core.config import read_json, write_json
 from core.hooks.guard import matches
@@ -123,7 +124,7 @@ class Runs:
             raise LabError("lab run 只能在实验室里用")
         command = command.strip()
         if not command:
-            raise LabError('用法：lab run "<命令>" [名字]')
+            raise LabError('用法：lab run "<命令>" [--name 名字]')
         folder = Path(cwd or lab["path"])
         if not folder.is_dir():
             folder = Path(lab["path"])
@@ -140,7 +141,9 @@ class Runs:
         rd.mkdir()
         with open(rd / "output.log", "ab") as out:
             # the inner shell runs the command; the outer one writes its exit code, even after a restart of core
-            proc = subprocess.Popen(["bash", "-c", 'bash -c "$0"; echo $? > "$1"', command, str(rd / "exit_code")],
+            # a read-only role's run cannot write its lab folder either (core/sandbox.py); the log, opened here, can
+            inner = sandbox.wrap(["bash", "-c", command], self.sessions.specs.get(caller) or {}, cwd=str(folder), whoever=True)
+            proc = subprocess.Popen(["bash", "-c", '"$@"; echo $? > "$0"', str(rd / "exit_code"), *inner],
                                     cwd=folder, env=clean_env(), stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
         run = {"id": rid, "name": name.strip() or command.split()[0], "command": command, "cwd": str(folder),

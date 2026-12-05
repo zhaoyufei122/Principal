@@ -126,9 +126,30 @@ def _claude_tool(block: dict) -> str:
     return f"使用 {name}"
 
 
+def _typed_mid_turn(d: dict) -> list[dict]:
+    """A message typed in while a turn runs (an interjection from Principal, or you in the terminal). Claude Code
+    hands it to the model at its next step and writes it down as an attachment, not as a user line: `mid` says so.
+    Other things come the same way (a background task reporting, another session writing in): not yours, not shown."""
+    a = d.get("attachment") or {}
+    origin = a.get("origin")
+    if a.get("type") != "queued_command" or a.get("commandMode", "prompt") != "prompt" \
+            or (origin.get("kind") if isinstance(origin, dict) else origin or "human") != "human":
+        return []
+    p = a.get("prompt")
+    text = p if isinstance(p, str) else "\n".join(
+        x.get("text", "") for x in p or [] if isinstance(x, dict) and x.get("type") == "text")
+    text = PASTED.sub(lambda m: m.group(2), SYSTEM_REMINDER.sub("", text)).strip()
+    if not text or text.startswith("<"):
+        return []
+    rows = split_prompt(text, _ts(d.get("timestamp") or a.get("timestamp")))
+    return [{**r, "mid": True} if r["role"] == "user" else r for r in rows]
+
+
 def _claude_rows(line: str, state: dict) -> list[dict]:
     d = json.loads(line)
     t = d.get("type")
+    if t == "attachment" and not d.get("isSidechain"):
+        return _typed_mid_turn(d)
     if t not in ("user", "assistant") or d.get("isSidechain"):
         return []
     ts = _ts(d.get("timestamp"))
@@ -169,6 +190,47 @@ def _claude_rows(line: str, state: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- Codex
 
+_CODEX_CMD = re.compile(r'''\b(?:cmd|command)["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)''', re.S)
+_CODEX_PATCHED = re.compile(r"\*\*\* (?:Update|Add|Delete) File: ([^\\\n\"'`]+)")
+_CODEX_CALLS = re.compile(r"\btools\.(\w+)")
+
+
+def _codex_tool(name: str, src: str) -> tuple[str, str]:
+    """How a Codex tool call reads in the conversation, and what to keep as its input.
+
+    Codex's `exec` is a script that calls the real tools (tools.exec_command, tools.apply_patch, ...): the step is
+    named after what the script does, in the words used for every vendor, never after `exec` itself."""
+    if src.lstrip().startswith("{"):  # a plain function call: its arguments are JSON, the command a string or an argv
+        try:
+            cmd = (json.loads(src) or {}).get("command")
+        except (ValueError, AttributeError):
+            cmd = None
+        if isinstance(cmd, list) and cmd:
+            cmd = cmd[-1] if len(cmd) == 3 and cmd[1] in ("-lc", "-c") else " ".join(map(str, cmd))
+        if isinstance(cmd, str) and cmd.strip():
+            return f"运行：{cmd[:200]}", cmd
+    calls = _CODEX_CALLS.findall(src)
+    files = [Path(f.strip()).name for f in _CODEX_PATCHED.findall(src)] if name == "apply_patch" or "apply_patch" in calls else []
+    if files:
+        return "修改：" + files[0] + (f" 等 {len(files)} 个文件" if len(files) > 1 else ""), src
+    m = _CODEX_CMD.search(src)
+    if m:
+        if m.group(1) is not None:  # a JS string literal in double quotes: the same escapes as JSON
+            try:
+                cmd = json.loads('"' + m.group(1) + '"')
+            except ValueError:
+                cmd = m.group(1)
+        else:
+            raw = m.group(2) if m.group(2) is not None else m.group(3)
+            cmd = re.sub(r"\\(.)", lambda x: {"n": "\n", "t": "\t"}.get(x.group(1), x.group(1)), raw, flags=re.S)
+        return f"运行：{cmd[:200]}", cmd
+    if "exec_command" in calls:
+        return "运行：（命令由脚本拼出）", src
+    if calls:
+        return f"使用 {calls[0].removeprefix('mcp__').replace('__', ' · ')}", src
+    return ("运行脚本" if name == "exec" else f"使用 {name}"), src
+
+
 def _codex_rows(line: str, state: dict) -> list[dict]:
     d = json.loads(line)
     ts = _ts(d.get("timestamp"))
@@ -192,10 +254,8 @@ def _codex_rows(line: str, state: dict) -> list[dict]:
         name = p.get("name", "")
         if name == "wait":
             return []
-        m = re.search(r'cmd["\']?\s*:\s*"((?:[^"\\]|\\.)*)"', src)
-        cmd = json.loads('"' + m.group(1) + '"') if m else None  # the command is a JS string literal inside the call
-        row = {"role": "tool", "text": f"运行：{cmd[:200]}" if cmd else f"使用 {name}", "ts": ts,
-               "detail": {"input": _clip(cmd or src, IN_MAX)}}
+        text, shown = _codex_tool(name, src if isinstance(src, str) else json.dumps(src, ensure_ascii=False))
+        row = {"role": "tool", "text": text, "ts": ts, "detail": {"input": _clip(shown, IN_MAX)}}
         state["tools"][p.get("call_id")] = row
         return [row]
     if kind in ("custom_tool_call_output", "function_call_output"):

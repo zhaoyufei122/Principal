@@ -1,0 +1,11 @@
+{
+  "version": "0.7.0",
+  "source": "7fcae08b09ff39dfce429bc5f6f94a883c8c03951cc2395b9018ecc35e436f13",
+  "electron": {
+    "version": "44.4.5",
+    "sha256": {
+      "x64": "04586a0ec46c3283fbdaef85530f561f71f0b5e136ad0cb9ef63683615609780",
+      "arm64": "3bf0acab49c4ea3c9283cdb86bf3dd7204bd52a6fba6c8ae51101bdba2adae0e"
+    }
+  }
+}

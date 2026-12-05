@@ -222,7 +222,7 @@ export function SshFields({ host, setHost, port, setPort, keyPath, setKey, keys 
   return (
     <>
       <div className="flex gap-2">
-        <div className="flex-1"><Field label="地址"><input className={inputCls} value={host} onChange={(e) => setHost(e.target.value)} placeholder="yufei@10.147.20.2" /></Field></div>
+        <div className="flex-1"><Field label="地址"><input className={inputCls} value={host} onChange={(e) => setHost(e.target.value)} placeholder="pi@192.168.1.20" /></Field></div>
         <div className="w-20"><Field label="端口"><input className={inputCls} value={port} onChange={(e) => setPort(e.target.value)} /></Field></div>
       </div>
       <Field label="密钥" hint="用你电脑上已有的 SSH 密钥登录，不用密码。">

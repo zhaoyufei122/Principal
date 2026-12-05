@@ -26,8 +26,9 @@ from core.agents.claude import ClaudeAdapter
 from core.agents.codex import CodexAdapter
 from core.agents.deepseek import DeepSeekAdapter, refresh_models as refresh_deepseek_models
 from core.agents.kimi import KimiAdapter
-from core import providers
+from core import providers, sandbox
 from core.approvals import Approvals
+from core.attention import Attention
 from core.bus import EventBus
 from core.checkpoints import Checkpoints
 from core.commands import Commands
@@ -36,7 +37,7 @@ from core.protect import Protect
 from core.runs import Runs
 from core.settings import default_secretary
 from core.update import Updates
-from core.config import CORE_INFO, DATA, ROOT, SECRETARY_DIR, load_config, write_json
+from core.config import CORE_INFO, DATA, ROOT, SECRETARY_DIR, backup_state, load_config, write_json
 from core.labs import Labs
 from core.providers import refresh_agy_models, refresh_claude_models
 from core.relay import SECRETARY, Relay
@@ -160,6 +161,7 @@ async def watch_parent(server: uvicorn.Server):
 
 async def amain(args):
     cfg = load_config()
+    backup_state()  # before anything reads these files, and perhaps rewrites them
     apply_network(cfg)
     bus = EventBus()
     setup_gate()
@@ -207,10 +209,20 @@ async def amain(args):
     protect = Protect(labs)
     labs.approvals = approvals
     resources.approvals = approvals
+    attention = Attention(bus, sessions, labs)
+    sessions.attention = labs.attention = attention
+    labs.reconcile(sessions.cut_off)  # whoever was at work when the last run of core ended
+    sessions.cut_off = {}
+    sessions._owe()                   # ... has been told about; from here on the file follows this run
+    from core.health import Health
     from core.shells import Shells
     shells = Shells(resources)
+    health = Health(bus)
+    sandbox.enabled = cfg.get("reviewer_sandbox", True) is not False
+    sandbox.check()  # once, so the first reviewer to start does not wait for it; the APP shows what was found
     server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs,
-                                                       Commands(sessions, accounts, labs), updates, resources, shells)),
+                                                       Commands(sessions, accounts, labs), updates, resources, shells,
+                                                       attention, health)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()
@@ -229,6 +241,7 @@ async def amain(args):
     side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
+            asyncio.create_task(sessions.checkpoints.tidy_forever()), asyncio.create_task(health.run_forever()),
             asyncio.create_task(protect.run_forever()), asyncio.create_task(updates.run_forever()),
             asyncio.create_task(resources.run_forever())]
     side += [asyncio.create_task(ch.run_forever()) for ch in relay.channels.values()]

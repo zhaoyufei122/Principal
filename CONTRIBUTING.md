@@ -1,6 +1,6 @@
 # 参与 Principal
 
-谢谢你愿意帮忙。Principal 目前是 **v0.6 Alpha**，仓库还是私有的，参与的主要是受邀试用的朋友。规则先写清楚，以后公开时照用。
+谢谢你愿意帮忙。Principal 目前是 **v0.7 Alpha**：一个人在维护，功能和界面还在变。Issue 和 Pull Request 都欢迎，回复可能不快。
 
 ## 提 Issue
 
@@ -13,7 +13,7 @@
 
 ## 提 Pull Request
 
-1. 从 `main` 新建分支，一个 PR 只做一件事。**不要直接推送到 `main`**：私有仓库的协作者都有写权限，但 `main` 只由维护者合并。
+1. Fork 这个仓库，从 `main` 新建分支，一个 PR 只做一件事。`main` 只由维护者合并；有写权限的协作者也请走 PR，不要直接推送到 `main`。
 2. PR 说明里写：改了什么、为什么改、你是怎么测的。改了界面的，附改动前后的截图（浅色和深色都要）。
 3. 大一点的改动（新功能、改架构、加依赖），先开 Issue 讨论，免得白做。
 
@@ -33,8 +33,8 @@
 # 前端：类型检查和构建
 cd app && npm run build
 
-# 后台：能正常导入
-.venv/bin/python -c "import core.main"
+# 后台：全部测试（用临时数据目录和替身 CLI，不碰你的真实数据，不调用模型）
+.venv/bin/python -m unittest discover -s tests -t .
 ```
 
 改了后台行为的，用临时数据目录跑一个独立的后台来测，**不要拿你自己真实的实验室和会话测试**：
@@ -47,9 +47,19 @@ LAB_SUPERVISOR_DATA=$T PRINCIPAL_CONFIG=$T/config.json .venv/bin/python -m core.
 
 改了岗位能执行的命令或确认规则（`core/hooks/`）的，要说明测过哪些命令会被拦、哪些放行。
 
+## 发布一个版本（维护者）
+
+装发布版的人不需要 Node：构建好的界面随版本放在 `app/prebuilt/` 里。它只在发布时更新，平时改界面不用管它（源码和它对不上时，`install.sh` 自动改为在本机构建，不会用到过时的那份）。
+
+1. 改 `app/package.json` 的版本号，写好 `CHANGELOG.md`。
+2. `tools/prebuilt.py make`（需要 Node 22 和 `npm ci` 过的 `app/node_modules`）：构建界面，放进 `app/prebuilt/`，记下界面源码的哈希、Electron 的版本和压缩包的 sha256，收集打包进去的各个库的许可全文。
+3. 跑全部测试；`tools/prebuilt.py check` 应当成功（界面源码在第 2 步之后没有再动过）。
+4. 把 `app/prebuilt/` 和其余改动一起提交，打标签 `vX.Y.Z` 并推送。APP 的「检查更新」只认标签。
+
 ## 不要提交的东西
 
 - `config.json`、`data/`、`logs/`、`secretary/local.md`、`secretary/notes.md`（`.gitignore` 已经排除，不要强行加进来）
+- `app/prebuilt/` 的改动（它由维护者在发布时生成；你的 PR 里不要带）
 - 任何令牌、密钥、密码，包括测试用的
 - 真实的聊天记录、实验室的研究数据、个人信息
 

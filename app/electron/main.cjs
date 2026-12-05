@@ -2,7 +2,7 @@
 // so the Telegram bot only answers while the APP is running. Closing the window only hides it to the
 // tray (like WeChat); "退出" in the tray menu really quits.
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, shell, Tray } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -111,9 +111,9 @@ function createWindow() {
         // dev aid: PRINCIPAL_SCREENSHOT_DRAG="272:352,1019:919@300" drags x1 -> x2 at y (default 400); x:x clicks;
         // "w:x:y:dy" turns the mouse wheel at x,y; "j:<base64>" runs a script in the page
         const drags = (process.env.PRINCIPAL_SCREENSHOT_DRAG || "").split(",").filter(Boolean);
-        if (drags.length) { // a hidden window swallows its first click; spend it on an empty spot
-          win.webContents.sendInputEvent({ type: "mouseDown", x: 900, y: 45, button: "left", clickCount: 1 });
-          win.webContents.sendInputEvent({ type: "mouseUp", x: 900, y: 45, button: "left", clickCount: 1 });
+        if (drags.length) { // a hidden window swallows its first click; spend it on an empty spot (the margin around the columns)
+          win.webContents.sendInputEvent({ type: "mouseDown", x: 4, y: 4, button: "left", clickCount: 1 });
+          win.webContents.sendInputEvent({ type: "mouseUp", x: 4, y: 4, button: "left", clickCount: 1 });
           await new Promise((r) => setTimeout(r, 200));
         }
         for (const pair of drags) {
@@ -199,6 +199,25 @@ ipcMain.on("win", (_e, action) => {
   if (action === "minimize") win.minimize();
   else if (action === "toggle-maximize") win.isMaximized() ? win.unmaximize() : win.maximize();
   else if (action === "close") win.close(); // hides to the tray, like the old close button
+});
+// What waits for you (approvals, questions, failed turns): the tray icon gets a dot and says how many, the taskbar a
+// count where the desktop shows one, and a new item is announced when the window is not in front.
+const TRAY_ICON = path.join(__dirname, "..", "build", "tray.png");
+let notice = null;
+ipcMain.on("attention", (_e, a) => {
+  const n = Math.max(0, Number(a && a.count) || 0);
+  if (tray) {
+    tray.setToolTip(n ? `Principal · ${n} 件事等你` : "Principal");
+    const icon = n && a.icon ? nativeImage.createFromDataURL(a.icon) : nativeImage.createFromPath(TRAY_ICON);
+    if (!icon.isEmpty()) tray.setImage(icon);
+  }
+  try { app.setBadgeCount(n); } catch { /* not every desktop has one */ }
+  if (a && a.notice && !SCREENSHOT && Notification.isSupported() && !(win && win.isVisible() && win.isFocused())) {
+    if (notice) notice.close();
+    notice = new Notification({ title: a.notice.title, body: a.notice.body, icon: path.join(__dirname, "..", "build", "icon.png") });
+    notice.on("click", () => { showWindow(); if (win) win.webContents.send("show", "need"); });
+    notice.show();
+  }
 });
 ipcMain.handle("relaunch", () => { app.relaunch(); app.quit(); }); // settings and updates take effect on a fresh start
 ipcMain.handle("pick-folder", async () => {

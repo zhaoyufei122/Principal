@@ -28,6 +28,7 @@ import sys
 import time
 from pathlib import Path
 
+from core import sandbox
 from core.bus import EventBus
 from core.config import DATA, ROOT, read_json, write_json
 from core.labs import LabError, SECRETARY
@@ -465,13 +466,17 @@ class Resources:
         if not ok:
             raise LabError(f"这条命令属于「{'、'.join(hits)}」，用户没有同意，没有执行。")
 
+    def _closed(self, caller: str, cmd: list[str]) -> list[str]:
+        """What core runs on this computer for a read-only role: where its lab folder cannot be written (core/sandbox.py)."""
+        return sandbox.wrap(cmd, self.sessions.specs.get(caller) or {}, cwd=os.getcwd(), whoever=True)
+
     async def run_cmd(self, caller: str, ref: str, command: str, timeout: int = 120) -> dict:
         r = self.get(ref)
         host = self.host_of(r)
         self._may_touch(caller, r)
         await self._ask(caller, r, command)
-        if host["kind"] == "local":
-            code, out = await run(["bash", "-lc", command], min(timeout, 600))
+        if host["kind"] == "local":  # this computer: a read-only role's command cannot write its lab folder
+            code, out = await run(self._closed(caller, ["bash", "-lc", command]), min(timeout, 600))
         else:
             code, out = await run(ssh_base(host) + ["bash -lc " + shlex.quote(command)], min(timeout, 600))
         self._log(caller, r, "运行", command[:300] + ("" if code == 0 else f"（退出码 {code}）"))
@@ -496,7 +501,7 @@ class Resources:
         else:
             dest = dest or str(INBOX / f"{time.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}_{Path(src).name}")
             Path(dest).parent.mkdir(parents=True, exist_ok=True)
-            code, out = await run(scp_base(host) + ["-r", remote(host, src), dest], 1800)
+            code, out = await run(self._closed(caller, scp_base(host) + ["-r", remote(host, src), dest]), 1800)
         self._log(caller, r, "上传" if up else "下载", f"{src} → {dest}")
         if code != 0:
             return {"text": f"复制失败：{out.strip()[-500:]}"}

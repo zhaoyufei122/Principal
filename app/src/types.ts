@@ -43,6 +43,8 @@ export type Msg = {
   text: string;
   via?: string;
   label?: string | null;
+  mid?: boolean;                                              // a user row typed into a running turn (插话): core says so
+  queued?: boolean;                                           // a user row waiting for the running turn to end: core says so
   ts: number;
   turn_id?: string;
   duration_ms?: number;
@@ -173,3 +175,39 @@ export type Resource = {
   leases: Lease[]; queue: Lease[]; photo_ready: boolean; photo?: string;
   agent?: string | null; // a robot's keeper: the id of its lab
 };
+
+/** A role's running turn, in one format whatever its CLI (core/live.py): steps shaped like history rows. */
+export type Phase = "thinking" | "working" | "searching" | "delegating";
+export type Turn = {
+  turn_id: string;
+  started: number;
+  steps: Msg[];
+  activity: string | null;   // one line: what it is doing right now
+  phase: Phase | null;
+  external: boolean;         // a turn Principal did not send (you in its terminal, a scheduled task): only the line is live
+  done?: boolean;            // it ended; its steps stay on screen until the history that replaces them is loaded
+};
+
+/** One vendor's command-line tool, as core found it (core/health.py): `missing` are options Principal passes that
+ *  its help no longer lists. */
+/** Whether read-only roles run under the system sandbox on this machine (core/sandbox.py). */
+export type Sandbox = { ok: boolean; version: string; error: string };
+
+export type Cli = { vendor: string; name: string; installed: boolean; version: string; missing: string[]; error: string; ok: boolean };
+
+/** Something that waits for you besides approvals (core/attention.py). */
+export type Attention = {
+  id: string;
+  kind: "question" | "failed";
+  key: string;               // the role it concerns
+  who: string;               // "量化回测 · PI"
+  lab: string | null;
+  text: string;
+  options?: string[];        // question: what the role offers to pick from
+  task?: number;             // failed: a task a restart cut off
+  cut?: boolean;             // failed: a restart cut it off, nothing went wrong in it
+  ts: number;
+};
+
+/** A part of a conversation (core/sessions.py page()). */
+export type Page = { rows: Msg[]; more: boolean };

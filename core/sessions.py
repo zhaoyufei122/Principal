@@ -5,6 +5,7 @@ import inspect
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -16,12 +17,14 @@ from core.agents.kimi import upgrade as upgrade_kimi
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
 from core.history import busy_elsewhere, driven_by, native, native_path
+from core.live import LiveTurn
 
 log = logging.getLogger("sessions")
 
 SPECS_PATH = DATA / "sessions.json"
 TRANSCRIPTS = DATA / "transcripts"
 USAGE_DIR = DATA / "usage"
+OWED_PATH = DATA / "owed.json"  # the roles this run of core still owes a turn (SessionManager._owe)
 
 VIA_LABEL = {"telegram": "Telegram", "feishu": "飞书", "app": "APP"}
 INTERJECT = {"app", "telegram", "feishu"}  # messages from you go into a running turn; other roles' wait their turn
@@ -47,6 +50,7 @@ class Item:
     chain: tuple[str, ...] = ()  # sessions waiting (lab ask) on this turn, to refuse ask-back deadlocks
     notify: bool = False      # send this turn's reply to your chat app even though it did not come from there
     typed: str = ""           # an interjection: typed into the running turn (its id in the terminal), see Consoles.inject
+    task: int | None = None   # the lab task this message hands over (so a restart knows which task was cut off)
     ts: float = field(default_factory=time.time)
     future: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
@@ -88,6 +92,18 @@ class SessionManager:
         self.external_by: dict[str, str] = {} # terminal (you) | auto (a scheduled task in an always-on terminal)
         self.consoles = None                  # core.console.Consoles: always-on terminals, set in main
         self.checkpoints = None               # core.checkpoints.Checkpoints: what each turn changed, set in main
+        self.attention = None                 # core.attention.Attention: what waits for you, set in main
+        self.lives: dict[str, LiveTurn] = {}  # the turn each working role is in, as the APP draws it (core/live.py)
+        self._ops: dict[str, list[dict]] = {}  # changes to it not sent yet: streamed words go out together
+        self._flush: dict[str, asyncio.TimerHandle] = {}
+        self._own: dict[str, dict] = {}       # transcript file -> {"size", "rows"}: read once, then only what was added
+        # What the last run of core still owed when it ended (you quit the APP while roles worked, or it crashed):
+        # role -> {"since", "tasks", "asked"}. main hands it to Labs.reconcile, which tells you whose work was cut off.
+        self.cut_off: dict[str, dict] = read_json(OWED_PATH, {})
+        self.batches: dict[str, list[Item]] = {}  # the messages each running turn is answering
+        self._owed: dict[str, dict] = dict(self.cut_off)
+        self.stopping = False
+        self._hist_lock = threading.Lock()    # history is read in a thread; the parsers' caches are not thread-safe
         self._sigs: dict[str, tuple] = {}
         self._paths: dict[tuple, object] = {}
         self._turn_end: dict[str, float] = {}
@@ -185,6 +201,8 @@ class SessionManager:
         self.cancel(key)
         self.specs.pop(key, None)
         self._save()
+        if self.attention:
+            self.attention.forget(key)
 
     def busy(self, key: str) -> bool:
         return self.state.get(key) == "working" or bool(self.queues.get(key))
@@ -195,22 +213,42 @@ class SessionManager:
             self._save()
 
     # ---- turns ----
+    def _owe(self):
+        """Keep on disk which roles are owed a turn right now: the messages of a running turn and those waiting.
+        When core ends with some left, the file stays as it is, and the next run reads it (cut_off). So nothing is
+        written while stopping: the turns that shutdown itself ends are exactly the ones to remember."""
+        if self.stopping:
+            return
+        owed = {}
+        for key in {*self.queues, *self.batches}:
+            items = self.batches.get(key, []) + self.queues.get(key, [])
+            if items and key in self.specs:
+                owed[key] = {"since": min(it.ts for it in items), "tasks": [it.task for it in items if it.task is not None],
+                             "asked": all(bool(it.chain) for it in items)}  # only `lab ask`s: whoever asked is owed too
+        if owed != self._owed:
+            self._owed = owed
+            write_json(OWED_PATH, owed)
+
     def submit(self, key: str, text: str, via: str, label: str | None = None, *, priority: bool = False,
-               chain: tuple[str, ...] = (), notify: bool = False) -> asyncio.Future:
+               chain: tuple[str, ...] = (), notify: bool = False, task: int | None = None) -> asyncio.Future:
         if key not in self.specs:
             raise KeyError(key)
-        item = Item(text, via, label, chain=chain, notify=notify)
-        self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts,
-                           "session_id": self.specs[key]["session_id"]})
-        self.bus.publish("message", key=key, role="user", text=text, via=via, label=label)
+        item = Item(text, via, label, chain=chain, notify=notify, task=task)
         # you, while it works: straight into the running turn, as in the CLI (it answers at its next step)
-        if via in INTERJECT and self.state.get(key) == "working" and self.consoles \
-                and (qid := self.consoles.inject(key, item.as_prompt())):
-            item.typed = qid
+        if via in INTERJECT and self.state.get(key) == "working" and self.consoles:
+            item.typed = self.consoles.inject(key, item.as_prompt()) or ""
+        mid = {"mid": True} if item.typed else {}  # the row says it went into the turn (the APP marks it 插话)
+        self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts,
+                           "session_id": self.specs[key]["session_id"], **mid})
+        # what comes while a turn runs and does not go into it waits for the turn to end: the APP says so on the message
+        waits = {"queued": True} if not item.typed and self.state.get(key) == "working" else {}
+        self.bus.publish("message", key=key, role="user", text=text, via=via, label=label, **mid, **waits)
+        if item.typed:
             self.injected.setdefault(key, []).append(item)
             return item.future
         q = self.queues.setdefault(key, [])
         q.insert(0, item) if priority else q.append(item)  # your direct instructions jump the queue
+        self._owe()
         if key not in self.workers or self.workers[key].done():
             self.wake[key] = asyncio.Event()
             self.workers[key] = asyncio.create_task(self._worker(key))
@@ -222,7 +260,7 @@ class SessionManager:
             await self.wake[key].wait()
             self.wake[key].clear()
             while self.external.get(key):  # never write into a session while a terminal is mid-turn in it
-                self.bus.publish("agent_event", key=key, turn_id="", event={"type": "principal_wait_external"})
+                self.emit(key, {"type": "principal_wait_external"})
                 await asyncio.sleep(2)
             batch, self.queues[key] = self.queues.get(key, []), []
             if not batch:
@@ -230,6 +268,7 @@ class SessionManager:
             if any(it.typed for it in batch):  # interjections Claude Code is already running: follow those first
                 self.queues[key] = [it for it in batch if not it.typed] + self.queues[key]
                 batch = [it for it in batch if it.typed]
+            self.batches[key] = batch
             result = await self._run(key, batch, attach=all(it.typed for it in batch))
             if injected := self.injected.pop(key, []):
                 absorbed, carried = set(result.extra.get("absorbed") or ()), set(result.extra.get("carried") or ())
@@ -243,6 +282,8 @@ class SessionManager:
             for it in batch:
                 if not it.future.done():
                     it.future.set_result(result)
+            self.batches.pop(key, None)
+            self._owe()
             for hook in list(self.on_turn):
                 try:
                     r = hook(key, batch, result)
@@ -267,7 +308,7 @@ class SessionManager:
         turn_id = uuid.uuid4().hex[:12]
         chain = tuple(dict.fromkeys(k for it in batch for k in it.chain))
         self.running_chain[key] = chain
-        self._set_state(key, "working")
+        self._set_state(key, "working", turn_id)
         prompt = "\n\n".join(it.as_prompt() for it in batch) if attach else self._prompt(key, spec, batch)
         session_at_start = spec["session_id"]
         checkpoint = await self.checkpoints.begin(key) if self.checkpoints else None
@@ -276,6 +317,12 @@ class SessionManager:
                 result = TurnResult(False, "", error=f"暂不支持的厂商：{spec['provider']}")
             else:
                 result = await self._run_with_retry(key, spec, adapter, prompt, chain, turn_id, attach)
+        except FileNotFoundError as e:  # the CLI itself is gone: say that, not a Python error with a path in it
+            log.warning("turn failed for %s: %s", key, e)
+            from core.health import NAMES
+            exe = str(e.filename or "").rsplit("/", 1)[-1] or spec["provider"]
+            result = TurnResult(False, "", error=f"找不到 {exe} 命令：{NAMES.get(spec['provider'], spec['provider'])} 没有安装，"
+                                                 "或者被卸载了。装好并登录后再让它接着做，或者给这个岗位换一家。")
         except Exception as e:  # never let one bad turn kill the worker
             log.exception("turn failed for %s", key)
             result = TurnResult(False, "", error=f"{type(e).__name__}: {e}")
@@ -285,7 +332,8 @@ class SessionManager:
             self._set_state(key, "idle")
         if key in self.cancelled:
             self.cancelled.discard(key)
-            result = TurnResult(False, "", spec["session_id"], error="你叫停了这一轮。", extra={"cancelled": True})
+            result = TurnResult(False, "", spec["session_id"], extra={"cancelled": True},
+                                error="Principal 退出了，这一轮被打断。" if self.stopping else "你叫停了这一轮。")
         elif result.ok and session_at_start in (spec["session_id"], spec.get("session_aliases", {}).get(spec["session_id"])):
             # Some CLIs (Codex) only name the session after its first turn (a terminal's adopts the name mid-turn).
             if result.session_id and result.session_id != spec["session_id"]:
@@ -308,6 +356,8 @@ class SessionManager:
                            "session_id": spec["session_id"],
                            **{k: v for k, v in result.extra.items() if k in ("cost_usd", "duration_ms")}})
         self.bus.publish("message", key=key, role=role, text=text, turn_id=turn_id)
+        if self.attention:
+            self.attention.turn_ended(key, result)
         if result.usage:
             write_json(USAGE_DIR / f"{spec['provider']}.json", {"ts": time.time(), "info": result.usage})
             self.bus.publish("usage", provider=spec["provider"], info=result.usage)
@@ -316,7 +366,7 @@ class SessionManager:
     async def _run_with_retry(self, key, spec, adapter, prompt, chain, turn_id, attach=False) -> TurnResult:
         """Run a turn; on a network hiccup check the proxy and retry. A turn that never got going is sent again
         as is; one that was cut off midway gets "continue from where you stopped", so nothing is done twice."""
-        emit = lambda ev: self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev)
+        emit = lambda ev: self.emit(key, ev, turn_id)
         for attempt in range(len(RETRY_WAIT) + 1):
             # roles whose CLI runs in a terminal get the message typed into it (opened if needed); the rest run one
             # CLI call per turn
@@ -348,14 +398,61 @@ class SessionManager:
                         f"请检查代理（clash）是否正常，恢复后再发一次。\n原始错误：{(result.error or '')[:300]}")
         return result
 
-    def _set_state(self, key: str, state: str):
+    def _set_state(self, key: str, state: str, turn_id: str = ""):
         self.state[key] = state
+        self._end_live(key)
         if state == "working":
             self.turn_started[key] = time.time()
+            self.lives[key] = LiveTurn(turn_id, self.turn_started[key])
         else:
             self.turn_started.pop(key, None)
             self._turn_end[key] = time.time()
-        self.bus.publish("session_state", key=key, state=state, started=self.turn_started.get(key))
+        self.bus.publish("session_state", key=key, state=state, started=self.turn_started.get(key), turn_id=turn_id)
+
+    # ---- the running turn, for the APP (core/live.py) ----
+    def emit(self, key: str, ev: dict, turn_id: str = ""):
+        """One raw CLI event of the running turn: to the chat-app relay as it is, to the APP in one format."""
+        self.bus.publish("agent_event", key=key, turn_id=turn_id, event=ev)
+        live = self.lives.get(key)
+        if live is None:
+            if self.state.get(key) != "external":
+                return
+            live = self.lives[key] = LiveTurn(external=True)  # a turn Principal did not send: only its line is live
+        was = (live.activity, live.phase)
+        ops = live.feed(ev)
+        if not ops and was == (live.activity, live.phase):
+            return
+        pending = self._ops.setdefault(key, [])
+        for op in ops:
+            last = pending[-1] if pending else None
+            if last and last["op"] == op["op"] and last["i"] == op["i"]:
+                if op["op"] == "put":
+                    pending[-1] = op
+                else:
+                    last["text"] += op["text"]
+            else:
+                pending.append(op)
+        if key not in self._flush:
+            self._flush[key] = asyncio.get_running_loop().call_later(0.06, self._send_ops, key)
+
+    def _send_ops(self, key: str):
+        if (timer := self._flush.pop(key, None)) is not None:
+            timer.cancel()
+        ops, live = self._ops.pop(key, []), self.lives.get(key)
+        if live is not None:
+            self.bus.publish("turn", key=key, turn_id=live.turn_id, ops=ops, activity=live.activity, phase=live.phase)
+
+    def _end_live(self, key: str):
+        if key in self._flush or key in self._ops:
+            self._send_ops(key)
+        self.lives.pop(key, None)
+
+    def live(self) -> dict:
+        """Every running turn as far as it has got: what an APP that connects now draws at once. What was about to
+        be sent is sent first: it is in the steps already, and whoever reads this would otherwise get it twice."""
+        for key in list(self._ops):
+            self._send_ops(key)
+        return {key: live.snapshot() for key, live in self.lives.items()}
 
     # ---- sessions used outside Principal (the same session open in a terminal) ----
     async def watch_external(self):
@@ -389,6 +486,7 @@ class SessionManager:
         self.external_by.pop(key, None)
         if self.state.get(key) == "external":
             self.state[key] = "idle"
+            self._end_live(key)
             self.bus.publish("session_state", key=key, state="idle", started=None)
         self.bus.publish("history_changed", key=key)
 
@@ -420,7 +518,7 @@ class SessionManager:
                 sig = path.stat().st_mtime if path else None
             except OSError:
                 sig = None
-            if sig and self._sigs.get(key) not in (None, sig):
+            if sig and isinstance(prev := self._sigs.get(key), float) and prev != sig:
                 self.bus.publish("history_changed", key=key)
             self._sigs[key] = sig
             return
@@ -438,7 +536,8 @@ class SessionManager:
             return
         sig = (st.st_size, st.st_mtime)
         prev, self._sigs[key] = self._sigs.get(key), sig
-        changed = prev is not None and sig != prev
+        # what the branch above left (its terminal has just closed) is not a size to compare with: no change
+        changed = isinstance(prev, tuple) and sig != prev
         if changed and time.time() - self._turn_end.get(key, 0) < 5:  # the tail of our own turn
             return
         if changed:
@@ -464,6 +563,8 @@ class SessionManager:
             self.external[key] = busy
             self.external_by[key] = by
             self.state[key] = "external" if busy else "idle"
+            if not busy:
+                self._end_live(key)
             self.bus.publish("session_state", key=key, state=self.state[key], by=by, started=None)
             if not busy:
                 self.bus.publish("history_changed", key=key)
@@ -483,6 +584,7 @@ class SessionManager:
         return False
 
     async def shutdown(self):
+        self.stopping = True  # what is running now is cut off by this: owed.json keeps saying so (see _owe)
         for key in list(self.procs):
             self.cancel(key)
         for t in self.workers.values():
@@ -503,29 +605,74 @@ class SessionManager:
 
     def _own_rows(self, key: str, session_id: str | None) -> list[dict]:
         path = TRANSCRIPTS / f"{_safe(key)}.jsonl"
-        if not path.exists():
+        try:
+            size = path.stat().st_size
+        except OSError:
             return []
-        rows = [json.loads(r) for r in path.read_text(encoding="utf-8").splitlines() if r.strip()]
+        c = self._own.get(str(path))
+        if c is None or size < c["size"]:  # first read, or the file was replaced
+            c = self._own[str(path)] = {"size": 0, "rows": []}
+        if size > c["size"]:  # only what was added since (the secretary's grows to tens of MB)
+            with open(path, "rb") as f:
+                f.seek(c["size"])
+                chunk = f.read(size - c["size"])
+            cut = chunk.rfind(b"\n") + 1  # a line still being written waits for the next read
+            for line in chunk[:cut].decode("utf-8", "replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("role") == "system":  # notices written before the APP could show adopted history
+                    r["text"] = str(r.get("text", "")).replace("之前的对话留在原来的 CLI 里，这里从现在开始记录。", "上面是它之前的对话。")
+                c["rows"].append(r)
+            c["size"] += cut
+        rows = c["rows"]
         if session_id:
             # Codex names a session only after its first turn: its first prompt row has the placeholder id.
             ids = {session_id, self.specs.get(key, {}).get("session_aliases", {}).get(session_id)}
             rows = [r for r in rows if r.get("session_id") in ids]
-        for r in rows:  # notices written before the APP could show adopted history
-            if r.get("role") == "system":
-                r["text"] = r["text"].replace("之前的对话留在原来的 CLI 里，这里从现在开始记录。", "上面是它之前的对话。")
         return rows
 
-    def history(self, key: str, limit: int = 200, session_id: str | None = None) -> list[dict]:
+    def _all_rows(self, key: str, session_id: str | None) -> list[dict]:
         """The CLI's own file is the full record (it includes everything before Principal adopted the
         session). Principal's transcript adds what the CLI never saw: errors, stops, notices, queued messages."""
         spec = self.specs.get(key, {})
         sid = session_id or spec.get("session_id")
         own = self._own_rows(key, sid if (session_id or key != "secretary") else None)
+        # your messages still in the queue say so. (Not "later than the turn began": the CLI writes down the very
+        # message a turn is answering a moment after the turn began, and that one is not waiting for anything.)
+        waiting = {it.ts for it in self.queues.get(key, [])}
+        if waiting:
+            own = [{**r, "queued": True} if r.get("role") == "user" and r.get("ts") in waiting else r for r in own]
         full = native(spec.get("provider", ""), spec.get("cwd", ""), sid) if spec else None
         if full is None:
-            return own[-limit:]
+            return own
         last = full[-1]["ts"] if full else 0
         # what the CLI never wrote down: errors, stops, notices, and your messages still waiting in the queue
         extra = [r for r in own if r.get("role") in ("error", "cancelled", "system", "changes", "command", "sent")
-                 or (r.get("role") == "user" and r.get("ts", 0) > last + 1)]
-        return sorted(full + extra, key=lambda r: r.get("ts", 0))[-limit:]
+                 or (r.get("role") == "user" and (r.get("queued") or r.get("ts", 0) > last + 1))]
+        return sorted(full + extra, key=lambda r: r.get("ts", 0)) if extra else full
+
+    def page(self, key: str, limit: int = 120, session_id: str | None = None, before: float | None = None,
+             after: float | None = None) -> dict:
+        """A part of the history: the last `limit` rows, the `limit` rows before a time (scrolling up), or everything
+        from a time on (catching up after a turn). `more`: there are older rows than these. A page never starts in
+        the middle of rows with one timestamp (the steps of one message), so `before` its first row misses nothing."""
+        with self._hist_lock:
+            rows = self._all_rows(key, session_id)
+            if after is not None:
+                lo = next((i for i, r in enumerate(rows) if r.get("ts", 0) >= after), len(rows))
+                return {"rows": rows[lo:], "more": lo > 0}
+            if before is not None:
+                hi = next((i for i, r in enumerate(rows) if r.get("ts", 0) >= before), len(rows))
+                rows = rows[:hi]
+            lo = max(0, len(rows) - limit)
+            while 0 < lo < len(rows) and rows[lo - 1].get("ts") == rows[lo].get("ts"):
+                lo -= 1
+            return {"rows": rows[lo:], "more": lo > 0}
+
+    def history(self, key: str, limit: int = 200, session_id: str | None = None) -> list[dict]:
+        with self._hist_lock:
+            return self._all_rows(key, session_id)[-limit:]

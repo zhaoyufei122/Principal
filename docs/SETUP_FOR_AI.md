@@ -13,7 +13,7 @@
 - **不要用 sudo。** 安装全程不需要 sudo；真遇到要 sudo 的事，停下来把命令和原因告诉用户，让 TA 自己执行。
 - **不要碰密钥。** 飞书 App Secret、Telegram token、DeepSeek API key 由用户在 APP 的设置页里自己填。不要让用户把它们贴给你，也不要写进任何文件。
 - **不要改 Principal 的代码来"修"安装问题。** 装不上就把完整报错、你查到的原因和建议告诉用户。网络、代理、缺少系统工具这类环境问题可以帮着解决。
-- **不要提交或推送任何东西。** 这是作者的私有仓库，用户作为协作者有写权限，但不该往里推。用户想改代码，请 TA 新建分支，按 `CONTRIBUTING.md` 提 Pull Request。
+- **不要提交或推送任何东西。** 你是来安装的，不是来改代码的。用户想改代码，请 TA fork 后新建分支，按 `CONTRIBUTING.md` 提 Pull Request。
 - 每一步做完简短告诉用户结果；要用户亲自做的事（登录 AI 工具、填设置），说清楚在哪里点、填什么。
 
 ## 1. 检查环境
@@ -21,7 +21,7 @@
 ```bash
 uname -s                      # 必须是 Linux
 . /etc/os-release && echo "$PRETTY_NAME"   # 作者在 Ubuntu 24.04 上开发；其他发行版多半也行，没测过
-df -h ~ | tail -1             # 需要约 1.5 GB 空间（Electron、Node、Python 依赖）
+df -h ~ | tail -1             # 需要约 500 MB 空间（Electron、Python 依赖）
 echo "${XDG_CURRENT_DESKTOP:-没有桌面}"     # 要在桌面环境里运行
 ```
 
@@ -29,17 +29,16 @@ echo "${XDG_CURRENT_DESKTOP:-没有桌面}"     # 要在桌面环境里运行
 
 ## 2. 网络
 
-国内网络下载 Node、Electron 和 Python 包可能很慢或失败。
+国内网络下载 Electron 和 Python 包可能很慢或失败。安装不需要 Node：每个发布版自带构建好的界面。
 
 ```bash
 echo "https_proxy=${https_proxy:-未设置}"
-curl -sI --max-time 10 https://registry.npmjs.org | head -1
+curl -sI --max-time 10 https://github.com | head -1
 ```
 
 - 用户有代理：在同一个终端里 `export https_proxy=http://127.0.0.1:<端口> http_proxy=$https_proxy` 再继续。
-- 没有代理：用国内镜像，后面运行安装脚本时加上
-  `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ NODE_MIRROR=https://npmmirror.com/mirrors/node`，
-  npm 也可以临时用 `npm_config_registry=https://registry.npmmirror.com`。
+- 没有代理：用国内镜像，后面运行安装脚本时加上 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`。
+  从镜像下载的 Electron 同样按发布时记下的 sha256 核对，对不上不会使用。
 
 ## 3. uv（Python 环境工具）
 
@@ -72,13 +71,16 @@ for c in claude codex kimi agy; do printf '%-7s' $c; $c --version 2>/dev/null | 
 ./install.sh
 ```
 
-它会建 `.venv`、装 Python 依赖、没有合适的 Node 就下载到 `~/.local/opt`、装界面依赖并下载 Electron（约 100 MB）、构建界面、加到应用菜单。不需要 sudo。
+它会建 `.venv`、装 Python 依赖、下载 Electron（一个压缩包，约 120 MB）、放好这一版自带的界面（`app/prebuilt/` → `app/dist/`）、加到应用菜单。不需要 sudo，不需要 Node。
+
+只有界面源码和发布时不一样（用户改过 `app/src`，或者检出的不是发布版）时，它才改为在本机构建：需要 Node 22.12 以上，没有就下载到 `~/.local/opt`，再 `npm ci`、构建。这种情况下 `NODE_MIRROR=https://npmmirror.com/mirrors/node` 和 `npm_config_registry=https://registry.npmmirror.com` 可以换镜像。
 
 常见问题：
 
-- Electron 或 Node 下载失败：设代理，或者加第 2 步里的镜像变量重跑。
+- Electron 下载失败：设代理，或者加第 2 步里的镜像变量重跑。
+- 提示「下载到的 Electron 和发布时记下的不一样」：下载被截断或镜像给的不是原文件。换一个镜像，或者去掉 `ELECTRON_MIRROR` 用代理直接下。不要绕过这个检查。
 - `uv` 找不到：`export PATH="$HOME/.local/bin:$PATH"` 后重跑。
-- `npm ci` 失败：把报错给用户看；常见原因是网络，或者 `app/package-lock.json` 被改过（`git status` 看一下）。
+- `npm ci` 失败（只有在本机构建界面时才会遇到）：把报错给用户看；常见原因是网络，或者 `app/package-lock.json` 被改过（`git status` 看一下）。
 
 装完检查：
 
@@ -96,7 +98,7 @@ test -x app/node_modules/electron/dist/electron && echo "Electron OK"
 - **飞书 / Telegram**（可选）：想在手机上和秘书说话再配。飞书的步骤在 README 和设置页里都有。
 - **DeepSeek API key**（可选）。
 
-正常的样子：左栏是用户各家 AI 的额度；中间"总部"有秘书的卡片；右栏可以直接和秘书说话。让用户在右栏发一句"你好"试试。
+正常的样子：左栏是总部、秘书、"需要你"和各实验室；旁边"总部"最上面是秘书和一个输入框；右上角的小胶囊点开是各家 AI 的额度。让用户在那个输入框里发一句"你好"试试：发出去以后窗口会换成和秘书的对话，回答出现在那里。
 
 ## 7. 按用户的情况配置（可选）
 
@@ -108,11 +110,12 @@ test -x app/node_modules/electron/dist/electron && echo "Electron OK"
 
 - 后台日志：`data/logs/core.log`
 - 界面白屏或样式不对：`cd app && npm run build`，再重开 APP。
-- 左栏某家 AI 显示出错：多半是那个命令行工具没登录或登录过期，让用户重新登录。
+- 额度列表里（右上角的胶囊点开）某家读不到：多半是那个命令行工具没登录或登录过期，让用户重新登录。
+- 右上角手机图标带黄点：点开看"本机的 AI 工具"，是哪个命令行工具更新后少了 Principal 要用的参数；先更新 Principal。
 - 解决不了：把日志里相关的几行和你的判断告诉用户，让 TA 用 APP 左下角的反馈按钮报给作者（会自动带上版本和系统信息，不带对话内容）。
 
 ## 9. 以后更新
 
 作者发新版本时，APP 左下角会提示，点"更新并重启"即可。手动更新：`git pull && ./install.sh --update`。
 
-更新和克隆用的是用户的 GitHub 登录。仓库是私有的：用 SSH 地址克隆要先在 GitHub 上加好 SSH key；用 HTTPS 的话先装 GitHub CLI 并 `gh auth login`（GitHub 不接受用密码克隆）。
+仓库是公开的，用 HTTPS 地址克隆的不需要登录 GitHub。用 SSH 地址克隆的要先在 GitHub 上加好 SSH key，否则检查更新会报连不上；这时把地址换成 HTTPS 就行：`git remote set-url origin https://github.com/zhaoyufei122/Principal.git`。

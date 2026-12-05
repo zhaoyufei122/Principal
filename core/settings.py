@@ -6,7 +6,6 @@ default, Feishu and Telegram are simply off. Secrets never go back to the page; 
 
 import os
 import re
-import shutil
 from pathlib import Path
 
 from core.config import CONFIG_PATH, DATA, load_config, save_config
@@ -16,8 +15,8 @@ DEEPSEEK_KEY = DATA / "deepseek_key.txt"
 
 
 def installed(vendor: str) -> bool:
-    exe = CLIS.get(vendor)
-    return bool(exe and (shutil.which(exe) or (Path.home() / ".local/bin" / exe).exists()))
+    from core.health import find
+    return vendor in CLIS and bool(find(CLIS[vendor]))
 
 
 def default_secretary(cfg: dict) -> dict:

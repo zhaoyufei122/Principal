@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from core import sandbox
 from core.accounts import Accounts
 from core.approvals import Approvals
 from core.config import DATA
@@ -44,6 +45,8 @@ class Ctx:
     updates: Updates
     resources: object = None  # core.resources.Resources
     shells: object = None     # core.shells.Shells: your own terminal on a robot
+    attention: object = None  # core.attention.Attention: what waits for you
+    health: object = None     # core.health.Health: whether each vendor's CLI still takes what Principal passes
 
 
 class ApprovalIn(BaseModel):
@@ -57,6 +60,11 @@ class ApprovalIn(BaseModel):
 
 class Decision(BaseModel):
     ok: bool
+
+
+class AttentionIn(BaseModel):
+    action: str        # answer | retry | dismiss
+    text: str = ""     # answer: your words
 
 
 class SendIn(BaseModel):
@@ -190,6 +198,7 @@ class LabCmd(BaseModel):
     lines: int = 60
     check: str = ""     # lab assign --check: what the result must satisfy
     heavy: bool = False # lab res use --heavy: training that fills the machine
+    options: list[str] = []  # lab report --option: what you may pick from
     path: str = ""      # lab res get / put
     dest: str = ""
 
@@ -229,6 +238,11 @@ def create_app(ctx: Ctx) -> FastAPI:
                              "by": ctx.sessions.external_by.get(k), "console": ctx.consoles.info(k)}
                          for k, v in ctx.sessions.specs.items()},
             "approvals": ctx.approvals.listing(),
+            "attention": ctx.attention.listing() if ctx.attention else [],
+            "live": ctx.sessions.live(),  # the turns running now, as far as they have got (core/live.py)
+            "clis": ctx.health.state if ctx.health else [],
+            "sandbox": sandbox.check(),  # whether read-only roles run under the system sandbox here (core/sandbox.py)
+            "seq": ctx.bus.seq, "boot": ctx.bus.boot,  # events after this one are news to whoever reads this
         }
 
     # ---- resources: the company's equipment (core/resources.py) ----
@@ -312,6 +326,30 @@ def create_app(ctx: Ctx) -> FastAPI:
             raise HTTPException(404, "no such pending approval")
         return {"ok": True}
 
+    # ---- what waits for you besides approvals: questions, failed turns (core/attention.py) ----
+    @app.post("/api/attention/{aid}", dependencies=[Depends(auth)])
+    async def attention_act(aid: str, body: AttentionIn):
+        A = ctx.attention
+        try:
+            if body.action == "answer":
+                A.answer(aid, body.text)
+            elif body.action == "retry":
+                item = A.get(aid)
+                if item and item.get("task") is not None and item.get("lab"):
+                    A.dismiss(aid)
+                    ctx.labs.resend(item["lab"], item["task"])
+                else:
+                    A.retry(aid)
+            elif body.action == "dismiss":
+                A.dismiss(aid)
+            else:
+                raise HTTPException(400, "没有这个操作")
+        except KeyError:
+            raise HTTPException(404, "这件事已经处理过了")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
     # ---- to your chat app (bin/lab send / send-photo / send-file) ----
     @app.post("/api/channels/send", dependencies=[Depends(auth)])
     async def channel_send(body: SendIn):
@@ -347,6 +385,8 @@ def create_app(ctx: Ctx) -> FastAPI:
             raise HTTPException(400, "空消息")
         if parse_key(key):
             ctx.labs.user_message(key, text)  # intervention: top priority, PI is told
+            if ctx.attention:
+                ctx.attention.told(key)       # writing to it yourself answers what it asked you
         else:
             ctx.sessions.submit(key, text, via="app")
         return {"queued": True}
@@ -468,9 +508,11 @@ def create_app(ctx: Ctx) -> FastAPI:
         await ctx.shells.attach(rid, sock)
 
     @app.get("/api/sessions/{key}/history", dependencies=[Depends(auth)])
-    async def history(key: str, limit: int = 200, session_id: str | None = None):
+    async def history(key: str, limit: int = 120, session_id: str | None = None, before: float | None = None,
+                      after: float | None = None):
+        """A page of the conversation: the newest rows, those before a time, or all from a time on."""
         session_or_404(key)
-        return ctx.sessions.history(key, limit, session_id)
+        return await asyncio.to_thread(ctx.sessions.page, key, max(1, min(limit, 2000)), session_id, before, after)
 
     # ---- labs ----
     @app.get("/api/providers", dependencies=[Depends(auth)])
@@ -593,7 +635,7 @@ def create_app(ctx: Ctx) -> FastAPI:
         if cmd == "tell":
             return L.tell(c, body.target, body.text)
         if cmd == "report":
-            return L.report(c, body.text)
+            return L.report(c, body.text, body.options)
         if cmd == "run":
             return await ctx.runs.start(c, body.text, body.cwd, body.name)
         if cmd == "runs":
@@ -630,9 +672,18 @@ def create_app(ctx: Ctx) -> FastAPI:
             await sock.close(code=4401)
             return
         await sock.accept()
-        q = ctx.bus.subscribe()
+        q = ctx.bus.subscribe(private=False)
+        # An APP that was away for a moment gets what it missed; one that was away too long, or knew another run
+        # of core, is told to load everything again.
+        since, missed = sock.query_params.get("since", ""), None
+        if sock.query_params.get("boot") == ctx.bus.boot and since.isdigit():
+            missed = ctx.bus.since(int(since))
+        hello = {"type": "hello", "boot": ctx.bus.boot, "seq": ctx.bus.seq, "resync": missed is None}
 
         async def pump():
+            await sock.send_json(hello)
+            for event in missed or []:
+                await sock.send_json(event)
             while True:
                 await sock.send_json(await q.get())
 

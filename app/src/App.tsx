@@ -1,249 +1,203 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { api, connectEvents, initApi } from "./api";
-import { ChatPanel, type ChatHandle, type Target } from "./components/ChatPanel";
+/** The window: the aurora, and on it two glass panels. The rail on the left (people and places), and beside it
+ *  one panel that shows either a place (headquarters, one lab) or one conversation, never both: opening someone's
+ *  conversation takes the place of the page, and its head leads back. Along the top, on the window itself and on
+ *  no panel, the strip that moves the window and holds its buttons. Data lives in store.ts; this file arranges. */
+import { useEffect, useRef, useState } from "react";
+import logo from "./assets/logo.png";
+import { ChatPanel, type ChatHandle } from "./components/ChatPanel";
 import { HQ } from "./components/HQ";
 import { AdoptModal, LabView } from "./components/Labs";
-import { DeviceTerminal } from "./components/Robots";
-import { SwitchModal, type Brain } from "./components/ui";
-import { Sidebar } from "./components/Sidebar";
-import { Splash } from "./components/Splash";
-import { SettingsModal } from "./components/Settings";
-import { TooltipLayer } from "./components/Tooltip";
 import { NewPersonModal } from "./components/NewPerson";
-import { tenure } from "./util";
-import { UpdateModal, VersionBar } from "./components/Update";
-import { Divider, usePanes } from "./panes";
-import { initialState, reducer } from "./store";
-import { useTheme } from "./theme";
+import { DeviceTerminal } from "./components/Robots";
+import { SettingsModal } from "./components/Settings";
+import { Finder, Sidebar } from "./components/Sidebar";
+import { Splash } from "./components/Splash";
+import { TooltipLayer } from "./components/Tooltip";
+import { Crumb, WinBar } from "./components/TopBar";
+import { SwitchModal, type Brain } from "./components/ui";
+import { UpdateModal } from "./components/Update";
 import { WindowControls } from "./components/WindowControls";
-import type { CoreInfo, Msg, UpdateInfo } from "./types";
+import { api } from "./api";
+import { Divider, usePanes } from "./panes";
+import { act, getState, labOfKey, SECRETARY, startStore, useStore } from "./store";
+import { useTheme } from "./theme";
+import { tenure } from "./util";
+import "./shell.css";
 
-const SECRETARY = "secretary";
-const labOfKey = (key: string) => (key.startsWith("lab:") ? key.split(":")[1] : null);
+/** The tray icon with an amber dot: drawn here, because only the page can draw. */
+function trayIcon(): Promise<string | undefined> {
+  return new Promise((done) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 64;
+      const g = c.getContext("2d");
+      if (!g) return done(undefined);
+      g.drawImage(img, 4, 4, 56, 56);
+      g.fillStyle = "#f6b84c"; g.strokeStyle = "#1a1205"; g.lineWidth = 3;
+      g.beginPath(); g.arc(49, 15, 12, 0, Math.PI * 2); g.fill(); g.stroke();
+      done(c.toDataURL("image/png"));
+    };
+    img.onerror = () => done(undefined);
+    img.src = logo;
+  });
+}
+
+/** The tray and the desktop follow what waits for you; a new item is announced once. */
+function useAttentionBridge() {
+  const approvals = useStore((s) => s.approvals);
+  const attention = useStore((s) => s.attention);
+  const synced = useStore((s) => s.synced);
+  const known = useRef<Set<string> | null>(null);
+  const icon = useRef<string>();
+  useEffect(() => {
+    if (!synced) return;  // nothing is known yet: an empty list now would make everything look new a moment later
+    const label = (key: string) => getState().sessions[key]?.label ?? "有人";
+    const items = [
+      ...approvals.map((a) => ({ id: `a${a.id}`, title: `${label(a.info.session_key)} 想执行一条命令`, body: a.info.command.slice(0, 160) })),
+      ...attention.map((a) => ({ id: `t${a.id}`, title: a.kind === "failed" ? `${a.who} 出错了` : `${a.who} 请示你`, body: a.text.slice(0, 160) })),
+    ];
+    const first = known.current === null;  // what was already waiting when the APP opened is not news
+    const fresh = first ? undefined : items.find((i) => !known.current!.has(i.id));
+    known.current = new Set(items.map((i) => i.id));
+    const send = (ic?: string) => window.principal.attention?.({ count: items.length, icon: ic, notice: fresh && { title: fresh.title, body: fresh.body } });
+    if (items.length && !icon.current) trayIcon().then((ic) => { icon.current = ic; send(ic); });
+    else send(icon.current);
+  }, [approvals, attention, synced]);
+}
+
+const RAIL = "principal.rail.hidden";
 
 export default function App() {
-  const [info, setInfo] = useState<CoreInfo | null>(null);
-  const [s, dispatch] = useReducer(reducer, initialState);
+  const info = useStore((s) => s.info);
+  const view = useStore((s) => s.view);
+  const pane = useStore((s) => s.pane);
+  const target = useStore((s) => s.target);
+  const labs = useStore((s) => s.labs);
+  const catalog = useStore((s) => s.catalog);
+  const resources = useStore((s) => s.resources);
+  const update = useStore((s) => s.update);
+  const session = useStore((s) => s.sessions[s.target]);
+  const hasTarget = useStore((s) => !Object.keys(s.sessions).length || !!s.sessions[s.target]);
   const [theme, setTheme] = useTheme();
-  const [view, setView] = useState<string>("hq");         // "hq" or a lab id
-  const [target, setTarget] = useState<string>(SECRETARY); // whose conversation the right column shows
-  const [viewing, setViewing] = useState<string | null>(null); // an old session of the target
-  const [oldMessages, setOldMessages] = useState<Msg[]>([]);
   const [adopting, setAdopting] = useState(false);
   const [switching, setSwitching] = useState<Brain | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [replacing, setReplacing] = useState<string | null>(null); // a role getting a new person (session)
-  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
-  const [limit, setLimit] = useState(300); // history rows fetched
-  const [exchanges, setExchanges] = useState(10); // conversation rounds shown; "加载更早" adds 10
-  const [reloadTick, setReloadTick] = useState(0); // bump to refetch the shown conversation
-  const targetRef = useRef(target);
-  targetRef.current = target;
-  const viewRef = useRef(view);
-  viewRef.current = view;
-  const tasksTimer = useRef<ReturnType<typeof setTimeout>>();
+  const [creating, setCreating] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [railHidden, setRailHidden] = useState(() => { try { return localStorage.getItem(RAIL) === "1"; } catch { return false; } });
   const chat = useRef<ChatHandle>(null);
-  const lastAccountsRefresh = useRef(0);
+  const scroll = useRef<HTMLDivElement>(null);
   const panes = usePanes();
 
-  useEffect(() => { initApi().then(setInfo).catch((e) => setInfo({ error: String(e) })); }, []);
+  useEffect(() => startStore(), []);
+  useAttentionBridge();
+  const ok = !!info && !("error" in info);
   // a fresh install opens the settings as a welcome
-  useEffect(() => {
-    if (info && !("error" in info)) {
-      api.settings().then((v) => v.first_run && setSettingsOpen(true)).catch(() => {});
-      api.update().then(setUpdate).catch(() => {});
-    }
-  }, [info]);
+  useEffect(() => { if (ok) api.settings().then((v) => v.first_run && setSettingsOpen(true)).catch(() => {}); }, [ok]);
 
   // the startup animation plays at least once through, then fades out over the app
   const [minDone, setMinDone] = useState(false);
   const [splashGone, setSplashGone] = useState(false);
   useEffect(() => { const t = setTimeout(() => setMinDone(true), 1700); return () => clearTimeout(t); }, []);
-  const ready = minDone && !!info && !("error" in info);
+  const ready = minDone && ok;
   useEffect(() => {
     if (!ready) return;
     const t = setTimeout(() => setSplashGone(true), 360);
     return () => clearTimeout(t);
   }, [ready]);
 
-  const refreshAccounts = useCallback(async (force = false) => {
-    lastAccountsRefresh.current = Date.now();
-    dispatch({ type: "refreshing", value: true });
-    try { dispatch({ type: "accounts", accounts: await api.refreshAccounts(force) }); }
-    catch { /* keep last numbers */ }
-    finally { dispatch({ type: "refreshing", value: false }); }
-  }, []);
-
-  const syncState = useCallback(() => api.state().then((data) => dispatch({ type: "state", data })).catch(() => {}), []);
-
-  useEffect(() => {
-    if (!info || "error" in info) return;
-    const resync = async () => {
-      try {
-        await syncState();
-        dispatch({ type: "labs", labs: await api.labs() });
-        api.resources().then((r) => dispatch({ type: "resources", resources: r.resources })).catch(() => {});
-        dispatch({ type: "catalog", catalog: await api.providers() });
-        dispatch({ type: "accounts", accounts: await api.accounts() });
-      } catch { /* core restarting; the socket will retry */ }
-    };
-    const stop = connectEvents(
-      (event) => {
-        dispatch({ type: "event", event });
-        if (event.type === "labs") syncState(); // a role was added or removed: its session spec is new
-        if (event.type === "history_changed" && event.key === targetRef.current) setReloadTick((n) => n + 1);
-        if (event.type === "update") setUpdate(event.info);
-        // the task board says what open tasks wait for; that moves with the roles' state and approvals
-        if ((event.type === "session_state" || event.type === "approval") && viewRef.current !== "hq") {
-          clearTimeout(tasksTimer.current);
-          const lab = viewRef.current;
-          tasksTimer.current = setTimeout(() => api.labTasks(lab).then((tasks) => dispatch({ type: "labTasks", lab, tasks })).catch(() => {}), 400);
-        }
-        if (event.type === "catalog") api.providers().then((catalog) => dispatch({ type: "catalog", catalog })).catch(() => {});
-        // a finished turn may have run tools: refetch so they show up folded in the history
-        if (event.type === "session_state" && event.state === "idle" && event.key === targetRef.current) {
-          setReloadTick((n) => n + 1);
-        }
-        // quota moves after every turn; refresh at most once a minute
-        if (event.type === "session_state" && event.state === "idle" && Date.now() - lastAccountsRefresh.current > 60_000) {
-          refreshAccounts();
-        }
-      },
-      () => { dispatch({ type: "live", value: true }); resync(); },
-      () => dispatch({ type: "live", value: false }),
-    );
-    const poll = setInterval(syncState, 15_000);
-    return () => { stop(); clearInterval(poll); };
-  }, [info, refreshAccounts, syncState]);
-
-  // history of the conversation shown on the right (current session, or an old one being read)
-  const currentSession = s.sessions[target]?.session_id;
-  useEffect(() => { setLimit(300); setExchanges(10); }, [target, viewing]);
-  useEffect(() => {
-    if (!info || "error" in info) return;
-    if (viewing) {
-      api.history(target, viewing, limit).then(setOldMessages).catch(() => setOldMessages([]));
-    } else {
-      api.history(target, target === SECRETARY ? undefined : currentSession, limit)
-        .then((rows) => dispatch({ type: "history", key: target, rows })).catch(() => {});
-    }
-  }, [info, target, viewing, currentSession, limit, reloadTick]);
-
-  // an open lab's feed and task board
-  useEffect(() => {
-    if (!info || "error" in info || view === "hq") return;
-    api.labTranscript(view).then((rows) => dispatch({ type: "labRows", lab: view, rows })).catch(() => {});
-    api.labTasks(view).then((tasks) => dispatch({ type: "labTasks", lab: view, tasks })).catch(() => {});
-    api.labRuns(view).then((runs) => dispatch({ type: "labRuns", lab: view, runs })).catch(() => {});
-  }, [info, view]);
-
-  // a lab that was removed elsewhere
-  useEffect(() => {
-    if (view !== "hq" && s.labs.length && !s.labs.some((l) => l.id === view)) setView("hq");
-  }, [s.labs, view]);
-
-  const targets: Target[] = useMemo(() => [
-    { key: SECRETARY, label: "秘书", group: "总部" },
-    ...s.labs.flatMap((l) => l.roles.map((r) => ({ key: r.key, label: `${l.name} · ${r.title}`, group: l.name }))),
-  ], [s.labs]);
-
-  const pickTarget = (key: string) => {
-    setTarget(key);
-    setViewing(null);
-    const lab = labOfKey(key);
-    if (lab) setView(lab);
+  const toNeed = () => {
+    act.home();
+    setTimeout(() => document.getElementById("need")?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
   };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setFinding(true); }
+    };
+    window.addEventListener("keydown", onKey);
+    const off = window.principal.onShow?.((what) => what === "need" && toNeed());
+    return () => { window.removeEventListener("keydown", onKey); off?.(); };
+  }, []);
+  const hideRail = (v: boolean) => { setRailHidden(v); try { localStorage.setItem(RAIL, v ? "1" : "0"); } catch { /* ignore */ } };
 
-  const coreError = info && "error" in info ? info.error : undefined;
+  // a lab or a role that was removed elsewhere
+  useEffect(() => { if (view !== "hq" && labs.length && !labs.some((l) => l.id === view)) act.home(); }, [labs, view]);
+  useEffect(() => { if (!hasTarget) { act.pick(SECRETARY, false); if (getState().pane === "chat") act.home(); } }, [hasTarget]);
+  useEffect(() => { scroll.current?.scrollTo({ top: 0 }); }, [view, pane]);
 
-  const lab = s.labs.find((l) => l.id === view);
-  const targetLab = labOfKey(target);
-  const targetRole = targetLab ? target.split(":")[2] : null;
-  const roleObj = s.labs.find((l) => l.id === targetLab)?.roles.find((r) => r.id === targetRole);
-  const robotLab = s.labs.find((l) => l.id === targetLab && l.kind === "robot");
-  const robot = robotLab ? s.resources.find((r) => r.id === robotLab.robot) : undefined;
-
-  // only the last few rounds are on screen; everything else is one click away
-  // while a turn runs, the CLI file already holds part of it: show that part only once, in the live block
-  const turn = s.turns[target];
-  const raw = viewing ? oldMessages : s.messages[target] ?? [];
-  const started = turn?.started ?? (s.sessions[target]?.state === "working" ? s.sessions[target]?.turn_started : null);
-  const all = !viewing && started ? raw.filter((m) => m.role === "user" || m.ts < started - 1) : raw;
-  const userAt = all.flatMap((m, i) => (m.role === "user" ? [i] : []));
-  const cut = userAt.length > exchanges ? userAt[userAt.length - exchanges] : 0;
-  const shown = { rows: all.slice(cut), more: cut > 0 || all.length >= limit, enoughLoaded: userAt.length > exchanges + 10 || all.length < limit };
+  const lab = labs.find((l) => l.id === view);
+  const targetLab = labOfKey(target), targetRole = targetLab ? target.split(":")[2] : null;
+  const roleObj = labs.find((l) => l.id === targetLab)?.roles.find((r) => r.id === targetRole);
+  const robotLab = labs.find((l) => l.id === targetLab && l.kind === "robot");
+  const robot = robotLab ? resources.find((r) => r.id === robotLab.robot) : undefined;
+  const replacingSession = useStore((s) => (replacing ? s.sessions[replacing] : undefined));
+  const cols = { ["--left" as string]: `${panes.left}px` };
+  // a line written at headquarters: once it is sent, her conversation opens, where the answer comes
+  const sayToSecretary = async (text: string) => { await act.send(SECRETARY, text, []); act.pick(SECRETARY); };
 
   // one Splash element throughout (same position in the tree), so it fades out instead of restarting
   return (
     <>
-    {ready && (
-    <div className="flex h-screen bg-bg text-ink">
-      <div style={{ width: panes.widths.left }} className="flex min-h-0 shrink-0 flex-col">
-        <Sidebar accounts={s.accounts} refreshing={s.refreshing} onRefresh={() => refreshAccounts(true)} theme={theme} setTheme={setTheme}
-                 onSettings={() => setSettingsOpen(true)}
-                 footer={<VersionBar info={update} onOpen={() => setUpdateOpen(true)} />} />
-      </div>
-      <Divider onDrag={panes.dragLeft} onEnd={panes.commit} onReset={panes.resetLeft} />
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="drag absolute inset-x-0 top-0 z-10 h-6" /> {/* the strip above the page moves the window */}
-        {lab ? (
-          <LabView lab={lab} catalog={s.catalog} target={target} activity={s.activity} resources={s.resources}
-                   rows={s.labRows[lab.id] ?? []} tasks={s.labTasks[lab.id] ?? []} runs={s.labRuns[lab.id] ?? []}
-                   onBack={() => setView("hq")} onSelect={pickTarget}
-                   onDeviceTerminal={() => { const k = `lab:${lab.id}:pi`; pickTarget(k); chat.current?.show("dev", k); }} />
-        ) : (
-          <HQ sessions={s.sessions} messages={s.messages} activity={s.activity} approvals={s.approvals}
-              channels={s.channels} live={s.live} phase={s.phase} turnEnd={s.turnEnd} resources={s.resources} labs={s.labs} catalog={s.catalog} target={target}
-              onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
-              onOpenLab={(id) => { setView(id); pickTarget(`lab:${id}:pi`); }}
-              onSelect={pickTarget}
-              onReorder={(ids) => dispatch({ type: "labs", labs: [...ids.map((id) => s.labs.find((l) => l.id === id)!).filter(Boolean),
-                                                                ...s.labs.filter((l) => !ids.includes(l.id))] })} />
-        )}
-      </div>
-      <Divider onDrag={panes.dragRight} onEnd={panes.commit} onReset={panes.resetRight} />
-      <div style={{ width: panes.widths.right }} className="flex min-h-0 shrink-0 flex-col">
-        <ChatPanel ref={chat} sessionKey={target} session={s.sessions[target]} catalog={s.catalog} targets={targets}
-                   messages={shown.rows}
-                   activity={s.activity[target] ?? null} approvals={s.approvals} viewing={viewing}
-                   live={s.turns[target]?.steps}
-                   onTarget={pickTarget} onView={setViewing}
-                   onRotate={() => setReplacing(target)}
-                   onAdopt={targetLab && targetRole ? () => setAdopting(true) : undefined}
-                   onLoadMore={shown.more ? () => {
-                     setExchanges((n) => n + 10);
-                     if (!shown.enoughLoaded) setLimit((n) => n + 300);
-                   } : undefined}
-                   onSend={async (t, att) => { await api.send(target, t, att); }}
-                   onCancel={() => api.cancel(target).catch(() => {})}
-                   onPatch={(b) => api.patch(target, b).catch(() => {})}
-                   onSwitch={setSwitching}
-                   onDecide={(id, ok) => api.decide(id, ok).catch(() => {})}
-                   device={robot && <DeviceTerminal r={robot} all={s.resources} />} />
-      </div>
-      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
-      {replacing && s.sessions[replacing] && (
-        <NewPersonModal sessionKey={replacing} n={tenure(s.sessions[replacing]).n} onClose={() => setReplacing(null)}
-                        who={replacing === SECRETARY ? "秘书" : s.sessions[replacing].label ?? replacing} />
+      {ready && (
+        <>
+          <div className="aurora" aria-hidden="true"><i className="a1" /><i className="a2" /><i className="a3" /><i className="a4" /></div>
+          <div id="app" className={railHidden ? "no-rail" : undefined} style={cols}>
+            {!railHidden && (
+              <>
+                <nav className="col" id="rail">
+                  <Sidebar theme={theme} setTheme={setTheme} onSettings={() => setSettingsOpen(true)} onUpdate={() => setUpdateOpen(true)}
+                           onNewLab={() => { act.home(); setCreating(true); }} onHide={() => hideRail(true)} onNeed={toNeed}
+                           onFind={() => setFinding(true)} />
+                </nav>
+                <Divider onDrag={panes.drag} onEnd={panes.commit} onReset={panes.reset} />
+              </>
+            )}
+            <WinBar railHidden={railHidden} onShowRail={() => hideRail(false)} />
+            <main className={`col main on-${pane}`} id="main">
+              {pane === "page" && (
+                <>
+                  <Crumb />
+                  <div className="scroll" id="cscroll" ref={scroll}>
+                    <div className="page view-in" key={lab ? lab.id : "hq"}>
+                      {lab ? <LabView labId={lab.id} onDeviceTerminal={() => { const k = `lab:${lab.id}:pi`; act.pick(k); chat.current?.show("dev", k); }} />
+                           : <HQ creating={creating} setCreating={setCreating} onSay={sayToSecretary} />}
+                    </div>
+                  </div>
+                </>
+              )}
+              {/* always there, so that what you were writing to someone is kept while you look at a page */}
+              <ChatPanel ref={chat} shown={pane === "chat"} onRotate={() => setReplacing(target)}
+                         onAdopt={targetLab && targetRole ? () => setAdopting(true) : undefined}
+                         onSwitch={setSwitching}
+                         device={robot && <DeviceTerminal r={robot} all={resources} />} />
+            </main>
+          </div>
+          {finding && <Finder onClose={() => setFinding(false)} />}
+          {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+          {replacing && replacingSession && (
+            <NewPersonModal sessionKey={replacing} n={tenure(replacingSession).n} onClose={() => setReplacing(null)}
+                            who={replacing === SECRETARY ? "秘书" : replacingSession.label ?? replacing} />
+          )}
+          {updateOpen && <UpdateModal info={update} onChecked={act.setUpdate} onClose={() => setUpdateOpen(false)} />}
+          {adopting && targetLab && roleObj && <AdoptModal lab={targetLab} role={roleObj} onClose={() => setAdopting(false)} />}
+          {switching && session && (
+            <SwitchModal who={target === SECRETARY ? "秘书" : roleObj?.title ?? "这个岗位"} catalog={catalog} to={switching}
+                         from={{ provider: session.provider, model: session.model, effort: session.effort }}
+                         onClose={() => setSwitching(null)}
+                         onConfirm={async (handoff) => {
+                           await api.switchVendor(target, { ...switching, handoff }).catch(() => {});
+                           setSwitching(null);
+                           act.syncSessions();
+                         }} />
+          )}
+        </>
       )}
-      {updateOpen && <UpdateModal info={update} onChecked={setUpdate} onClose={() => setUpdateOpen(false)} />}
-      {adopting && targetLab && roleObj && <AdoptModal lab={targetLab} role={roleObj} onClose={() => setAdopting(false)} />}
-      {switching && s.sessions[target] && (
-        <SwitchModal who={target === SECRETARY ? "秘书" : roleObj?.title ?? "这个岗位"} catalog={s.catalog} to={switching}
-                     from={{ provider: s.sessions[target].provider, model: s.sessions[target].model, effort: s.sessions[target].effort }}
-                     onClose={() => setSwitching(null)}
-                     onConfirm={async (handoff) => {
-                       await api.switchVendor(target, { ...switching, handoff }).catch(() => {});
-                       setSwitching(null);
-                       syncState();
-                     }} />
-      )}
-    </div>
-    )}
-    <TooltipLayer />
-    {!splashGone && <Splash leaving={ready} error={coreError} />}
-    <WindowControls />
+      <TooltipLayer />
+      {!splashGone && <Splash leaving={ready} error={info && "error" in info ? info.error : undefined} />}
+      {!ready && <WindowControls />}
     </>
   );
 }

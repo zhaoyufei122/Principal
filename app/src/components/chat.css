@@ -1,0 +1,247 @@
+/* What the conversation column (components/ChatPanel.tsx) needs beyond src/j.css.
+   This file is loaded before j.css (src/main.tsx imports App first), so a rule here that changes one of j.css's is
+   written under #convo and wins by weight, not by order. What floats above the window (menus, the picture viewer)
+   is drawn in <body>, outside the column: a glass column is the containing block of its position:fixed children
+   and would clip them. Those rules carry a c- name. */
+#convo { display: contents; }
+
+/* ---------- head: the way back, who it is, and the tabs, in one line ---------- */
+#convo .r-head { gap: 4px; padding: 0 10px 0 12px; }
+#convo .r-back { display: inline-flex; align-items: center; gap: 5px; height: 30px; min-width: 0; max-width: 34%; padding: 0 9px 0 7px; border-radius: 9px; font-size: 13px; color: var(--t3); white-space: nowrap; transition: background .15s, color .15s; }
+#convo .r-back:hover { background: var(--hover); color: var(--t1); }
+#convo .r-back svg.i { width: 15px; height: 15px; }
+#convo .r-back span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#convo .r-sep { margin-right: 4px; color: var(--t3); opacity: .55; }
+#convo .r-who { flex: 0 1 auto; margin-left: 0; }
+#convo .r-who b { min-width: 0; }
+#convo .r-who b > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#convo .r-who b svg.i { flex-shrink: 0; }
+#convo .r-head .rtabs { flex-shrink: 0; margin-right: 4px; }
+#convo .viewing { display: flex; align-items: center; gap: 10px; width: calc(100% - 56px); max-width: var(--chatw); margin: 0 auto 10px; padding: 7px 12px; border-radius: 11px; background: var(--field); font-size: 12.5px; color: var(--t2); flex-shrink: 0; }
+#convo .viewing button { margin-left: auto; color: rgb(var(--acc)); white-space: nowrap; }
+#convo .viewing button:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---------- thread ---------- */
+/* The conversation runs down the middle of its panel, as wide as text reads well (--chatw), the box you write in
+   under it at the same width; the terminal takes the whole panel. */
+/* what scrolls up under the head fades out there, instead of being cut by a line that is not drawn */
+#convo .thread { padding: 14px 20px 18px; scrollbar-gutter: stable both-edges;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px); mask-image: linear-gradient(to bottom, transparent, #000 16px); }
+#convo .thread-in { max-width: var(--chatw); margin: 0 auto; }
+#convo .dock { padding: 6px max(28px, calc((100% - var(--chatw)) / 2)) 12px; }
+/* A long history costs nothing off screen: all but the newest dozen items are skipped by the browser until they
+   scroll into view, at the height they had when last drawn. */
+#convo .thread-in > .msg { contain-intrinsic-size: auto 96px; }
+#convo .thread-in > .msg:nth-last-child(n+13) { content-visibility: auto; }
+#convo .thread-empty { margin-top: 64px; text-align: center; font-size: 13px; line-height: 1.8; color: var(--t3); animation: fade .3s .35s both; }
+#convo .thread-empty.late { animation-delay: .7s; }  /* still reading a long conversation: said only if it takes a moment */
+#convo .earlier:disabled { cursor: default; opacity: .6; }
+#convo .thread .need { margin-top: 18px; }
+#convo .need .appr { padding: 14px 16px 10px; border-radius: 16px; }
+#convo .need .ask { padding: 14px 16px; border-radius: 16px; }
+/* a question's card is laid out for the wide middle column: here the question takes the line, its answers the next */
+#convo .need .ask .qq { flex: 1 1 calc(100% - 44px); cursor: default; }  /* already in its conversation: nothing to open */
+#convo .need .appr-h { cursor: default; }
+#convo .need .ask .quick { flex-shrink: 1; justify-content: flex-start; margin-left: 44px; }
+#convo .tolatest-w { position: relative; height: 0; flex-shrink: 0; z-index: 2; }
+#convo .tolatest { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); height: 28px; padding: 0 12px 0 9px; border-radius: 14px; background: var(--pop); color: var(--t2); font-size: 12px;
+  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; box-shadow: 0 0 0 1px var(--ln), 0 12px 26px -12px rgba(0,0,0,.55); animation: fade .2s both; }
+#convo .tolatest:hover { color: var(--t1); }
+#convo .tolatest svg.i { width: 13px; height: 13px; }
+
+/* what you said, and what another role said to this one */
+#convo .bubble { overflow-wrap: anywhere; }
+#convo .msg.peer .bubble { background: none; box-shadow: inset 0 0 0 1px var(--ln); color: var(--t2); }
+#convo .atts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 6px; max-width: 86%; }
+#convo .atts.start { justify-content: flex-start; margin-top: 6px; }
+#convo .att-img { display: block; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--ln); cursor: zoom-in; }
+#convo .att-img:hover { box-shadow: 0 0 0 1.5px rgb(var(--acc) / .55); }
+#convo .att-img img { display: block; height: 128px; max-width: 220px; object-fit: cover; }
+#convo .att-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--ln); font-size: 12px; color: var(--t2); }
+#convo .att-file svg.i { width: 14px; height: 14px; }
+
+/* what the role said */
+#convo .ptext { position: relative; overflow-wrap: anywhere; }
+#convo .ptext::before { content: ""; position: absolute; left: -35px; top: 0; width: 35px; height: 28px; }  /* the way over to the copy button */
+#convo .ptext pre code { color: var(--t1); }
+#convo .copy { width: 24px; height: 24px; border-radius: 7px; }
+#convo .copy svg.i { width: 13px; height: 13px; }
+#convo .copy.ok { color: rgb(var(--acc)); }
+#convo .ptext > .copy { position: absolute; left: -31px; top: 2px; opacity: 0; transition: opacity .15s, background .15s, color .15s; }
+#convo .ptext:hover > .copy, #convo .ptext > .copy:focus-visible { opacity: 1; }
+#convo .codewrap { position: relative; }
+#convo .codewrap > .copy { position: absolute; right: 6px; top: 6px; opacity: 0; background: var(--pop); box-shadow: 0 0 0 1px var(--ln); transition: opacity .15s; }
+#convo .codewrap:hover > .copy { opacity: 1; }
+
+/* said just now: it comes in from its first line to its last, as if being written (--rvd: how long, by its length) */
+@property --rv { syntax: "<percentage>"; inherits: false; initial-value: 100%; }
+@keyframes reveal { from { --rv: -16%; } to { --rv: 100%; } }
+#convo .ptext.in { animation: reveal var(--rvd, .6s) linear both;
+  -webkit-mask-image: linear-gradient(to bottom, #000 var(--rv), transparent calc(var(--rv) + 16%)); mask-image: linear-gradient(to bottom, #000 var(--rv), transparent calc(var(--rv) + 16%)); }
+
+/* its steps. j.css's .run (a lab's long job) and lab.css's .run + .run reach a running step's line: undone here */
+#convo .tg { margin: 8px 0; }
+#convo .tg-h { align-items: baseline; text-align: left; }   /* a long summary wraps under itself, not centred */
+#convo .tg-b { padding: 2px 0 2px 1px; }
+/* while it works: a box of a few lines in which the steps roll by, the newest at the bottom; what has rolled out
+   fades at the top (.over: only once something has) */
+#convo .tg.live:not(.x) .tg-b { max-height: 186px; overflow-y: auto; scroll-behavior: smooth; padding: 9px 14px 9px 11px; border-radius: 14px;
+  background: var(--card); box-shadow: inset 0 0 0 1px rgb(var(--acc) / .16); animation: fade .25s both; }
+#convo .tg.live:not(.x) .tg-b::-webkit-scrollbar { display: none; }
+#convo .tg.live:not(.x) .tg-b.over { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 30px); mask-image: linear-gradient(to bottom, transparent, #000 30px); }
+
+/* one step: what kind (the icon), the verb, what it acted on; code in the code face, a description in the text's */
+#convo .tl { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 25px; padding: 0; border-top: 0; font-size: 13px; line-height: 1.5; cursor: pointer; }
+#convo .tl .b { width: 16px; height: 16px; display: grid; place-items: center; flex-shrink: 0; color: var(--t3); transition: color .15s; }
+#convo .tl .b svg.i { width: 14px; height: 14px; }
+#convo .tl.run .b { color: rgb(var(--acc)); animation: blink 1s ease-in-out infinite; }
+#convo .tl .c { display: flex; align-items: baseline; gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; font-family: var(--sans); color: var(--t2); }
+#convo .tl .c b { flex-shrink: 0; font-weight: 500; color: var(--t1); }
+#convo .tl .a { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 12px var(--mono); transition: color .15s; }
+#convo .tl .a.p { font: inherit; }
+#convo .tl:hover .a:not(.shim) { color: var(--t1); }
+#convo .tl:hover .b { color: var(--t2); }
+#convo .tl .ml { margin-left: auto; padding-left: 6px; flex-shrink: 0; white-space: nowrap; font-size: 11.5px; color: var(--t3); }
+#convo .tl.bad .b, #convo .tl.bad .ml, #convo .to.bad { color: rgb(var(--red)); }
+#convo .to { gap: 9px; padding-left: 1px; font-size: 12px; line-height: 1.75; }
+#convo .to .o1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+#convo .to .more { flex-shrink: 0; white-space: nowrap; }
+#convo .tg-more { display: block; padding: 0 0 4px 24px; font-size: 12px; color: var(--t3); }
+#convo .tg-more:hover { color: var(--t1); }
+#convo .tdetail { display: grid; gap: 6px; margin: 3px 0 8px 24px; animation: fade .2s both; }
+#convo .tdetail pre { margin: 0; max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 8px 11px; border-radius: 10px; background: var(--card); color: var(--t1); font: 11.5px/1.6 var(--mono); }
+#convo .tdetail pre.out { max-height: 260px; background: none; box-shadow: inset 0 0 0 1px var(--ln); color: var(--t2); }
+#convo .tdetail pre.bad { background: rgb(var(--red) / .06); box-shadow: inset 0 0 0 1px rgb(var(--red) / .3); color: var(--t1); }
+#convo .tdetail pre.diff { padding: 8px 0; max-height: 300px; }
+#convo .tdetail pre.diff span { display: block; padding: 0 11px; min-height: 1.6em; }
+#convo .tdetail pre.diff .add { background: rgb(34 197 94 / .14); }
+#convo .tdetail pre.diff .del { background: rgb(var(--red) / .13); color: var(--t2); }
+#convo .tdetail .muted { font-size: 12px; }
+
+/* what it thought, where that can be read: two lines, all of it on a click; while it is being written, its last lines */
+#convo .tk { display: flex; align-items: flex-start; gap: 8px; min-width: 0; margin: 2px 0 3px; cursor: pointer; }
+#convo .tk.in { animation: rise .3s var(--ease) both; }
+#convo .tk .b { width: 16px; flex-shrink: 0; text-align: center; font: 12px/22px var(--glyph); color: var(--t3); }
+#convo .tk.run .b { color: rgb(var(--acc)); animation: blink 1s ease-in-out infinite; }
+#convo .tk-t { min-width: 0; font-size: 12.5px; line-height: 22px; color: var(--t3); white-space: pre-wrap; overflow-wrap: anywhere; transition: color .15s;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#convo .tk:hover .tk-t { color: var(--t2); }
+#convo .tk.x .tk-t { display: block; max-height: 330px; overflow-y: auto; color: var(--t2); }
+#convo .tk.run .tk-t { display: flex; flex-direction: column-reverse; max-height: 66px; }
+
+/* what its turn changed in the lab's files */
+#convo .ckpt { min-width: 0; }
+#convo .lone { padding-left: 35px; }   /* after a stop or an error: under no reply, in line with one */
+#convo .ckpt > button { flex-shrink: 0; white-space: nowrap; }
+#convo .ckpt .done { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#convo .ckpt .files { flex: 1 1 0; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+#convo .ckpt .files:hover { color: var(--t1); }
+#convo .pm { font: 11.5px var(--mono); white-space: nowrap; flex-shrink: 0; color: var(--t3); }
+#convo .pm b { font-weight: 400; color: var(--t2); }
+#convo .ckfiles { display: grid; gap: 3px; margin: 3px 0 8px 19px; font-size: 12px; color: var(--t3); animation: fade .2s both; }
+#convo .ckfiles .cf { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px; }
+#convo .ckfiles .st { width: 28px; flex-shrink: 0; }
+#convo .ckfiles .pa { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); color: var(--t2); }
+#convo .ckfiles .cf.gone .pa { text-decoration: line-through; color: var(--t3); }
+#convo .ckfiles .cf > button { flex-shrink: 0; color: var(--t3); text-decoration: underline; text-decoration-color: var(--ln); text-underline-offset: 3px; opacity: 0; transition: opacity .15s; }
+#convo .ckfiles .cf:hover > button, #convo .ckfiles .cf > button:focus-visible { opacity: 1; }
+#convo .ckfiles .cf > button:hover { color: var(--t1); }
+#convo .ckfiles .cf > em { flex-shrink: 0; font-style: normal; }
+
+/* what it sent to your phone, a command you ran, a turn that failed */
+#convo .sentp { margin: 8px 0; }
+#convo .sentbox { display: inline-block; max-width: 100%; padding: 8px 14px; border-radius: 6px 18px 18px 18px; background: var(--card); box-shadow: inset 0 0 0 1px var(--ln); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+#convo .cmdrow { margin-top: 16px; }
+#convo .cmdrow .cl { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; font: 12.5px var(--mono); color: var(--t3); }
+#convo .cmdrow .cl i { font-style: normal; color: rgb(var(--acc)); }
+#convo .cmdrow .cl b { font-weight: 500; color: var(--t2); }
+#convo .cmdrow .cbox { padding: 10px 14px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--ln); font-size: 13px; line-height: 1.6; overflow-x: auto; }
+#convo .errbox { margin: 10px 0 0 35px; padding: 10px 14px; border-radius: 12px; background: rgb(var(--red) / .08); box-shadow: inset 0 0 0 1px rgb(var(--red) / .28); font-size: 13px; }
+#convo .errbox b { display: block; margin-bottom: 3px; }
+#convo .errbox pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12px/1.6 var(--mono); color: var(--t2); }
+
+/* ---------- the box you write in ---------- */
+#convo .dock { container-type: inline-size; }
+#convo .composer { align-items: flex-end; flex-wrap: wrap; }
+#convo .composer.ro { opacity: .55; }
+#convo .composer textarea { flex: 1 1 0; min-width: 0; height: 40px; max-height: 180px; display: block; padding: 9px 6px; border: 0; outline: 0; resize: none; background: none;
+  font: inherit; font-size: 14px; line-height: 22px; color: inherit; overflow-y: auto; }
+#convo .composer textarea::placeholder { color: var(--t3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#convo .composer > .ib { margin-bottom: 6px; }
+#convo .composer > .ib:disabled, #convo .composer > .model:disabled { opacity: .45; cursor: default; }
+#convo .composer > .model { margin-bottom: 4px; flex-shrink: 0; }
+#convo .composer > .send { margin-bottom: 2px; }
+#convo .composer > .send:disabled { cursor: default; }
+#convo .composer > .send.stop, html:not(.light) #convo .composer > .send.stop { background: var(--t1); color: var(--base); }
+#convo .composer > .ib.stop { color: var(--t2); }
+/* a text too long for the one line beside the buttons gets the whole width, and the buttons move under it */
+#convo .composer.multi { border-radius: 22px; padding: 4px 6px 5px 8px; }
+#convo .composer.multi textarea { order: -1; flex-basis: 100%; }
+#convo .composer.multi > .model { margin-right: auto; }
+#convo .composer .atts-row { order: -2; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 2px; }
+#convo .pchip { position: relative; display: flex; align-items: center; height: 56px; border-radius: 12px; overflow: hidden; background: var(--card-h); box-shadow: inset 0 0 0 1px var(--ln); }
+#convo .pchip.bad { box-shadow: inset 0 0 0 1.5px rgb(var(--red) / .55); }
+#convo .pchip img { display: block; width: 56px; height: 56px; object-fit: cover; }
+#convo .pchip img.up { opacity: .45; }
+#convo .pchip .nm { display: flex; align-items: center; gap: 6px; max-width: 190px; padding: 0 12px 0 10px; font-size: 12px; color: var(--t2); }
+#convo .pchip .nm span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#convo .pchip .nm small { flex-shrink: 0; font-size: 11px; color: var(--t3); }
+#convo .pchip.bad .nm small { color: rgb(var(--red)); }
+#convo .pchip .st { position: absolute; inset: 0; display: grid; place-items: center; font-size: 10.5px; color: var(--t1); }
+#convo .pchip .rm { position: absolute; right: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; display: none; place-items: center; background: rgba(8,6,16,.7); color: #fff; }
+#convo .pchip:hover .rm, #convo .pchip .rm:focus-visible { display: grid; }
+#convo .pchip .rm svg.i { width: 11px; height: 11px; }
+@container (max-width: 400px) { #convo .composer:not(.multi) .model .eff { display: none; } }
+@container (max-width: 340px) { #convo .composer:not(.multi) .model .mn { display: none; } }
+
+/* solid under its tint: it lies over the thread's text, and must read as well where the glass blur is not drawn */
+#convo .menu.slash { max-height: 288px; overflow-y: auto; background: linear-gradient(var(--pop), var(--pop)), var(--base);
+  left: max(28px, calc((100% - var(--chatw)) / 2)); right: max(28px, calc((100% - var(--chatw)) / 2)); }  /* as wide as the box it belongs to */
+#convo .menu.slash button.on { background: var(--hover); }
+#convo .menu.slash button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--t3); }
+#convo .menu.slash button > small { margin-left: auto; flex-shrink: 0; }
+
+#convo .status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#convo .status .meta, #convo .status .keys { flex-shrink: 0; }
+#convo .status .bad { color: rgb(var(--red)); }
+#convo .dropzone { pointer-events: none; font-size: 13px; font-weight: 500; -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px); animation: fade .15s both; }
+#convo .dropzone > span { padding: 9px 18px; border-radius: 14px; background: var(--pop); box-shadow: 0 0 0 1px rgb(var(--acc) / .35), 0 14px 34px -14px rgba(0,0,0,.5); }
+
+/* ---------- terminal: the real one, in the same frame ---------- */
+#convo .termneed { flex-shrink: 0; max-height: 45%; overflow-y: auto; }
+#convo .termneed .need { margin-bottom: 10px; }
+#convo .term.real { background: #111318; cursor: default; }   /* the colour xterm paints (Terminal.tsx): no seam around it */
+#convo .term-bar > span:not(.sw) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#convo .term-hint > span:not(.kb) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#convo .term-hint > svg.i, #convo .term-hint .kb { flex-shrink: 0; }
+#convo .term-bar > b { white-space: nowrap; flex-shrink: 0; }
+#convo .term-bar .sw { flex-shrink: 0; white-space: nowrap; }
+#convo .toggle { flex-shrink: 0; cursor: pointer; transition: background .2s; }
+#convo .toggle::after { transition: right .2s var(--ease); }
+#convo .toggle.off { background: rgba(255,255,255,.16); }
+#convo .toggle.off::after { right: 13px; }
+#convo .term-x { flex: 1; min-height: 0; position: relative; padding: 0 6px 8px 10px; cursor: text; }
+#convo .term-pill { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border-radius: 14px; white-space: nowrap;
+  background: rgba(38,36,52,.94); color: #d4d4da; font: 12px var(--sans); box-shadow: 0 0 0 1px rgba(255,255,255,.08); pointer-events: none; }
+#convo .term-pill .dot { animation: blink 1s ease-in-out infinite; }
+#convo .term-card { flex: 1; min-height: 0; overflow-y: auto; display: grid; place-items: center; padding: 20px; text-align: center; color: #8d8aa3; font: 13px/1.8 var(--sans); }
+#convo .term-card > div { max-width: 340px; }
+#convo .term-card b { display: block; margin-bottom: 4px; font-size: 14px; color: #d4d4da; }
+#convo .term-card b.yours { color: rgb(246 184 76); }
+#convo .term-card p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#convo .term-card .btn { margin-top: 12px; color: #d4d4da; background: rgba(255,255,255,.08); }
+#convo .term-card .btn:hover { background: rgba(255,255,255,.14); }
+#convo .term-card .btn:disabled { opacity: .5; cursor: default; }
+
+/* ---------- drawn in <body> ---------- */
+.c-menu, .c-lightbox { -webkit-app-region: no-drag; }
+.menu.c-menu button.on { background: var(--sel); }
+.menu.c-menu .mrow > span:not(.sub2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu.c-menu .sub2 { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap; }
+.menu.c-menu .sub2 svg.i { width: 14px; height: 14px; color: rgb(var(--acc)); }
+.menu.c-menu .effs { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 10px 6px; }
+.menu.c-menu .effs button { width: auto; flex-direction: row; align-items: center; height: 26px; padding: 0 11px; border-radius: 13px; background: var(--field); box-shadow: inset 0 0 0 1px var(--ln); font-size: 12.5px; color: var(--t2); }
+.menu.c-menu .effs button:hover { background: var(--card-h); color: var(--t1); }
+.menu.c-menu .effs button.on { background: rgb(var(--acc) / .2); box-shadow: none; color: rgb(var(--acc)); }
+.c-lightbox { position: fixed; inset: 0; z-index: 85; display: grid; place-items: center; padding: 32px; background: rgba(5,4,10,.74); cursor: zoom-out; animation: fade .2s both; }
+.c-lightbox img { max-width: 100%; max-height: 100%; border-radius: 14px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.7); }

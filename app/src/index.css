@@ -2,54 +2,47 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Light and dark are separate, hand-picked palettes (RGB channels for Tailwind alpha). */
+/* The look is src/j.css (glass columns over an aurora). These are the same colours for the Tailwind classes the
+   older components use: RGB channels, and an opacity of their own for the surfaces that are glass (-a). */
 :root {
-  --bg: 246 245 242;
-  --panel: 255 255 255;
-  --sunken: 241 240 236;
-  --line: 229 226 219;
-  --ink: 29 32 39;
-  --ink2: 84 90 102;
-  --muted: 138 144 156;
-  --accent: 59 130 246;
-  --accent-soft: 221 233 253;
-  --human: 245 158 11;      /* amber: anything about you */
-  --human-soft: 254 244 222;
-  --serious: 236 131 90;
-  --critical: 208 59 59;
-  --good: 12 163 12;
-  color-scheme: light;
+  --bg: 246 246 250;
+  --panel: 255 255 255;   --panel-a: .62;
+  --sunken: 30 20 80;     --sunken-a: .05;
+  --line: 30 20 80;       --line-a: .1;
+  --popc: 255 255 255;
+  --ink: 22 20 40;
+  --ink2: 76 74 98;
+  --muted: 108 106 130;
+  --accent: 109 76 230;
+  --accent-soft: 233 228 252;
+  --human: 236 150 30;      /* amber: anything about you */
+  --human-soft: 253 242 220;
+  --serious: 222 120 60;
+  --critical: 210 50 50;
+  --good: 22 150 80;
 }
 
 .dark {
-  --bg: 13 15 18;
-  --panel: 21 24 29;
-  --sunken: 28 32 39;
-  --line: 40 45 54;
-  --ink: 236 238 242;
-  --ink2: 172 179 191;
-  --muted: 115 123 137;
-  --accent: 96 156 255;
-  --accent-soft: 30 45 72;
-  --human: 245 158 11;
-  --human-soft: 52 38 14;
+  --bg: 11 10 18;
+  --panel: 255 255 255;   --panel-a: .045;
+  --sunken: 255 255 255;  --sunken-a: .065;
+  --line: 255 255 255;    --line-a: .09;
+  --popc: 26 23 40;
+  --ink: 239 238 247;
+  --ink2: 189 186 208;
+  --muted: 156 153 178;
+  --accent: 172 158 255;
+  --accent-soft: 45 40 78;
+  --human: 246 184 76;
+  --human-soft: 58 44 18;
   --serious: 236 131 90;
-  --critical: 224 82 82;
-  --good: 34 177 34;
-  color-scheme: dark;
+  --critical: 248 113 113;
+  --good: 74 200 130;
 }
 
-html, body, #root { height: 100%; }
-body {
-  margin: 0;
-  background: rgb(var(--bg));
-  color: rgb(var(--ink));
-  font-family: theme("fontFamily.sans");
-  -webkit-font-smoothing: antialiased;
-}
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: rgb(var(--line)); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb { background: rgb(var(--line) / .16); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 select { appearance: auto; }
@@ -67,14 +60,14 @@ select { appearance: auto; }
 .md h1 { font-size: 1.15em; } .md h2 { font-size: 1.08em; } .md h3, .md h4 { font-size: 1em; }
 .md strong { font-weight: 600; }
 .md a { color: rgb(var(--accent)); text-decoration: underline; text-underline-offset: 2px; }
-.md code { font-family: theme("fontFamily.mono"); font-size: 0.88em; background: rgb(var(--sunken)); padding: 0.1em 0.35em; border-radius: 5px; }
-.md pre { background: rgb(var(--sunken)); border: 1px solid rgb(var(--line)); border-radius: 10px; padding: 0.7em 0.9em; overflow-x: auto; margin: 0.6em 0; }
+.md code { font-family: theme("fontFamily.mono"); font-size: 0.88em; background: rgb(var(--sunken) / var(--sunken-a)); padding: 0.1em 0.35em; border-radius: 5px; }
+.md pre { background: rgb(var(--sunken) / var(--sunken-a)); border: 1px solid rgb(var(--line) / var(--line-a)); border-radius: 10px; padding: 0.7em 0.9em; overflow-x: auto; margin: 0.6em 0; }
 .md pre code { background: none; padding: 0; font-size: 0.84em; line-height: 1.55; }
-.md blockquote { border-left: 3px solid rgb(var(--line)); padding-left: 0.8em; color: rgb(var(--ink2)); margin: 0.6em 0; }
+.md blockquote { border-left: 3px solid rgb(var(--line) / var(--line-a)); padding-left: 0.8em; color: rgb(var(--ink2)); margin: 0.6em 0; }
 .md table { border-collapse: collapse; margin: 0.6em 0; font-size: 0.92em; display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid rgb(var(--line)); padding: 0.3em 0.6em; text-align: left; }
-.md th { background: rgb(var(--sunken)); font-weight: 600; }
-.md hr { border: 0; border-top: 1px solid rgb(var(--line)); margin: 0.9em 0; }
+.md th, .md td { border: 1px solid rgb(var(--line) / var(--line-a)); padding: 0.3em 0.6em; text-align: left; }
+.md th { background: rgb(var(--sunken) / var(--sunken-a)); font-weight: 600; }
+.md hr { border: 0; border-top: 1px solid rgb(var(--line) / var(--line-a)); margin: 0.9em 0; }
 
 /* while dragging a column divider */
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }

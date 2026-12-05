@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p` in tests: one turn in Claude Code's stream-json, and its session file under $HOME.
+
+What the turn does comes from the prompt's last line:
+    … fail      -> the turn ends in an error          slow N (anywhere) -> N seconds between steps (default 0.05)
+    … lab <…>   -> runs that `lab` command as its tool call
+    … run: <…>  -> runs that shell command as its tool call (what a model does with its Bash tool)
+    … demo      -> a longer turn to look at: thinking, three tools, an answer with a table and code
+    anything else: thinks, runs `echo`, answers "收到：<prompt's last line>"
+A turn can also be written out beforehand, whatever the prompt says (for pictures of the APP on made-up data):
+$HOME/.claude/fake-turns/<session id>.json = {"think", "steps": [{"run": "<shell>", "say"} | {"tool", "input",
+"result"}], "answer", "slow"}; its `run` steps are really run in the working folder, an `Edit` step of a file that
+is there is really made, and the file is used once.
+
+Without -p, in a terminal, it stands in for the interactive Claude Code that Principal keeps open for a role
+(core/console.py): a prompt box (❯), the hooks named in --settings (SessionStart, UserPromptSubmit, PreToolUse,
+Stop), the same session file; a message typed while a turn runs is queued and handed to the model in that turn,
+and Esc stops the turn.
+"""
+import datetime, json, os, re, subprocess, sys, time, uuid
+from pathlib import Path
+
+args = sys.argv[1:]
+if "--version" in args:
+    print(os.environ.get("FAKE_CLAUDE_VERSION", "9.9.9") + " (fake Claude Code)"); sys.exit(0)
+if "--help" in args:  # the options Principal passes; FAKE_CLAUDE_DROPS names ones a pretended update took away
+    drops = os.environ.get("FAKE_CLAUDE_DROPS", "").split()
+    print("Usage: claude [options] [prompt]\n\nOptions:")
+    for o in ("--print", "--output-format", "--input-format", "--verbose", "--include-partial-messages", "--model",
+              "--effort", "--permission-mode", "--settings", "--add-dir", "--resume", "--session-id",
+              "--no-session-persistence"):
+        if o not in drops:
+            print(f"  {o} <value>")
+    sys.exit(0)
+def arg(name):
+    return args[args.index(name) + 1] if name in args else None
+sid = arg("--session-id") or arg("--resume") or str(uuid.uuid4())
+def command(last, n):   # the turn's tool call, from the prompt's last line
+    if m := re.search(r"\brun: (.+)$", last):
+        return m.group(1)
+    return m.group(0) if (m := re.search(r"\blab .+$", last)) else f"echo {n} 个字"
+
+
+def stop_reason(content):   # as on Claude Code's assistant lines: Principal reads from it whether a turn has ended
+    kinds = {c.get("type") for c in content}
+    return "tool_use" if "tool_use" in kinds else "end_turn" if "text" in kinds else None
+def interactive():
+    import select, termios, tty
+    path = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()) / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    def row(line):
+        if line["type"] == "assistant":
+            line["message"]["stop_reason"] = stop_reason(line["message"]["content"])
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"timestamp": now(), "sessionId": sid, **line}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    try:
+        settings = json.load(open(arg("--settings")))
+    except Exception:
+        settings = {}
+    def hook(event, **more):
+        data = {"hook_event_name": event, "session_id": sid, "transcript_path": str(path), "cwd": os.getcwd(), **more}
+        for group in (settings.get("hooks") or {}).get(event, []):
+            if group.get("matcher") and not re.fullmatch(group["matcher"], more.get("tool_name") or ""):
+                continue
+            for h in group.get("hooks", []):
+                try:
+                    subprocess.run(h["command"], shell=True, input=json.dumps(data), capture_output=True, text=True, timeout=20)
+                except Exception:
+                    pass
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    tty.setraw(fd)
+    show = lambda text: os.write(1, text.replace("\n", "\r\n").encode())
+    box = [""]   # what is typed in the prompt box
+    def typed(wait):
+        """Read the keyboard for up to `wait` seconds (None: until something is sent); the messages sent with Enter.
+        One sent while a turn runs (wait is a number) is queued, and reported at once, as Claude Code does."""
+        sent, end = [], None if wait is None else time.time() + wait
+        while True:
+            left = None if end is None else max(0, end - time.time())
+            if not select.select([fd], [], [], left)[0]:
+                return sent
+            data = os.read(fd, 4096)
+            if data == b"\x1b" and end is not None:   # Esc alone, during a turn
+                raise InterruptedError
+            for ch in data.decode(errors="replace"):
+                if ch == "\r":
+                    text, box[0] = box[0].strip(), ""
+                    show("\n")
+                    if text:
+                        sent.append(text)
+                        if end is not None:
+                            hook("UserPromptSubmit", prompt=text)
+                            row({"type": "queue-operation", "operation": "enqueue", "content": text})
+                elif ch == "\x03" or ch == "\x04":
+                    raise KeyboardInterrupt
+                elif ch == "\x7f":
+                    if box[0]:
+                        box[0] = box[0][:-1]
+                        show("\b \b")
+                elif ch == "\n" or ch >= " ":
+                    box[0] += ch
+                    show(ch)
+            if sent and end is None:
+                return sent
+    card = os.path.join(os.path.expanduser("~/.claude/sessions"), f"{os.getpid()}.json")
+    def status(s):   # as Claude Code: each interactive process says which session it has open, and how it is doing
+        os.makedirs(os.path.dirname(card), exist_ok=True)
+        with open(card, "w") as f:
+            json.dump({"pid": os.getpid(), "sessionId": sid, "kind": "interactive", "status": s}, f)
+    try:
+        status("idle")
+        show("\n" * os.get_terminal_size().lines)   # like Claude Code, the prompt box sits at the bottom of the screen
+        show(f" ✻ Claude Code（替身）· {arg('--model') or ''}\n   {os.getcwd()}\n")
+        hook("SessionStart", source="resume" if "--resume" in args else "startup")
+        while True:
+            show("\n❯ " + box[0])
+            for text in typed(None):
+              try:
+                t0 = time.time()
+                pause = float(m.group(1)) if (m := re.search(r"slow (\d+(?:\.\d+)?)", text)) else 0.05
+                status("busy")
+                hook("UserPromptSubmit", prompt=text)
+                row({"type": "user", "message": {"role": "user", "content": text}})
+                show("\n● 先看一下要做什么。\n")
+                row({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "先看一下要做什么。"}]}})
+                later = typed(pause)   # what you type while it works is queued for the model
+                last = text.strip().splitlines()[-1]
+                cmd = command(last, len(text))
+                tid = "toolu_" + uuid.uuid4().hex[:10]
+                hook("PreToolUse", tool_name="Bash", tool_input={"command": cmd, "description": "按要求运行"}, tool_use_id=tid)
+                row({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd, "description": "按要求运行"}}]}})
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                row({"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": tid, "content": (r.stdout + r.stderr).strip(), "is_error": r.returncode != 0}]}})
+                show(f"● Bash({cmd})\n  ⎿ {(r.stdout + r.stderr).strip()[:200]}\n")
+                later += typed(pause)
+                for q in later:   # handed to the model within this turn: written down as an attachment, not as a user line
+                    row({"type": "queue-operation", "operation": "remove", "content": q, "reason": "absorbed_mid_turn"})
+                    row({"type": "attachment", "attachment": {"type": "queued_command", "prompt": q, "commandMode": "prompt",
+                                                              "origin": {"kind": "human"}, "humanTurn": True}})
+                answer = "收到：" + "；".join([last] + [q.strip().splitlines()[-1] for q in later])
+                row({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}})
+                show(f"\n● {answer}\n")
+                row({"type": "system", "subtype": "turn_duration", "durationMs": int((time.time() - t0) * 1000)})
+                status("idle")
+                hook("Stop", last_assistant_message=answer)
+              except InterruptedError:   # no Stop hook follows an interrupt; the session file says it
+                status("idle")
+                row({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}})
+                show("  ⎿ Interrupted · What should Claude do instead?\n")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        try: os.unlink(card)
+        except OSError: pass
+
+
+if "-p" not in args and "--print" not in args and sys.stdin.isatty():
+    interactive()
+    sys.exit(0)
+prompt = sys.stdin.read()
+last = prompt.strip().splitlines()[-1] if prompt.strip() else ""
+pause = float(m.group(1)) if (m := re.search(r"slow (\d+(?:\.\d+)?)", prompt)) else 0.05  # (anywhere: a task's text is not last)
+path = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()) / f"{sid}.jsonl"
+path.parent.mkdir(parents=True, exist_ok=True)
+# as Claude Code: an id cannot be started twice, and only a session that exists can be resumed
+if "--session-id" in args and path.exists() and path.stat().st_size:
+    print(json.dumps({"type": "result", "is_error": True, "result": f"Error: Session ID {sid} is already in use.", "session_id": sid}), flush=True)
+    sys.exit(1)
+if "--resume" in args and not path.exists():
+    print(json.dumps({"type": "result", "is_error": True, "result": f"No conversation found with session ID: {sid}", "session_id": sid}), flush=True)
+    sys.exit(1)
+now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+def out(ev):
+    print(json.dumps(ev, ensure_ascii=False), flush=True)
+def write(line):  # the session file, as Claude Code writes it: compact JSON, one object a line
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
+def file(kind, content):
+    line = {"type": kind, "timestamp": now(), "sessionId": sid, "message": {"role": kind, "content": content}}
+    if kind == "assistant":
+        line["message"]["stop_reason"] = stop_reason(content)
+    write(line)
+    out(line)
+def stream(index, block, deltas):
+    out({"type": "stream_event", "event": {"type": "content_block_start", "index": index, "content_block": block}})
+    for d in deltas:
+        out({"type": "stream_event", "event": {"type": "content_block_delta", "index": index, "delta": d}})
+        time.sleep(pause / 4)
+
+t0 = time.time()
+out({"type": "system", "subtype": "init", "session_id": sid})
+write({"type": "user", "timestamp": now(), "sessionId": sid, "message": {"role": "user", "content": prompt}})
+if last.endswith("fail"):
+    out({"type": "result", "is_error": True, "result": "Invalid request: 假的 CLI 按要求出错", "session_id": sid})
+    sys.exit(1)
+def tool(name, inp, result, ok=True):
+    """One tool call and what came back; `result` may be a function, called between the two (a command really run)."""
+    tid = "toolu_" + uuid.uuid4().hex[:10]
+    out({"type": "stream_event", "event": {"type": "message_start"}})
+    stream(0, {"type": "tool_use", "id": tid, "name": name}, [{"type": "input_json_delta", "partial_json": json.dumps(inp, ensure_ascii=False)}])
+    file("assistant", [{"type": "tool_use", "id": tid, "name": name, "input": inp}])
+    time.sleep(pause)
+    if callable(result):
+        result, ok = result()
+    file("user", [{"type": "tool_result", "tool_use_id": tid, "content": result, "is_error": not ok}])
+    time.sleep(pause / 2)
+def finish(answer):
+    out({"type": "stream_event", "event": {"type": "message_start"}})
+    stream(0, {"type": "text", "text": ""}, [{"type": "text_delta", "text": answer[i:i + 8]} for i in range(0, len(answer), 8)])
+    file("assistant", [{"type": "text", "text": answer}])
+    out({"type": "result", "is_error": False, "result": answer, "session_id": sid, "total_cost_usd": 0.0,
+         "duration_ms": int((time.time() - t0) * 1000)})
+    sys.exit(0)
+written = Path.home() / ".claude/fake-turns" / f"{sid}.json"
+if written.exists():  # a turn written out beforehand: what it runs is really run here, so what it changes is changed
+    turn = json.loads(written.read_text())
+    written.unlink()
+    pause = float(turn.get("slow", pause))
+    if think := turn.get("think"):
+        out({"type": "stream_event", "event": {"type": "message_start"}})
+        stream(0, {"type": "thinking", "thinking": ""}, [{"type": "thinking_delta", "thinking": think[i:i + 6]} for i in range(0, len(think), 6)])
+        file("assistant", [{"type": "thinking", "thinking": think}])
+        time.sleep(pause)
+    for step in turn.get("steps") or []:
+        if cmd := step.get("run"):
+            def ran(cmd=cmd):
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                return (r.stdout + r.stderr).strip(), r.returncode == 0
+            tool("Bash", {"command": cmd, "description": step.get("say", "")}, ran)
+        else:
+            def played(step=step, inp=step.get("input") or {}):  # an Edit of a file that is there is really made
+                p = Path(inp.get("file_path") or "/nowhere")
+                if step["tool"] == "Edit" and p.is_file() and inp.get("old_string") and inp["old_string"] in p.read_text():
+                    p.write_text(p.read_text().replace(inp["old_string"], inp.get("new_string", ""), 1))
+                return step.get("result", ""), step.get("ok", True)
+            tool(step["tool"], step.get("input") or {}, played)
+    finish(turn.get("answer", ""))
+if "demo" in last:  # a longer turn, to look at: thinking, three different tools, an answer with a table and code
+    out({"type": "stream_event", "event": {"type": "message_start"}})
+    think = "先看训练日志到第几轮了，再对一下评测脚本里的阈值，最后把两版的成功率放在一起比。"
+    stream(0, {"type": "thinking", "thinking": ""}, [{"type": "thinking_delta", "thinking": think[i:i + 6]} for i in range(0, len(think), 6)])
+    file("assistant", [{"type": "thinking", "thinking": think}])
+    time.sleep(pause)
+    tool("Read", {"file_path": os.path.join(os.getcwd(), "logs/train_1205.log")}, "epoch 18/40  loss 0.412  sim_success 0.61\nepoch 19/40  loss 0.398")
+    tool("Bash", {"command": "grep -n threshold eval.py", "description": "核对评测阈值"}, "88:    threshold = 0.02  # 2 cm, as in the paper")
+    tool("Bash", {"command": "python eval.py --ckpt runs/1205/epoch_18.pt --episodes 50", "description": "跑 50 回合评测"},
+         "success 31/50 (62.0%)\nmean steps 143")
+    answer = ("训练到第 **19/40** 轮，按改正后的阈值（2 cm）重新评测：\n\n| 版本 | 仿真成功率 | 平均步数 |\n|---|---|---|\n| 上一版 | 44% | 171 |\n"
+              "| 这一版（第 18 轮） | **62%** | 143 |\n\n评测命令：\n\n```bash\npython eval.py --ckpt runs/1205/epoch_18.pt --episodes 50\n```\n\n"
+              "剩下 21 轮大约还要 3 小时，训完我把完整曲线发你。")
+    finish(answer)
+out({"type": "stream_event", "event": {"type": "message_start"}})
+stream(0, {"type": "thinking", "thinking": ""}, [{"type": "thinking_delta", "thinking": t} for t in ("先看一下", "要做什么。")])
+file("assistant", [{"type": "thinking", "thinking": "先看一下要做什么。"}])
+time.sleep(pause)
+cmd = command(last, len(prompt))
+tid = "toolu_" + uuid.uuid4().hex[:10]
+out({"type": "stream_event", "event": {"type": "message_start"}})
+stream(0, {"type": "tool_use", "id": tid, "name": "Bash"}, [{"type": "input_json_delta", "partial_json": json.dumps({"command": cmd})}])
+file("assistant", [{"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd, "description": "按要求运行"}}])
+time.sleep(pause)
+r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+file("user", [{"type": "tool_result", "tool_use_id": tid, "content": (r.stdout + r.stderr).strip(), "is_error": r.returncode != 0}])
+time.sleep(pause)
+answer = f"收到：{last}"
+out({"type": "stream_event", "event": {"type": "message_start"}})
+stream(0, {"type": "text", "text": ""}, [{"type": "text_delta", "text": answer[i:i + 4]} for i in range(0, len(answer), 4)])
+file("assistant", [{"type": "text", "text": answer}])
+out({"type": "result", "is_error": False, "result": answer, "session_id": sid, "total_cost_usd": 0.0,
+     "duration_ms": int((time.time() - t0) * 1000)})

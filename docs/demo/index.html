@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Principal · 演示</title>
+    <meta name="description" content="Principal 的界面，在浏览器里试一试：数据是虚构的，回答是预先录好的。" />
+    <!-- The interface is the one a release ships, read from where it is kept in this repository. -->
+    <base href="../../app/prebuilt/" />
+    <link rel="icon" href="../../assets/brand/principal-128.png" />
+    <script src="../../docs/demo/demo-data.js"></script>
+    <script src="../../docs/demo/demo.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>这个演示需要 JavaScript。</noscript>
+    <script>
+      // app/prebuilt/index.html names the files of the build it holds (their names change with every build)
+      fetch("index.html").then((r) => (r.ok ? r.text() : Promise.reject(r.status))).then((html) => {
+        const page = new DOMParser().parseFromString(html, "text/html");
+        for (const el of page.head.querySelectorAll('link[rel="stylesheet"], link[rel="modulepreload"], script[type="module"]')) {
+          const tag = document.createElement(el.tagName);
+          for (const a of el.attributes) tag.setAttribute(a.name, a.value);
+          document.head.appendChild(tag);
+        }
+      }).catch((e) => {
+        document.getElementById("root").textContent = "没能读到界面文件（app/prebuilt）：" + e + "。这个页面要从仓库的根目录提供，例如在仓库里运行 python3 -m http.server 再打开 /docs/demo/。";
+      });
+    </script>
+  </body>
+</html>

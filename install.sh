@@ -3,9 +3,13 @@
 # "update" button runs that). Linux, no sudo: everything goes into this folder and your home directory.
 #
 #   Python 3.12 environment for the core   .venv/        (made with uv)
-#   Node 22 for building the window        ~/.local/opt/ (only if no Node >= 22.12 is on PATH)
-#   The window (Electron) and its build    app/node_modules, app/dist
+#   The window: Electron and the interface app/node_modules/electron/dist, app/dist
 #   Menu entry and icon                    ~/.local/share/applications, ~/.local/share/icons
+#
+# A release carries its interface already built (app/prebuilt/, see tools/prebuilt.py), so installing or updating
+# one needs no Node: Electron is downloaded as one zip and checked against the sha256 the release wrote down.
+# Only a checkout whose interface source differs from what was built (between releases, or after you edit app/src)
+# builds it here, with Node 22: the one on PATH if it is >= 22.12, else one downloaded to ~/.local/opt/.
 #
 # Behind a proxy or in China: export https_proxy=... first; ELECTRON_MIRROR / NODE_MIRROR choose mirrors
 # (for example https://npmmirror.com/mirrors/electron/ and https://npmmirror.com/mirrors/node).
@@ -35,7 +39,14 @@ fi
 say "安装 Python 依赖"
 uv pip install -q --python .venv/bin/python -r core/requirements.txt
 
-# ---- window: Node 22 and Electron ----
+# ---- window: the interface this release was built with, or Node 22 to build it here ----
+if .venv/bin/python tools/prebuilt.py check; then
+  say "使用这一版自带的界面（不需要 Node）"
+  .venv/bin/python tools/prebuilt.py use
+  .venv/bin/python tools/prebuilt.py electron || die "Electron 没有装好，原因见上面。"
+  # Electron alone is not what `npm ci` would have installed: say so, for the day the interface is built here
+  [[ -f app/node_modules/.package-lock.json ]] || printf 'lock=prebuilt\n' > "$STATE"
+else
 node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||a==22&&b>=12?0:1)'; }
 if ! node_ok; then
   for d in "$HOME"/.local/opt/node-v22*-linux-x64/bin; do [[ -x "$d/node" ]] && export PATH="$d:$PATH"; done
@@ -62,6 +73,7 @@ say "构建界面"
 npm run -s build >/dev/null
 cd "$DIR"
 printf 'lock=%s\n' "$lock" > "$STATE"
+fi
 
 # ---- menu entry ----
 if [[ $UPDATE == 0 ]]; then

@@ -1,348 +1,384 @@
-import { trackPhase, type PhaseTrack } from "./secretary";
-import type { Account, Approval, Catalog, Channels, Lab, LabRow, Msg, Resource, Run, SessionInfo, Task } from "./types";
+/** Everything the APP knows, in one place outside React.
+ *
+ *  Components read slices with useStore(selector) and re-render only when their slice changes; the functions in
+ *  `act` are everything that changes it. Core's events are numbered: after a short disconnect core sends what was
+ *  missed, and only when that is no longer possible is everything loaded again (resync).
+ *
+ *  A conversation is `rows` (its history, loaded in pages) plus, while a turn runs, `turns[key].steps` (the same
+ *  shape, sent by core as they happen, whatever the CLI). When the turn ends its steps stay on screen until the
+ *  history that replaces them has arrived, so nothing flickers.
+ */
+import { useRef, useSyncExternalStore } from "react";
+import { api, connectEvents, initApi } from "./api";
+import type { Account, Approval, Attention, Catalog, Channels, Cli, CoreInfo, Lab, LabRow, Msg, Resource, Run, Sandbox,
+              SessionInfo, Task, Turn, UpdateInfo } from "./types";
+
+export const SECRETARY = "secretary";
+export const labOfKey = (key: string) => (key.startsWith("lab:") ? key.split(":")[1] : null);
+const TURN_END = new Set(["assistant", "error", "cancelled"]);
+const PAGE = 120;
 
 export type State = {
+  info: CoreInfo | null;
+  connected: boolean;
+  synced: boolean;                  // the state has been read from core at least once
   accounts: Account[];
   refreshing: boolean;
   sessions: Record<string, SessionInfo>;
-  channels: Channels; // chat apps that are on (Telegram, 飞书)
+  channels: Channels;
   approvals: Approval[];
-  messages: Record<string, Msg[]>;
-  activity: Record<string, string | null>;
-  live: boolean;
+  attention: Attention[];
+  clis: Cli[];                      // each vendor's command-line tool: installed, version, still compatible
+  sandbox: Sandbox | null;          // whether read-only roles run under the system sandbox here
   labs: Lab[];
   catalog: Catalog;
+  resources: Resource[];
   labRows: Record<string, LabRow[]>;
   labTasks: Record<string, Task[]>;
   labRuns: Record<string, Run[]>;
-  turns: Record<string, Live>; // the turn in progress per session, built from streamed events
-  phase: Record<string, PhaseTrack>;                     // what the running turn is doing, by kind (secretary.ts)
-  turnEnd: Record<string, { role: string; ts: number }>; // how each session's last turn ended, and when
-  resources: Resource[];                                 // the company's equipment (core/resources.py)
+  rows: Record<string, Msg[]>;      // the loaded part of each conversation (the role's current session)
+  more: Record<string, boolean>;    // there is more of it further back
+  turns: Record<string, Turn>;
+  turnEnd: Record<string, { role: string; ts: number }>;
+  update: UpdateInfo | null;
+  // where you are
+  view: string;                     // "hq" or a lab id
+  pane: "page" | "chat";            // what the window shows beside the rail: that place, or one conversation
+  target: string;                   // whose conversation it is (kept while a page is shown)
+  viewing: string | null;           // an old session of the target, being read
+  oldRows: Msg[];
+  oldMore: boolean;
 };
 
-/** The running turn: thinking, text and tool steps in order, with stream block index -> step. */
-export type Live = { steps: Msg[]; idx: Record<number, number>; started?: number };
-
-export const initialState: State = {
-  accounts: [],
-  refreshing: false,
-  sessions: {},
-  channels: {},
-  approvals: [],
-  messages: {},
-  activity: {},
-  live: false,
-  labs: [],
-  catalog: {},
-  labRows: {},
-  labTasks: {},
-  labRuns: {},
-  turns: {},
-  phase: {},
-  turnEnd: {},
-  resources: [],
+let state: State = {
+  info: null, connected: false, synced: false, accounts: [], refreshing: false, sessions: {}, channels: {}, approvals: [], attention: [], clis: [], sandbox: null,
+  labs: [], catalog: {}, resources: [], labRows: {}, labTasks: {}, labRuns: {}, rows: {}, more: {}, turns: {}, turnEnd: {},
+  update: null, view: "hq", pane: "page", target: SECRETARY, viewing: null, oldRows: [], oldMore: false,
 };
+const subs = new Set<() => void>();
 
-export type Action =
-  | { type: "state"; data: any }
-  | { type: "accounts"; accounts: Account[] }
-  | { type: "refreshing"; value: boolean }
-  | { type: "history"; key: string; rows: Msg[] }
-  | { type: "live"; value: boolean }
-  | { type: "labs"; labs: Lab[] }
-  | { type: "resources"; resources: Resource[] }
-  | { type: "catalog"; catalog: Catalog }
-  | { type: "labRows"; lab: string; rows: LabRow[] }
-  | { type: "labTasks"; lab: string; tasks: Task[] }
-  | { type: "labRuns"; lab: string; runs: Run[] }
-  | { type: "event"; event: any };
+export const getState = () => state;
+function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+  const p = typeof patch === "function" ? patch(state) : patch;
+  state = { ...state, ...p };
+  subs.forEach((f) => f());
+}
+const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };
 
-const TURN_END = new Set(["assistant", "error", "cancelled"]);
-
-const base = (p?: string) => (p ? p.split("/").pop() || p : "");
-
-/** One-line summary of a Claude tool call (same wording as core/history.py). */
-export function toolSummary(name: string, i: any): string {
-  i = i || {};
-  switch (name) {
-    case "Bash": return `运行：${i.description || i.command || ""}`;
-    case "Read": return `读取：${base(i.file_path)}`;
-    case "Write": case "Edit": case "MultiEdit": case "NotebookEdit": return `修改：${base(i.file_path || i.notebook_path)}`;
-    case "Grep": case "Glob": return `搜索：${i.pattern || ""}`;
-    case "WebSearch": return `搜索网页：${i.query || ""}`;
-    case "WebFetch": return `打开网页：${i.url || ""}`;
-    case "Task": case "Agent": return `派子任务：${i.description || ""}`;
-    default: return `使用 ${name}`;
-  }
+export function shallow<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const ka = Object.keys(a as object), kb = Object.keys(b as object);
+  return ka.length === kb.length && ka.every((k) => Object.is((a as any)[k], (b as any)[k]));
 }
 
-function toolInput(name: string, i: any): string {
-  i = i || {};
-  if (name === "Bash") return i.command || "";
-  if (name === "Read") return i.file_path || "";
-  if (name === "Edit") return `${i.file_path || ""}\n--- 原文\n${i.old_string || ""}\n+++ 改为\n${i.new_string || ""}`;
-  if (name === "Write") return `${i.file_path || ""}\n${i.content || ""}`;
-  if (name === "Grep" || name === "Glob") return `${i.pattern || ""}  ${i.path || ""}`.trim();
-  return JSON.stringify(i, null, 1);
+/** A slice of the state. The component re-renders when the slice changes by `equal` (identity; pass `shallow` for a
+ *  selector that builds an object or an array). */
+export function useStore<T>(selector: (s: State) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+  const last = useRef<{ s: State; sel: (s: State) => T; v: T } | null>(null);
+  return useSyncExternalStore(subscribe, () => {
+    const c = last.current;
+    if (c && c.s === state && c.sel === selector) return c.v;
+    const v = selector(state);
+    last.current = { s: state, sel: selector, v: c && equal(c.v, v) ? c.v : v };
+    return last.current.v;
+  });
 }
 
-function outputText(c: any): string {
-  if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((x) => (x?.type === "image" ? "[图片]" : x?.text ?? "")).join("\n");
-  return "";
+// ---------------------------------------------------------------- conversations
+const anchor: Record<string, number> = {};   // rows older than this are settled; a refresh reloads from here on
+const ask: Record<string, number> = {};      // the newest request per conversation: an older answer is dropped
+const timers: Record<string, ReturnType<typeof setTimeout>> = {};
+const idle = (key: string) => (state.sessions[key]?.state ?? "idle") === "idle";
+
+function settle(key: string, rows: Msg[]) {
+  // the finished turn is now in the history: its live copy goes
+  const t = state.turns[key];
+  const turns = t && (t.done || idle(key)) ? without(state.turns, key) : state.turns;
+  const end = [...rows].reverse().find((m) => TURN_END.has(m.role));
+  const known = state.turnEnd[key];
+  const turnEnd = end && (!known || end.ts > known.ts) ? { ...state.turnEnd, [key]: { role: end.role, ts: end.ts } } : state.turnEnd;
+  anchor[key] = rows.length ? (idle(key) ? rows[rows.length - 1].ts : Math.min(anchor[key] ?? Infinity, rows[0].ts)) : 0;
+  return { turns, turnEnd };
 }
 
-/** Fold one streamed agent event into the live turn (Claude stream-json with partial messages, or Codex --json). */
-function liveStep(live: Live | undefined, ev: any): Live {
-  const L: Live = live ? { ...live, steps: [...live.steps], idx: { ...live.idx } } : { steps: [], idx: {} };
-  const put = (i: number, patch: Partial<Msg>) => { L.steps[i] = { ...L.steps[i], ...patch }; };
-  const now = Date.now() / 1000;
-  if (ev?.type === "stream_event") {
-    const e = ev.event || {};
-    if (e.type === "message_start") L.idx = {};
-    if (e.type === "content_block_start") {
-      const b = e.content_block || {};
-      const role = b.type === "tool_use" ? "tool" : b.type === "thinking" ? "thinking" : b.type === "text" ? "assistant" : null;
-      if (role) {
-        L.steps.push({ role, text: role === "tool" ? `使用 ${b.name}` : "", ts: now, turn_id: b.id, pending: role === "tool",
-                       detail: role === "tool" ? { input: "" } : undefined, label: b.name });
-        L.idx[e.index] = L.steps.length - 1;
-      }
-    }
-    if (e.type === "content_block_delta" && L.idx[e.index] !== undefined) {
-      const i = L.idx[e.index], s = L.steps[i], d = e.delta || {};
-      if (d.type === "text_delta") put(i, { text: s.text + (d.text || "") });
-      if (d.type === "thinking_delta") put(i, { text: s.text + (d.thinking || "") });
-      if (d.type === "input_json_delta") put(i, { detail: { ...s.detail, input: (s.detail?.input || "") + (d.partial_json || "") } });
-    }
-    return L;
-  }
-  if (ev?.type === "assistant") { // the finished block: exact text, or the tool's full input
-    for (const b of ev.message?.content ?? []) {
-      if (b.type === "tool_use") {
-        const i = L.steps.findIndex((s) => s.role === "tool" && s.turn_id === b.id);
-        const patch = { text: toolSummary(b.name, b.input), detail: { input: toolInput(b.name, b.input) } };
-        if (i >= 0) put(i, patch); else L.steps.push({ role: "tool", ts: now, turn_id: b.id, pending: true, ...patch });
-      } else if (b.type === "text" || b.type === "thinking") {
-        const role = b.type === "text" ? "assistant" : "thinking";
-        const text = b.type === "text" ? b.text : b.thinking;
-        let i = -1;
-        for (let k = L.steps.length - 1; k >= 0; k--) if (L.steps[k].role === role) { i = k; break; }
-        if (i >= 0 && text.startsWith(L.steps[i].text.slice(0, 20))) put(i, { text }); else if (text?.trim()) L.steps.push({ role, text, ts: now });
-      }
-    }
-    return L;
-  }
-  if (ev?.type === "user") { // tool results come back on the next user message
-    for (const b of Array.isArray(ev.message?.content) ? ev.message.content : []) {
-      if (b.type !== "tool_result") continue;
-      const i = L.steps.findIndex((s) => s.role === "tool" && s.turn_id === b.tool_use_id);
-      if (i >= 0) put(i, { pending: false, detail: { ...L.steps[i].detail, output: outputText(b.content), ok: !b.is_error } });
-    }
-    return L;
-  }
-  // Kimi --print stream-json: whole messages (thinking, text, tool calls), then tool results
-  if (ev?.role === "assistant" && (Array.isArray(ev.content) || typeof ev.content === "string")) {
-    for (const c of typeof ev.content === "string" ? [{ type: "text", text: ev.content }] : ev.content) {
-      if (c?.type === "think" && c.think?.trim()) L.steps.push({ role: "thinking", text: c.think, ts: now });
-      if (c?.type === "text" && c.text?.trim()) L.steps.push({ role: "assistant", text: c.text, ts: now });
-    }
-    for (const tc of ev.tool_calls ?? []) {
-      let args: any = {};
-      try { args = JSON.parse(tc.function?.arguments || "{}"); } catch { /* partial */ }
-      const cmd = tc.function?.name === "Shell" ? args.command : undefined;
-      L.steps.push({ role: "tool", ts: now, turn_id: tc.id, pending: true,
-                     text: cmd ? `运行：${cmd}` : `使用 ${tc.function?.name}`,
-                     detail: { input: cmd ?? JSON.stringify(args, null, 1) } });
-    }
-    return L;
-  }
-  if (ev?.role === "tool" && ev.tool_call_id) {
-    const i = L.steps.findIndex((s) => s.turn_id === ev.tool_call_id);
-    const out = typeof ev.content === "string" ? ev.content : (ev.content ?? []).map((c: any) => c?.text ?? "").join("\n");
-    if (i >= 0) put(i, { pending: false, detail: { ...L.steps[i].detail, output: out.replace(/^<system>.*?<\/system>\n?/, ""),
-                                                  ok: !out.includes("<system>ERROR") && !out.includes("Blocked by") } });
-    return L;
-  }
-  // agy stream-json: step_update with text deltas and tool steps (no thinking in its stream)
-  if (ev?.event === "step_update") {
-    const b = ev.step_update || {};
-    const sid = `agy-${b.step_index}`;
-    const i = L.steps.findIndex((s) => s.turn_id === sid);
-    if (b.step_type === "agent_response" && b.text_delta) {
-      if (i >= 0) put(i, { text: L.steps[i].text + b.text_delta }); else L.steps.push({ role: "assistant", text: b.text_delta, ts: now, turn_id: sid });
-    } else if (b.step_type === "tool") {
-      const info = b.tool_info || {};
-      const cmd = info.parameters?.CommandLine;
-      const patch: Partial<Msg> = { role: "tool", turn_id: sid, ts: now, pending: b.state !== "DONE",
-        text: cmd ? `运行：${cmd}` : `使用 ${info.name ?? b.tool_name}`,
-        detail: { input: cmd ?? JSON.stringify(info.parameters ?? {}, null, 1), ...(b.state === "DONE" ? { output: info.output ?? "", ok: !info.error } : {}) } };
-      if (i >= 0) put(i, patch); else L.steps.push(patch as Msg);
-    }
-    return L;
-  }
-  // Codex --json
-  const item = ev?.item;
-  if (item && (ev.type === "item.started" || ev.type === "item.completed")) {
-    const i = L.steps.findIndex((s) => s.turn_id === item.id);
-    if (item.type === "command_execution") {
-      const patch: Partial<Msg> = { role: "tool", text: `运行：${item.command ?? ""}`, turn_id: item.id, ts: now,
-                                    detail: { input: item.command ?? "" }, pending: ev.type === "item.started" };
-      if (ev.type === "item.completed") patch.detail = { input: item.command ?? "", output: item.aggregated_output ?? "", ok: item.exit_code === 0 };
-      if (i >= 0) put(i, patch); else L.steps.push(patch as Msg);
-    } else if (item.type === "reasoning" && ev.type === "item.completed") {
-      L.steps.push({ role: "thinking", text: item.text ?? "", ts: now, turn_id: item.id });
-    } else if (item.type === "agent_message" && ev.type === "item.completed") {
-      L.steps.push({ role: "assistant", text: item.text ?? "", ts: now, turn_id: item.id });
-    }
-  }
-  return L;
+function without<T>(o: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _gone, ...rest } = o;
+  return rest;
 }
 
-/** One line describing what an agent is doing right now, from its raw stream event. */
-export function describe(ev: any): string | null {
-  if (ev?.type === "principal_wait_external") return "等终端里正在进行的这一轮结束，再把消息送进去…";
-  if (ev?.type === "principal_compacting") return `${ev.cli} 上下文快满了，正在压缩，压完就处理这条消息…`;
-  if (ev?.type === "principal_tool") return toolSummary(ev.name, ev.input); // a terminal's tool, as it starts
-  if (ev?.type === "principal_retry") return `网络中断，${ev.wait} 秒后重试（第 ${ev.attempt}/${ev.of} 次）`;
-  if (ev?.type === "system" && ev.subtype === "init") return "准备中…";
-  if (ev?.type !== "assistant") return null;
-  for (const c of ev.message?.content ?? []) {
-    if (c.type === "tool_use") {
-      const i = c.input || {};
-      switch (c.name) {
-        case "Bash": return `运行：${i.description || i.command || ""}`;
-        case "Read": return `读取：${base(i.file_path)}`;
-        case "Write":
-        case "Edit": return `修改：${base(i.file_path)}`;
-        case "Grep":
-        case "Glob": return `搜索：${i.pattern || ""}`;
-        case "WebSearch": return `搜索网页：${i.query || ""}`;
-        case "WebFetch": return "打开网页";
-        default: return `使用 ${c.name}`;
-      }
+/** The newest page of a conversation (first look, or the role now has another session). */
+async function loadHistory(key: string) {
+  const n = (ask[key] = (ask[key] ?? 0) + 1);
+  try {
+    const page = await api.page(key, { limit: PAGE });
+    if (ask[key] !== n) return;
+    delete anchor[key];
+    set((s) => ({ rows: { ...s.rows, [key]: page.rows }, more: { ...s.more, [key]: page.more }, ...settle(key, page.rows) }));
+  } catch { /* core restarting; the next event tries again */ }
+}
+
+/** What was added or changed at the end of a conversation since it was last settled. */
+async function refreshTail(key: string) {
+  if (anchor[key] == null || !state.rows[key]) return loadHistory(key);
+  const from = anchor[key], n = (ask[key] = (ask[key] ?? 0) + 1);
+  try {
+    const page = await api.page(key, { after: from });
+    if (ask[key] !== n) return;
+    set((s) => {
+      const rows = [...(s.rows[key] ?? []).filter((m) => m.ts < from), ...page.rows];
+      return { rows: { ...s.rows, [key]: rows }, ...settle(key, rows) };
+    });
+  } catch { /* as above */ }
+}
+
+function refreshSoon(key: string, ms = 120) {
+  clearTimeout(timers[key]);
+  timers[key] = setTimeout(() => refreshTail(key), ms);
+}
+
+async function loadOld(key: string, sessionId: string, before?: number) {
+  try {
+    const page = await api.page(key, { sessionId, limit: PAGE, before });
+    if (state.target !== key || state.viewing !== sessionId) return;
+    set((s) => ({ oldRows: before == null ? page.rows : [...page.rows, ...s.oldRows], oldMore: page.more }));
+  } catch { set({ oldRows: [], oldMore: false }); }
+}
+
+// ---------------------------------------------------------------- events from core
+let lastSeq = 0, boot = "", syncing = false, held: any[] = [];
+let lastAccounts = 0;
+
+function applyOps(t: Turn, e: any): Turn {
+  const steps = t.steps.slice();
+  for (const op of e.ops ?? []) {
+    if (op.op === "put") steps[op.i] = op.step;
+    else if (steps[op.i] && op.op === "add") steps[op.i] = { ...steps[op.i], text: steps[op.i].text + op.text };
+    else if (steps[op.i] && op.op === "arg") {
+      steps[op.i] = { ...steps[op.i], detail: { ...steps[op.i].detail, input: (steps[op.i].detail?.input ?? "") + op.text } };
     }
-    if (c.type === "thinking") return "思考中…";
-    if (c.type === "text") return "整理回复…";
   }
-  return null;
+  return { ...t, steps, activity: e.activity ?? null, phase: e.phase ?? null };
 }
 
-/** Same, for Codex's and agy's event streams. */
-export function describeCodex(ev: any): string | null {
-  if (ev?.event === "step_update") {
-    const b = ev.step_update || {};
-    if (b.step_type === "tool") return b.tool_info?.parameters?.CommandLine ? `运行：${b.tool_info.parameters.CommandLine}` : `使用 ${b.tool_name}`;
-    if (b.step_type === "agent_response") return "整理回复…";
-    return null;
-  }
-  const item = ev?.item;
-  if (ev?.type === "turn.started") return "准备中…";
-  if (!item) return null;
-  switch (item.type) {
-    case "reasoning": return "思考中…";
-    case "command_execution": return `运行：${item.command ?? ""}`;
-    case "file_change": return "修改文件";
-    case "web_search": return `搜索网页：${item.query ?? ""}`;
-    case "agent_message": return "整理回复…";
-    default: return null;
-  }
-}
-
-export function reducer(s: State, a: Action): State {
-  switch (a.type) {
-    case "state":
-      return {
-        ...s,
-        sessions: a.data.sessions ?? {},
-        channels: a.data.channels ?? s.channels,
-        approvals: a.data.approvals ?? [],
-      };
-    case "accounts":
-      return { ...s, accounts: a.accounts };
-    case "refreshing":
-      return { ...s, refreshing: a.value };
-    case "history": {
-      // the finished turn is now in the real history: drop its live copy
-      const turns = { ...s.turns };
-      if (s.sessions[a.key]?.state !== "working") delete turns[a.key];
-      const end = [...a.rows].reverse().find((m) => TURN_END.has(m.role));
-      const known = s.turnEnd[a.key];
-      const turnEnd = end && (!known || end.ts > known.ts) ? { ...s.turnEnd, [a.key]: { role: end.role, ts: end.ts } } : s.turnEnd;
-      return { ...s, turns, turnEnd, messages: { ...s.messages, [a.key]: a.rows } };
-    }
-    case "live":
-      return { ...s, live: a.value };
-    case "resources":
-      return { ...s, resources: a.resources };
-    case "labs":
-      return { ...s, labs: a.labs };
-    case "catalog":
-      return { ...s, catalog: a.catalog };
-    case "labRows":
-      return { ...s, labRows: { ...s.labRows, [a.lab]: a.rows } };
-    case "labTasks":
-      return { ...s, labTasks: { ...s.labTasks, [a.lab]: a.tasks } };
-    case "labRuns":
-      return { ...s, labRuns: { ...s.labRuns, [a.lab]: a.runs } };
-    case "event":
-      return onEvent(s, a.event);
-  }
-}
-
-function onEvent(s: State, e: any): State {
+function apply(e: any) {
+  const s = state;
   switch (e.type) {
-    case "message": {
-      if (TURN_END.has(e.role)) s = { ...s, turnEnd: { ...s.turnEnd, [e.key]: { role: e.role, ts: e.ts } } };
-      if (e.role === "assistant" && s.turns[e.key]?.steps.length) return s; // already on screen live; history reload brings it
-      const row: Msg = { role: e.role, text: e.text, via: e.via, label: e.label, ts: e.ts, turn_id: e.turn_id };
-      return { ...s, messages: { ...s.messages, [e.key]: [...(s.messages[e.key] ?? []), row] } };
+    case "turn": {
+      const t = s.turns[e.key] ?? { turn_id: e.turn_id, started: e.ts, steps: [], activity: null, phase: null,
+                                    external: s.sessions[e.key]?.state === "external" };
+      if (t.done) return;
+      return set({ turns: { ...s.turns, [e.key]: applyOps(t, e) } });
     }
     case "session_state": {
       const cur = s.sessions[e.key];
-      const labs = s.labs.map((l) => ({ ...l, roles: l.roles.map((r) => (r.key === e.key ? { ...r, state: e.state, by: e.by } : r)) }));
-      return {
-        ...s,
-        labs,
-        sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state, by: e.by } } : s.sessions,
-        activity: e.state === "idle" ? { ...s.activity, [e.key]: null } : s.activity,
-        phase: { ...s.phase, [e.key]: { phase: null, live: false } },
-        turns: e.state === "working" ? { ...s.turns, [e.key]: { steps: [], idx: {}, started: e.started ?? e.ts } } : s.turns,
-      };
-    }
-    case "resources":
-      return { ...s, resources: e.resources };
-    case "labs":
-      return { ...s, labs: e.labs };
-    case "lab_event":
-      return { ...s, labRows: { ...s.labRows, [e.lab]: [...(s.labRows[e.lab] ?? []), e.row] } };
-    case "lab_tasks":
-      return { ...s, labTasks: { ...s.labTasks, [e.lab]: e.tasks } };
-    case "lab_runs":
-      return { ...s, labRuns: { ...s.labRuns, [e.lab]: e.runs } };
-    case "agent_event": {
-      const line = describe(e.event) ?? describeCodex(e.event);
-      const turns = { ...s.turns, [e.key]: liveStep(s.turns[e.key], e.event) };
-      const phase = { ...s.phase, [e.key]: trackPhase(s.phase[e.key], e.event) };
-      return line ? { ...s, turns, phase, activity: { ...s.activity, [e.key]: line } } : { ...s, turns, phase };
-    }
-    case "approval":
-      if (e.status === "pending") {
-        return s.approvals.some((x) => x.id === e.id) ? s : { ...s, approvals: [...s.approvals, { id: e.id, info: e.info, ts: e.ts }] };
+      const labs = s.labs.map((l) => (l.roles.some((r) => r.key === e.key)
+        ? { ...l, roles: l.roles.map((r) => (r.key === e.key ? { ...r, state: e.state, by: e.by } : r)) } : l));
+      let turns = s.turns;
+      if (e.state === "working") {
+        turns = { ...turns, [e.key]: { turn_id: e.turn_id ?? "", started: e.started ?? e.ts, steps: [], activity: null, phase: null, external: false } };
+      } else if (e.state === "external") {
+        turns = { ...turns, [e.key]: { turn_id: "", started: e.ts, steps: [], activity: null, phase: null, external: true } };
+      } else if (turns[e.key]) {
+        // ended: an own turn keeps its steps until the history has them (if that conversation is loaded at all)
+        turns = turns[e.key].external || !s.rows[e.key] ? without(turns, e.key)
+          : { ...turns, [e.key]: { ...turns[e.key], done: true, activity: null } };
       }
-      return { ...s, approvals: s.approvals.filter((x) => x.id !== e.id) };
-    case "accounts":
-      return { ...s, accounts: e.accounts };
-    case "channel":
-      return { ...s, channels: { ...s.channels, [e.name]: { label: e.label, connected: e.connected } } };
+      set({ labs, turns, sessions: cur ? { ...s.sessions, [e.key]: { ...cur, state: e.state, by: e.by, busy: e.state !== "idle",
+                                                                        turn_started: e.started ?? null } } : s.sessions });
+      if (e.state === "idle") {
+        if (state.rows[e.key]) refreshSoon(e.key, 400);  // the turn's last message follows at once and brings it sooner
+        if (Date.now() - lastAccounts > 60_000) act.refreshAccounts();  // quota moves with every turn
+      }
+      return tasksSoon();
+    }
+    case "message": {
+      const turnEnd = TURN_END.has(e.role) ? { ...s.turnEnd, [e.key]: { role: e.role, ts: e.ts } } : s.turnEnd;
+      const live = e.role === "assistant" && s.turns[e.key]?.steps.length;  // already on screen as the turn's last step
+      const row: Msg = { role: e.role, text: e.text, via: e.via, label: e.label, mid: e.mid, queued: e.queued, ts: e.ts, turn_id: e.turn_id };
+      set({ turnEnd, rows: s.rows[e.key] && !live ? { ...s.rows, [e.key]: [...s.rows[e.key], row] } : s.rows });
+      if (TURN_END.has(e.role) && state.rows[e.key]) refreshSoon(e.key);
+      return;
+    }
+    case "history_changed":
+      if (state.rows[e.key] && (e.key === s.target || anchor[e.key] != null)) refreshSoon(e.key);
+      return;
+    case "session_updated": {
+      const was = s.sessions[e.key]?.session_id;
+      set({ sessions: { ...s.sessions, [e.key]: { ...s.sessions[e.key], ...e.spec } } });
+      if (was && e.spec?.session_id && was !== e.spec.session_id && state.rows[e.key]) loadHistory(e.key);  // another person now
+      return;
+    }
     case "console": {
       const cur = s.sessions[e.key];
-      return cur ? { ...s, sessions: { ...s.sessions, [e.key]: { ...cur, console: e.console } } } : s;
+      return cur ? set({ sessions: { ...s.sessions, [e.key]: { ...cur, console: e.console } } }) : undefined;
     }
-    case "session_updated":
-      return { ...s, sessions: { ...s.sessions, [e.key]: { ...s.sessions[e.key], ...e.spec } } };
-    default:
-      return s;
+    case "approval":
+      set({ approvals: e.status === "pending" ? (s.approvals.some((x) => x.id === e.id) ? s.approvals : [...s.approvals, { id: e.id, info: e.info, ts: e.ts }])
+                                              : s.approvals.filter((x) => x.id !== e.id) });
+      return tasksSoon();
+    case "attention": return set({ attention: e.items ?? [] });
+    case "clis": return set({ clis: e.clis ?? [] });
+    case "labs":
+      set({ labs: e.labs });
+      return void api.state().then((d) => set({ sessions: d.sessions ?? state.sessions })).catch(() => {});  // a new role has a new session
+    case "lab_event": return set({ labRows: { ...s.labRows, [e.lab]: [...(s.labRows[e.lab] ?? []), e.row] } });
+    case "lab_tasks": return set({ labTasks: { ...s.labTasks, [e.lab]: e.tasks } });
+    case "lab_runs": return set({ labRuns: { ...s.labRuns, [e.lab]: e.runs } });
+    case "resources": return set({ resources: e.resources });
+    case "accounts": return set({ accounts: e.accounts });
+    case "channel": return set({ channels: { ...s.channels, [e.name]: { label: e.label, connected: e.connected } } });
+    case "update": return set({ update: e.info });
+    case "catalog": return void api.providers().then((catalog) => set({ catalog })).catch(() => {});
   }
+}
+
+/** The task board says what open tasks wait for; that moves with the roles' state and with approvals. */
+let tasksTimer: ReturnType<typeof setTimeout> | undefined;
+function tasksSoon() {
+  const lab = state.view;
+  if (lab === "hq") return;
+  clearTimeout(tasksTimer);
+  tasksTimer = setTimeout(() => api.labTasks(lab).then((tasks) => set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } }))).catch(() => {}), 400);
+}
+
+function onWire(e: any) {
+  if (e.type === "hello") {
+    if (e.resync || e.boot !== boot) resync();
+    return;
+  }
+  if (syncing) return void held.push(e);
+  if (e.seq) {
+    if (e.seq <= lastSeq) return;                      // already known (sent again after a reconnect)
+    if (e.seq > lastSeq + 1) return void resync();     // something was dropped on the way: start over
+    lastSeq = e.seq;
+  }
+  apply(e);
+}
+
+/** Load everything again: first connect, a restarted core, or more missed than core still keeps. */
+async function resync() {
+  if (syncing) return;
+  syncing = true;
+  held = [];
+  try {
+    const d = await api.state();
+    lastSeq = d.seq ?? 0;
+    boot = d.boot ?? "";
+    const turns: Record<string, Turn> = {};
+    for (const [key, t] of Object.entries<any>(d.live ?? {})) turns[key] = { ...t, steps: t.steps ?? [] };
+    set({ sessions: d.sessions ?? {}, channels: d.channels ?? state.channels, approvals: d.approvals ?? [], attention: d.attention ?? [], clis: d.clis ?? state.clis, sandbox: d.sandbox ?? state.sandbox, turns, synced: true });
+    const [labs, catalog, accounts] = await Promise.all([api.labs(), api.providers(), api.accounts()]);
+    set({ labs, catalog, accounts });
+    api.resources().then((r) => set({ resources: r.resources })).catch(() => {});
+    for (const key of Object.keys(state.rows)) delete anchor[key];  // whatever was loaded may be stale
+    set({ rows: {}, more: {} });
+    loadHistory(state.target);
+    if (state.view !== "hq") loadLab(state.view);
+  } catch { /* core restarting; the socket reconnects and asks again */ }
+  finally {
+    syncing = false;
+    const queue = held;
+    held = [];
+    for (const e of queue) {
+      if (e.seq && e.seq <= lastSeq) continue;
+      if (e.seq) lastSeq = e.seq;
+      apply(e);
+    }
+  }
+}
+
+function loadLab(lab: string) {
+  api.labTranscript(lab).then((rows) => set((s) => ({ labRows: { ...s.labRows, [lab]: rows } }))).catch(() => {});
+  api.labTasks(lab).then((tasks) => set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } }))).catch(() => {});
+  api.labRuns(lab).then((runs) => set((s) => ({ labRuns: { ...s.labRuns, [lab]: runs } }))).catch(() => {});
+}
+
+let started = false;
+/** Find core and follow it. Returns what stops following (the root component's cleanup). */
+export function startStore(): () => void {
+  if (started) return () => {};
+  started = true;
+  let stop = () => {};
+  initApi().then((info) => {
+    set({ info });
+    if (!info || "error" in info) return;
+    api.update().then((update) => set({ update })).catch(() => {});
+    stop = connectEvents(onWire, () => set({ connected: true }), () => set({ connected: false }),
+                         () => (boot ? `since=${lastSeq}&boot=${boot}` : ""));
+  }).catch((e) => set({ info: { error: String(e) } }));
+  return () => { stop(); started = false; };
+}
+
+// ---------------------------------------------------------------- what you do
+export const act = {
+  /** Open someone's conversation: it takes the place of the page. A lab member's lab becomes the place you go
+   *  back to (the secretary's is headquarters). `open: false` only changes whose conversation would open. */
+  pick(key: string, open = true) {
+    const lab = labOfKey(key);
+    const view = lab ?? (open ? "hq" : state.view);
+    if (lab && lab !== state.view) loadLab(lab);
+    set({ target: key, viewing: null, oldRows: [], oldMore: false, view, ...(open ? { pane: "chat" as const } : {}) });
+    refreshTail(key);
+  },
+  /** A lab's page. */
+  openLab(id: string) {
+    set({ view: id, pane: "page" });
+    loadLab(id);
+  },
+  home() { set({ view: "hq", pane: "page" }); },
+  /** Read an old session of the target (null: back to the current one). */
+  viewSession(sessionId: string | null) {
+    set({ viewing: sessionId, oldRows: [], oldMore: false });
+    if (sessionId) loadOld(state.target, sessionId);
+  },
+  /** One more page further back in the conversation on screen. */
+  async loadOlder() {
+    const key = state.target;
+    if (state.viewing) return loadOld(key, state.viewing, state.oldRows[0]?.ts);
+    const first = state.rows[key]?.[0];
+    if (!first) return;
+    try {
+      const page = await api.page(key, { limit: PAGE, before: first.ts });
+      set((s) => ({ rows: { ...s.rows, [key]: [...page.rows, ...(s.rows[key] ?? [])] }, more: { ...s.more, [key]: page.more } }));
+    } catch { /* stays as it is */ }
+  },
+  reload(key: string) { return loadHistory(key); },
+  send: (key: string, text: string, attachments: string[] = []) => api.send(key, text, attachments),
+  cancel: (key: string) => api.cancel(key).catch(() => {}),
+  patch: (key: string, body: { model?: string; effort?: string }) => api.patch(key, body).catch(() => {}),
+  decide: (id: string, ok: boolean) => api.decide(id, ok).catch(() => {}),
+  answer: (id: string, text: string) => api.attention(id, "answer", text),
+  retry: (id: string) => api.attention(id, "retry").catch(() => {}),
+  dismiss: (id: string) => api.attention(id, "dismiss").catch(() => {}),
+  async refreshAccounts(force = false) {
+    lastAccounts = Date.now();
+    set({ refreshing: true });
+    try { set({ accounts: await api.refreshAccounts(force) }); } catch { /* keep the last numbers */ }
+    finally { set({ refreshing: false }); }
+  },
+  reorderLabs(ids: string[]) {
+    set((s) => ({ labs: [...ids.map((id) => s.labs.find((l) => l.id === id)!).filter(Boolean), ...s.labs.filter((l) => !ids.includes(l.id))] }));
+  },
+  setUpdate(update: UpdateInfo | null) { set({ update }); },
+  setTasks(lab: string, tasks: Task[]) { set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } })); },
+  /** After something that changes sessions without an event of its own (a vendor switch). */
+  syncSessions: () => api.state().then((d) => set({ sessions: d.sessions ?? state.sessions })).catch(() => {}),
+};
+
+// ---------------------------------------------------------------- derived
+/** How one role looks everywhere: working, waiting for you, or nothing. */
+export type Mood = "work" | "wait" | "idle";
+export function moodOf(s: Pick<State, "approvals" | "attention">, key: string, state_: string | undefined): Mood {
+  if (s.approvals.some((a) => a.info.session_key === key) || s.attention.some((a) => a.key === key)) return "wait";
+  return state_ && state_ !== "idle" ? "work" : "idle";
+}
+export const needCount = (s: Pick<State, "approvals" | "attention">) => s.approvals.length + s.attention.length;
+
+/** The conversation on screen: the loaded history, with the running turn's steps in place of what the CLI's file
+ *  already holds of it. */
+export function threadOf(rows: Msg[], turn: Turn | undefined): Msg[] {
+  if (!turn || turn.external || !turn.steps.length) return rows;
+  const own = new Set(["user", "system", "changes", "command", "sent", "error", "cancelled"]);
+  return [...rows.filter((m) => own.has(m.role) || m.ts < turn.started - 1), ...turn.steps];
 }

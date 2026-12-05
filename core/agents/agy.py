@@ -30,6 +30,7 @@ import shutil
 import time
 from pathlib import Path
 
+from core import sandbox
 from core.agents.base import Adapter, TurnResult, clean_env, die_with_parent
 from core.config import BIN_DIR, DATA, ROOT
 
@@ -270,7 +271,7 @@ class AgyAdapter(Adapter):
         env = clean_env({"LAB_SESSION_KEY": key, "PATH": f"{GATE_DIR}:{BIN_DIR}:{path}"})
         env.pop("LAB_CALL_CHAIN", None)  # one process serves many turns: core knows who waits on whom
         proc = await asyncio.create_subprocess_exec(
-            *self.build_cmd(spec), cwd=spec["cwd"], env=env, stdin=asyncio.subprocess.PIPE,
+            *sandbox.wrap(self.build_cmd(spec), spec), cwd=spec["cwd"], env=env, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, limit=16 * 1024 * 1024,
             preexec_fn=die_with_parent)
         w = self.warm[key] = _Warm(proc, self._sig(spec), spec["session_id"], spec["session_id"] if spec.get("started") else None)

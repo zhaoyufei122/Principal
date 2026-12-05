@@ -44,6 +44,7 @@ from pathlib import Path
 
 import pyte
 
+from core import sandbox
 from core.agents import agy, codex, kimi
 from core.agents.base import TurnResult, clean_env, die_with_parent
 from core.agents.claude import record_event, session_file
@@ -255,6 +256,7 @@ class Pty:
         self.modes: dict[bytes, bytes] = {}  # terminal modes it switched on or off (mouse, paste, alternate screen)
         self.on_output, self.on_exit = on_output, on_exit
         self.proc: subprocess.Popen | None = None
+        self._cli, self._wrapped = 0, False
         self.fd = -1
         self.wbuf = bytearray()
         self.stopping = False
@@ -262,6 +264,7 @@ class Pty:
 
     # ---- process ----
     def start(self, cmd: list[str], env: dict, cwd: str):
+        self._cli, self._wrapped = 0, os.path.basename(cmd[0]) == "bwrap"
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.cols, 0, 0))
 
@@ -289,7 +292,13 @@ class Pty:
 
     @property
     def pid(self) -> int:
-        return self.proc.pid if self.proc else 0
+        """The CLI's own pid, the one it registers and locks its session under (under the sandbox of a read-only
+        role core's child is bubblewrap, and the CLI is that one's child)."""
+        if not self.proc:
+            return 0
+        if self._cli in (0, self.proc.pid) and self._wrapped:  # bubblewrap had not started the CLI when last asked
+            self._cli = sandbox.cli_pid(self.proc.pid)
+        return self._cli or self.proc.pid
 
     async def _wait_exit(self):
         code = await asyncio.to_thread(self.proc.wait)
@@ -947,6 +956,8 @@ class Consoles:
     # ---- which roles, and how they are doing ----
     def capable(self, key: str) -> bool:
         """Its CLI can run in a terminal here: its turns go into one, opened when needed."""
+        if os.environ.get("PRINCIPAL_HEADLESS"):  # tests: no terminals, every turn is one run of the CLI
+            return False
         return (self.sessions.specs.get(key) or {}).get("provider") in PROVIDERS
 
     def wanted(self, key: str) -> bool:
@@ -1017,7 +1028,8 @@ class Consoles:
             env["LANG"] = "C.UTF-8"
         self.notes.pop(key, None)
         try:
-            c.start(adapter.build_cmd(spec, interactive=True, settings=self.settings), env, spec["cwd"])
+            # a read-only role's CLI runs where its lab folder cannot be written (core/sandbox.py)
+            c.start(sandbox.wrap(adapter.build_cmd(spec, interactive=True, settings=self.settings), spec), env, spec["cwd"])
         except OSError as e:
             self.notes[key] = {"state": "failed", "error": f"启动失败：{e}", "ts": time.time()}
             self.publish(key)
@@ -1413,7 +1425,7 @@ class Consoles:
         elif event == "PermissionRequest":
             return await self._permission(c, data)
         elif event == "PreToolUse":  # what it is doing right now, for the APP (the secretary's look, the activity line)
-            self.bus.publish("agent_event", key=key, turn_id="", event={
+            self.sessions.emit(key, {
                 "type": "principal_tool", "name": data.get("tool_name") or "", "input": data.get("tool_input") or {},
                 "id": data.get("tool_use_id") or ""})
             return {}

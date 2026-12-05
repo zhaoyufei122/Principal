@@ -3,8 +3,10 @@
 import json
 import re
 import shutil
+import time
 from pathlib import Path
 
+from core import sandbox
 from core.agents.base import Adapter, TurnResult, clean_env, session_title, spawn
 from core.config import BIN_DIR, DATA, ROOT
 
@@ -16,12 +18,15 @@ def session_file(cwd: str, session_id: str) -> Path:
     return Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", cwd) / f"{session_id}.jsonl"
 
 
+_MESSAGE = re.compile(rb'"type"\s*:\s*"(?:user|assistant)"')  # however the JSON is spaced
+
+
 def has_conversation(path: Path) -> bool:
     """Interactive Claude Code writes a title into a new session's file before any message; only a file with
     messages can be resumed ("No conversation found" otherwise)."""
     try:
         with path.open("rb") as f:
-            return any(b'"type":"user"' in line or b'"type":"assistant"' in line for line in f)
+            return any(_MESSAGE.search(line) for line in f)
     except OSError:
         return False
 
@@ -115,7 +120,9 @@ class ClaudeAdapter(Adapter):
             cmd += ["--resume", sid]
         else:
             if path.exists() and path.stat().st_size < 65536:  # a title-only stub (a session that never got a
-                path.unlink()                                   # message): its id would count as "already in use"
+                # message): its id would count as "already in use". Set aside, never deleted: should this check
+                # ever misjudge a file, the conversation in it is still there.
+                path.replace(path.with_name(f"{path.name}.{int(time.time())}.stub"))
             cmd += ["--session-id", sid]
         return cmd
 
@@ -126,7 +133,7 @@ class ClaudeAdapter(Adapter):
     async def run_turn(self, spec, prompt, on_event, on_proc) -> TurnResult:
         env = clean_env({"LAB_SESSION_KEY": spec["key"], "LAB_CALL_CHAIN": ",".join(spec.get("call_chain", ())),
                          "PATH": f"{BIN_DIR}:{clean_env().get('PATH', '')}", **self.extra_env(spec)})
-        proc = await spawn(self.build_cmd(spec), spec["cwd"], env, stdin_text=prompt)
+        proc = await spawn(sandbox.wrap(self.build_cmd(spec), spec), spec["cwd"], env, stdin_text=prompt)
         on_proc(proc)
         result, texts, usage, actions = None, [], None, {}
         async for raw in proc.stdout:

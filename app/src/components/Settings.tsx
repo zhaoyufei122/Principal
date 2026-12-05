@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
+import { useStore } from "../store";
 import type { Settings } from "../types";
 import { Button, Field, inputCls, Modal } from "./ui";
 
@@ -10,6 +11,7 @@ const CLI_NAMES: [string, string][] = [
 /** Settings, and the welcome on first run. Secrets are write-only: the page only learns whether they are set. */
 export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [s, setS] = useState<Settings | null>(null);
+  const clis = useStore((st) => st.clis);
   const [form, setForm] = useState({ feishu_app_id: "", feishu_app_secret: "", telegram_token: "", telegram_chat_id: "",
                                      deepseek_key: "", proxy: "", proxy_start_cmd: "", labs_root: "" });
   const [error, setError] = useState("");
@@ -53,13 +55,20 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <section>
           <div className="mb-1.5 text-[12px] font-medium text-ink2">本机的 AI 工具</div>
           <div className="divide-y divide-line rounded-xl ring-1 ring-line">
-            {CLI_NAMES.map(([id, name]) => (
-              <div key={id} className="flex items-center gap-2 px-3 py-2 text-[12.5px]">
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${s?.clis[id] ? "bg-good" : "bg-line"}`} />
-                <span className="w-44 shrink-0">{name}</span>
-                <span className="text-[11.5px] text-muted">{s?.clis[id] ? "已安装" : "没装（装好并登录后重启 APP，安装方法见 README）"}</span>
-              </div>
-            ))}
+            {CLI_NAMES.map(([id, name]) => {
+              const c = clis.find((x) => x.vendor === id);  // core's check of this CLI (core/health.py)
+              const bad = !!c && c.installed && !c.ok;
+              return (
+                <div key={id} className="flex items-center gap-2 px-3 py-2 text-[12.5px]">
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${bad ? "bg-human" : s?.clis[id] ? "bg-good" : "bg-line"}`} />
+                  <span className="w-44 shrink-0">{name}</span>
+                  <span className={`text-[11.5px] ${bad ? "text-human" : "text-muted"}`}>
+                    {bad ? c.error || `更新后不再有这些参数：${c.missing.join(" ")}，用它的岗位可能出错`
+                      : s?.clis[id] ? `已安装${c?.version ? ` · ${c.version}` : ""}` : "没装（装好并登录后重启 APP，安装方法见 README）"}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </section>
 

@@ -2,7 +2,8 @@
 
 A release is a git tag (v0.5.0); ordinary commits are never offered. Checking runs `git fetch --tags` (through
 the proxy in config.json) and compares the newest tag with app/package.json's version. Updating fast-forwards
-the checkout to that tag and runs ./install.sh --update; the APP then restarts. A checkout with changes of your
+the checkout to that tag and runs ./install.sh --update; the APP then restarts. The tag carries its interface
+already built (app/prebuilt/, tools/prebuilt.py), so updating needs no Node. A checkout with changes of your
 own, or one that has gone its own way, is left alone and you are told how to update by hand.
 
 Feedback opens a new GitHub issue with the version, system and recent warnings filled in (never conversations).
@@ -57,7 +58,7 @@ def notes_since(changelog: str, current: tuple[int, ...]) -> str:
     return "\n".join(out).strip()
 
 
-# a private repository needs your GitHub login; never sit waiting for a password nobody will type
+# an SSH clone, or a fork kept private, needs your GitHub login; never sit waiting for a password nobody will type
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15"}
 
 
@@ -100,8 +101,9 @@ class Updates:
         code, out = await _run("git", "fetch", "--tags", "--force", "--quiet", "origin", timeout=90)
         if code != 0:
             info["error"] = (f"连不上 GitHub：{out.strip()[-300:] or code}" + (
-                "\n私有仓库需要你的 GitHub 登录：用 SSH 地址克隆，或运行 gh auth login。"
-                if re.search(r"Authentication|could not read Username|Permission denied", out) else ""))
+                "\nGitHub 没认出你：用 SSH 地址克隆的，要先在 GitHub 上加好 SSH key；"
+                f"或者换成 HTTPS 地址（公开仓库不用登录）：git remote set-url origin {info['repo']}.git"
+                if info["repo"] and re.search(r"Authentication|could not read Username|Permission denied", out) else ""))
             self.last = info
             return info
         _, tags = await _run("git", "tag", "--list", "v*", timeout=10)

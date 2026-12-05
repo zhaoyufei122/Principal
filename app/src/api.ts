@@ -1,4 +1,4 @@
-import type { About, Account, Catalog, Command, CoreInfo, Lab, LabRow, Msg, Resource, Role, Run, Settings, Task, UpdateInfo } from "./types";
+import type { About, Account, Catalog, Command, CoreInfo, Lab, LabRow, Page, Resource, Role, Run, Settings, Task, UpdateInfo } from "./types";
 
 declare global {
   interface Window {
@@ -8,6 +8,9 @@ declare global {
       pickFolder: () => Promise<string | null>;
       relaunch: () => Promise<void>;
       win?: { minimize: () => void; toggleMaximize: () => void; close: () => void; onState: (cb: (maximized: boolean) => void) => () => void };
+      /** How many things wait for you (tray icon, taskbar badge) and, when one is new, a desktop notice about it. */
+      attention?: (a: { count: number; icon?: string; notice?: { title: string; body: string } }) => void;
+      onShow?: (cb: (what: string) => void) => () => void;
     };
   }
 }
@@ -43,8 +46,13 @@ export const api = {
   saveSettings: (body: Record<string, unknown>) => req<Settings>("POST", "/api/settings", body),
   accounts: () => req<Account[]>("GET", "/api/accounts"),
   refreshAccounts: (force = false) => req<Account[]>("POST", `/api/accounts/refresh${force ? "?force=true" : ""}`),
-  history: (key: string, sessionId?: string, limit = 300) =>
-    req<Msg[]>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=${limit}${sessionId ? `&session_id=${sessionId}` : ""}`),
+  /** A part of a conversation: the newest rows, the rows before a time (scrolling up), or all from a time on. */
+  page: (key: string, o: { sessionId?: string | null; limit?: number; before?: number; after?: number } = {}) =>
+    req<Page>("GET", `/api/sessions/${encodeURIComponent(key)}/history?limit=${o.limit ?? 120}`
+      + (o.sessionId ? `&session_id=${o.sessionId}` : "") + (o.before != null ? `&before=${o.before}` : "")
+      + (o.after != null ? `&after=${o.after}` : "")),
+  /** Something that waits for you: answer a question, have a failed turn picked up again, or put it away. */
+  attention: (id: string, action: "answer" | "retry" | "dismiss", text = "") => req("POST", `/api/attention/${id}`, { action, text }),
   send: (key: string, text: string, attachments: string[] = []) =>
     req("POST", `/api/sessions/${encodeURIComponent(key)}/message`, { text, attachments }),
   commands: (key: string) => req<Command[]>("GET", `/api/sessions/${encodeURIComponent(key)}/commands`),
@@ -123,13 +131,14 @@ export function errorText(e: unknown): string {
   return m ? JSON.parse(`"${m[1]}"`) : String((e as Error)?.message ?? e);
 }
 
-/** Live events from core; reconnects on its own. onOpen fires on every (re)connect so callers can resync. */
-export function connectEvents(onEvent: (e: any) => void, onOpen: () => void, onClose: () => void) {
+/** Live events from core; reconnects on its own. `since` says which events are already known ("since=41&boot=ab12"):
+ *  core then sends only what was missed, in a "hello" event saying whether everything must be loaded again. */
+export function connectEvents(onEvent: (e: any) => void, onOpen: () => void, onClose: () => void, since: () => string = () => "") {
   let ws: WebSocket | null = null;
   let stopped = false;
   let delay = 500;
   const open = () => {
-    ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`);
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}${since() ? `&${since()}` : ""}`);
     ws.onopen = () => { delay = 500; onOpen(); };
     ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch { /* ignore malformed */ } };
     ws.onclose = () => {

@@ -20,6 +20,7 @@ export function useTheme(): [Theme, (t: Theme) => void] {
     const apply = () => {
       const dark = theme === "dark" || (theme === "system" && mq.matches);
       document.documentElement.classList.toggle("dark", dark);
+      document.documentElement.classList.toggle("light", !dark);  // src/j.css: dark is its default
     };
     apply();
     mq.addEventListener("change", apply);

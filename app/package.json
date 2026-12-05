@@ -2,7 +2,7 @@
   "name": "principal",
   "productName": "Principal",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "license": "AGPL-3.0-only",
   "author": "Yufei Zhao",
   "description": "One principal. Many agents.",

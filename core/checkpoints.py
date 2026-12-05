@@ -5,12 +5,17 @@ data/checkpoints/<lab>.git. The project gets no .git of its own and nothing in i
 git repository keeps its branches, index and stash as they are). The difference between the two records is what
 changed during the turn: it shows in the conversation, goes into the record handed back to whoever asked, and can
 be undone. Left out: what the project's .gitignore lists, the usual data and weight folders and formats (EXCLUDE),
-and files over 10 MB. Protect raw data with read-only folders instead (core/protect.py).
+files over 10 MB, and result-like files (JSON, CSV, logs) over 512 KB: experiment outputs rewritten at every step
+were nine tenths of what these repositories held. Protect raw data with read-only folders instead (core/protect.py).
+
+The repositories are packed in the background now and then (tidy_forever): git keeps every record as loose files
+until someone packs them, and records older than the newest KEEP of a role are dropped after two weeks.
 """
 
 import asyncio
 import logging
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -21,6 +26,10 @@ log = logging.getLogger("checkpoints")
 
 ROOT = DATA / "checkpoints"
 BIG = 10 * 1024 * 1024
+RESULTS = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".log")  # written by programs, not by hand, when large
+RESULTS_BIG = 512 * 1024
+TIDY_EVERY = 7 * 86400   # seconds between two packings of one repository
+TIDY_LOOSE = 3000        # ... or sooner, once this many loose objects have piled up
 MAX_FILES = 20000
 KEEP = 60  # records kept per role (older ones are let go)
 EXCLUDE = """\
@@ -111,7 +120,7 @@ class Checkpoints:
         big = []
         for f in files:
             try:
-                if (work / f).stat().st_size > BIG:
+                if (work / f).stat().st_size > (RESULTS_BIG if f.lower().endswith(RESULTS) else BIG):
                     big.append(f)
             except OSError:
                 pass
@@ -195,6 +204,44 @@ class Checkpoints:
                 except (CheckpointError, subprocess.SubprocessError, OSError) as e:
                     self.off[lab["id"]] = str(e)
                     log.warning("%s: no checkpoint: %s", lab["id"], e)
+
+    # ---- housekeeping ----
+    @staticmethod
+    def _size(repo: Path) -> int:
+        return sum(f.stat().st_size for f in repo.rglob("*") if f.is_file())
+
+    def _tidy(self, repo: Path, force: bool = False) -> tuple[int, int] | None:
+        """Pack one shadow repository if it is due. Safe while turns run: git packs beside whoever is writing, and
+        only unreachable objects older than two weeks go, so recent turns stay undoable."""
+        mark = repo / "principal-tidied"
+        age = time.time() - mark.stat().st_mtime if mark.exists() else None
+        if not force and age is not None and age < TIDY_EVERY:
+            loose = sum(1 for d in (repo / "objects").iterdir() if len(d.name) == 2 for _ in d.iterdir())
+            if loose < TIDY_LOOSE:
+                return None
+        before = self._size(repo)
+        # in the background of a machine that may be training: lowest CPU and disk priority, two threads, little memory
+        quiet = (["ionice", "-c", "3"] if shutil.which("ionice") else []) + ["nice", "-n", "19"]
+        r = subprocess.run([*quiet, "git", f"--git-dir={repo}", "-c", "pack.threads=2", "-c", "pack.windowMemory=256m",
+                            "gc", "--quiet", "--prune=2.weeks.ago"],
+                           capture_output=True, timeout=3600, env={**os.environ, **GIT_ENV})
+        if r.returncode:
+            raise CheckpointError(r.stderr.decode(errors="replace").strip()[:300])
+        mark.write_text(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+        return before, self._size(repo)
+
+    async def tidy_forever(self):
+        """Keep the shadow repositories small: a few minutes after start, then a look every six hours."""
+        await asyncio.sleep(180)
+        while True:
+            for repo in sorted(ROOT.glob("*.git")) if ROOT.is_dir() else []:
+                try:
+                    done = await asyncio.to_thread(self._tidy, repo)
+                    if done:
+                        log.info("%s: packed, %d MB -> %d MB", repo.name, done[0] >> 20, done[1] >> 20)
+                except (CheckpointError, subprocess.SubprocessError, OSError) as e:
+                    log.warning("%s: could not pack: %s", repo.name, e)
+            await asyncio.sleep(6 * 3600)
 
     # ---- undo ----
     def _undo(self, lab: dict, before: str, after: str, paths: list[str] | None) -> dict:

@@ -11,7 +11,9 @@
   lab accept <编号> ["备注"]         验收通过
   lab reject <编号> "<原因>"         退回重做（原因会转给对方）
   lab tell <成员> "<内容>"          留言，不等回复（比如转达用户的答复）
-  lab report "<内容>"               向秘书上报，秘书转告用户（PI 请示用这个）
+  lab report "<内容>" [--option "<选项>"]...
+                                   向秘书上报，秘书转告用户（PI 请示用这个）。要用户拍板时带上选项，
+                                   用户在 APP 里点一下就答复你
   lab note "<决定>"                 记一条重要决定到 .lab/decisions.md
 
 长任务（训练、评测、数据处理：不跟着这一轮结束，断网、APP 关了也继续）
@@ -119,8 +121,13 @@ def main(argv: list[str]):
         need(args, 1, f"lab {cmd} <编号>")
         lab(cmd, run=int(args[0].lstrip("#")), lines=int(args[1]) if len(args) > 1 else 60)
     elif cmd in ("report", "note"):
+        options = []
+        while cmd == "report" and "--option" in args[:-1]:
+            i = args.index("--option")
+            options.append(args[i + 1])
+            args = args[:i] + args[i + 2:]
         need(args, 1, f'lab {cmd} "<内容>"')
-        lab(cmd, text=" ".join(args))
+        lab(cmd, text=" ".join(args), options=options)
     elif cmd == "res":
         what, rest = (args[0], args[1:]) if args else ("", [])
         heavy = "--heavy" in rest

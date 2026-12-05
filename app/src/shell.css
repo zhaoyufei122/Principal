@@ -1,0 +1,80 @@
+/* What the shell, the rail and headquarters need beyond src/j.css. */
+
+/* the window has no title bar: the strip on top (.winbar, src/j.css) moves it, and so does the top of each panel */
+.rail-head, .top, .r-head { -webkit-app-region: drag; }
+.rail-head button, .top button, .r-head button, .r-head [role="button"], .r-who { -webkit-app-region: no-drag; }
+
+/* a line to the secretary, written at headquarters */
+.askbox { margin: 16px 0 2px; }
+.askbox .composer { min-height: 48px; gap: 8px; padding: 5px 6px 5px 11px; background: var(--card); }
+.askbox .composer input { font-size: 14px; }
+.askbox .composer input:disabled { opacity: .6; }
+.askbox .askopen { height: 30px; padding: 0 11px; border-radius: 15px; font-size: 12.5px; color: var(--t3); white-space: nowrap; flex-shrink: 0; transition: background .15s, color .15s; }
+.askbox .askopen:hover { background: var(--hover); color: var(--t1); }
+.askbox .askfail { margin: 6px 12px 0; font-size: 12px; color: rgb(var(--red)); }
+.liveln.go { cursor: pointer; }
+.liveln.go:hover span:not(.num) { color: var(--t1); }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing * { -webkit-app-region: no-drag; }
+
+/* older components sit inside the glass columns */
+.page section, .page .legacy { margin-top: 30px; }
+.page h2 { font-size: 14px; }
+
+/* rail */
+.grp-h .tw { cursor: pointer; }
+.grp-h .tw:hover { background: var(--hover); color: var(--t1); }
+.mem .act, .row .act { margin-left: 2px; }
+.dev .tile { width: 16px; height: 16px; }
+.rail-empty { padding: 4px 18px 6px; font-size: 12px; color: var(--t3); line-height: 1.6; }
+.ver { cursor: pointer; }
+.offline { margin: 0 10px 8px; padding: 7px 10px; border-radius: 10px; font-size: 12px; color: rgb(var(--red)); background: rgb(var(--red) / .1); display: flex; align-items: center; gap: 7px; }
+
+/* finder: jump to a person, a lab or a task */
+.finder { width: min(560px, 92vw); border-radius: 18px; background: var(--pop); box-shadow: 0 0 0 1px var(--ln), var(--shadow); animation: rise .25s var(--ease) both; overflow: hidden; align-self: start; margin-top: 14vh; }
+.finder .fin { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 16px; color: var(--t3); border-bottom: 1px solid var(--ln); }
+.finder input { flex: 1; background: none; border: 0; outline: 0; font-size: 15px; }
+.finder input::placeholder { color: var(--t3); }
+.finder .list { max-height: 46vh; overflow-y: auto; padding: 6px; }
+.finder .lbl { font-size: 11.5px; color: var(--t3); padding: 8px 10px 3px; }
+.finder .it { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px; border-radius: 9px; text-align: left; font-size: 13.5px; color: var(--t2); }
+.finder .it.on, .finder .it:hover { background: var(--sel); color: var(--t1); }
+.finder .it small { margin-left: auto; font-size: 12px; color: var(--t3); white-space: nowrap; }
+.finder .it span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finder .none { padding: 22px; text-align: center; color: var(--t3); font-size: 13px; }
+
+/* top bar */
+.connb.off { color: rgb(var(--red)); }
+.dot.bad { background: rgb(var(--red)); }
+.qrow .qt { flex: 1; min-width: 0; }
+.qrow .qt b small { font-weight: 400; color: var(--t3); margin-left: 6px; font-size: 11.5px; }
+.qrow .qt .bal { color: var(--t2); }
+
+/* what waits for you */
+.appr { outline: 0; }
+.appr .cmd { white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow-y: auto; }
+.appr-h { cursor: pointer; }
+.ask { flex-wrap: wrap; }
+.ask .qq { cursor: pointer; }
+.ask .q1 { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.ask .q1.open { -webkit-line-clamp: unset; }
+.ask.failed .q1 { font-weight: 400; font-size: 13.5px; line-height: 1.6; color: var(--t2); -webkit-line-clamp: 3; }
+.ask.failed { box-shadow: inset 0 0 0 1px rgb(var(--red) / .25); }
+.ask .quick { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+.ask .reply { flex-basis: 100%; display: flex; gap: 8px; margin-top: 2px; }
+.ask .reply input { flex: 1; height: 36px; border-radius: 10px; background: var(--field); border: 0; outline: 0; padding: 0 12px; font-size: 13.5px; box-shadow: inset 0 0 0 1px var(--ln); }
+.ask .reply input:focus { box-shadow: inset 0 0 0 1.5px rgb(var(--acc) / .6); }
+.need .in { animation: rise .4s var(--ease) both; }
+
+/* lab cards */
+.lab.dragging { opacity: .4; }
+.labs { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.stage { background: none; border: 0; padding: 0; }
+
+/* names in the rail never wrap: a long one ends in … */
+.dev .nm, .mem .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem .nm { flex-shrink: 1; }
+
+/* a lab where nobody is at work is one line in the rail: its name and how many are in it */
+.grp-h .n-idle { font-size: 11.5px; color: var(--t3); min-width: 20px; height: 20px; padding: 0 5px; border-radius: 6px; flex-shrink: 0; }
+.grp-h .n-idle:hover { background: var(--hover); color: var(--t1); }
