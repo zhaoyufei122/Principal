@@ -71,10 +71,17 @@ export const api = {
   removeResource: (id: string) => req("DELETE", `/api/resources/${id}`),
   saveRobot: (body: Record<string, unknown>) => req<Resource>("POST", "/api/robots", body),
   checkResources: (id?: string) => req<{ resources: Resource[] }>("POST", `/api/resources/check${id ? `?rid=${id}` : ""}`),
-  releaseResource: (id: string) => req("POST", `/api/resources/${id}/release`),
+  /** Take back one use of a resource (`lease`), or all of them. */
+  releaseResource: (id: string, lease?: string) =>
+    req("POST", `/api/resources/${id}/release${lease ? `?lease=${encodeURIComponent(lease)}` : ""}`),
   resourceHistory: (id: string) => req<{ ts: number; who: string; what: string; detail: string }[]>("GET", `/api/resources/${id}/history`),
   providers: () => req<Catalog>("GET", "/api/providers"),
   labs: () => req<Lab[]>("GET", "/api/labs"),
+  /** Who each template would start with besides the PI, on the CLIs this computer has (`was`: the vendor it
+   *  would have had, not installed here). */
+  labTemplates: (provider: string, model: string) =>
+    req<Record<string, (Pick<Role, "id" | "title" | "kind" | "provider" | "model" | "effort"> & { was?: string })[]>>(
+      "GET", `/api/labs/templates?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`),
   createLab: (body: { name: string; mode: "new" | "import"; path?: string; template: string; pi: { provider: string; model: string; effort: string } }) =>
     req<Lab>("POST", "/api/labs", body),
   removeLab: (id: string) => req("DELETE", `/api/labs/${id}`),

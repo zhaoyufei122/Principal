@@ -29,6 +29,7 @@ log = logging.getLogger("runs")
 
 TAIL_LINES = 40
 STOP_GRACE = 15  # seconds between SIGTERM and SIGKILL
+STATUS_WORD = {"running": "运行中", "done": "完成", "failed": "失败", "stopped": "已停止", "lost": "状态不明"}
 
 
 def _start_ticks(pid: int) -> str | None:
@@ -108,7 +109,7 @@ class Runs:
         runs = self.listing(lab["id"])[:15]
         if not runs:
             return {"text": "这个实验室还没有运行过 lab run。"}
-        word = {"running": "运行中", "done": "完成", "failed": "失败", "stopped": "已停止", "lost": "状态不明"}
+        word = STATUS_WORD
         rows = []
         for r in runs:
             took = _duration((r.get("finished") or time.time()) - r["started"])
@@ -160,8 +161,12 @@ class Runs:
     def stop(self, lab_id: str, rid: int, by: str) -> dict:
         lab = self.labs.get(lab_id)
         run = self.get(lab, rid)
+        if run["status"] == "running" and (lab_id, rid) in self.active:
+            # it may have ended since the last look (every 3 s): then it ended by itself, and is recorded as such
+            self._check(lab_id, rid, self.active[(lab_id, rid)])
+            run = self.get(lab, rid)
         if run["status"] != "running":
-            return {"text": f"运行 #{rid} 已经结束了。"}
+            return {"text": f"运行 #{rid} 已经结束了（{STATUS_WORD.get(run['status'], run['status'])}）。"}
         run.update(stopping=True, stopped_by=by)
         self._save(lab, run)
         self.active[(lab_id, rid)] = run

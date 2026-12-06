@@ -236,8 +236,10 @@ class Labs:
         if any(Path(l["path"]) == folder for l in self.labs.values()):
             raise LabError("这个文件夹已经是一个实验室了")
         before = read_json(folder / ".lab/lab.json", None) if mode == "import" and not robot else None
-        if before and before.get("roles") and before.get("id") and before["id"] not in self.labs:
-            return self._restore(before, folder, name)
+        if before and before.get("roles") and before.get("id"):
+            if before["id"] not in self.labs:
+                return self._restore(before, folder, name)
+            return self._copy(before, folder, name)  # a copy of a lab that is still on the list
         lab_id = (robot if robot.startswith("robot") else f"robot-{robot}") if robot else _slug(folder.name, f"lab-{len(self.labs) + 1}")
         while lab_id in self.labs:
             lab_id += "-2"
@@ -254,7 +256,7 @@ class Labs:
                   "duty": ROBOT_DUTY if robot else "本实验室的最高技术负责人：定方案、拆任务、验收结果；可以自己动手，也可以派给执行岗位。",
                   "provider": pi.get("provider", "claude"), "model": pi.get("model", "claude-opus-5-5"),
                   "effort": pi.get("effort", "max")}]
-        roles += [dict(r) for r in TEMPLATES.get(template, [])]
+        roles += [{k: v for k, v in r.items() if k != "was"} for r in self.team(template, roles[0])]
         lab = {"id": lab_id, "name": name, "path": str(folder), "created": time.time(), "template": template, "roles": roles}
         if robot:
             lab.update(kind="robot", robot=robot)
@@ -265,6 +267,28 @@ class Labs:
         what = "机器人的负责人上岗" if robot else "实验室创建"
         self.log(lab, {"kind": "system", "text": f"{what}（{'导入' if mode == 'import' else '新建'}：{folder}）"})
         return lab
+
+    @staticmethod
+    def team(template: str, pi: dict) -> list[dict]:
+        """The members a template starts with besides the PI, each on a CLI this computer has. One whose CLI is not
+        installed gets another vendor's (a reviewer preferably not the PI's, for a look of its own; else the PI's
+        brain); `was` names the vendor it would have had. Without any CLI the template is as it is."""
+        from core.providers import catalog
+        have = catalog()
+        out = []
+        for r in TEMPLATES.get(template, []):
+            r = dict(r)
+            if have and r["provider"] not in have:
+                pi_vendor = pi.get("provider", "claude")
+                others = [p for p in have if p != pi_vendor]
+                vendor = others[0] if others and r["kind"] == "reviewer" else pi_vendor if pi_vendor in have else next(iter(have))
+                models = [m["id"] for m in have[vendor]["models"]]
+                efforts = have[vendor].get("efforts") or []
+                model = pi.get("model") if vendor == pi_vendor and pi.get("model") in models else (models or [""])[0]
+                r.update(was=r["provider"], provider=vendor, model=model,
+                         effort=r["effort"] if r["effort"] in efforts or not efforts else efforts[-1])
+            out.append(r)
+        return out
 
     def _restore(self, lab: dict, folder: Path, name: str) -> dict:
         """A folder that was a lab before (taken off the list, or back from the trash) is that lab again: its members,
@@ -278,6 +302,25 @@ class Labs:
             self._ensure_session(lab, r)
         self._save(lab)
         self.log(lab, {"kind": "system", "text": f"实验室恢复（导入：{folder}），原来的 {len(lab['roles'])} 个岗位都在"})
+        return lab
+
+    def _copy(self, lab: dict, folder: Path, name: str) -> dict:
+        """A copy of the folder of a lab that is still on the list: a lab of its own with the same members (its tasks
+        name them), under an id of its own. Its members start new conversations; the original's stay with it."""
+        source = self.labs[lab["id"]]["name"]
+        lab_id = _slug(folder.name, f"lab-{len(self.labs) + 1}")
+        while lab_id in self.labs:
+            lab_id += "-2"
+        lab = {k: v for k, v in lab.items() if k not in ("kind", "robot")}  # a robot has one keeper: the original
+        lab.update(id=lab_id, name=name, path=str(folder), created=time.time())
+        for r in lab["roles"]:
+            upgrade_model(r)
+        self.labs[lab_id] = lab
+        for r in lab["roles"]:
+            self._ensure_session(lab, r, fresh=True)
+        self._save(lab)
+        self.log(lab, {"kind": "system", "text": f"实验室导入（导入：{folder}）：是「{source}」的副本，"
+                                                 f"{len(lab['roles'])} 个岗位照原样，对话从头开始"})
         return lab
 
     def rename(self, lab_id: str, name: str):
@@ -303,6 +346,8 @@ class Labs:
             self.sessions.remove(key_of(lab_id, r["id"]))
         del self.labs[lab_id]
         self._save_registry()
+        if self.resources:  # what its members held or waited for goes to the next in line
+            self.resources.forget(lambda k: (parse_key(k) or ("",))[0] == lab_id)
         self.bus.publish("labs", labs=self.listing())
 
     def add_role(self, lab_id: str, title: str, kind: str, duty: str, provider: str, model: str, effort: str,
@@ -366,6 +411,8 @@ class Labs:
         lab["roles"].remove(role)
         self.sessions.remove(key_of(lab_id, role_id))
         self._save(lab)
+        if self.resources:  # what it held or waited for goes to the next in line
+            self.resources.forget(lambda k: k == key_of(lab_id, role_id))
         self._tell_pi(lab, f"成员 {role_id}（{role['title']}）已被移出实验室。")
 
     def candidates(self, lab_id: str, role_id: str) -> list[dict]:
@@ -764,6 +811,8 @@ class Labs:
         role = self.role(lab, task["owner"])
         who = "你" if caller == "user" else self._title(caller)
         task.update(status="doing", rejected=(task.get("rejected") or 0) + 1, verdict=text.strip())
+        for k in ("accepted_by", "accepted"):  # sent back after it was accepted: open again
+            task.pop(k, None)
         self._save_tasks(lab, tasks)
         self.log(lab, {"kind": "reject", "from": who, "to": role["title"], "task": tid, "text": text.strip()})
         crit = f"\n验收标准：{task['criteria']}" if task.get("criteria") else ""
@@ -806,18 +855,20 @@ class Labs:
             return                  # start closes it and tells you and whoever assigned it (reconcile)
         r = fut.result()
         tasks = self.tasks(lab["id"])
-        review = False
+        review = accepted = False
         for t in tasks:
             if t["id"] == task["id"]:
-                review = r.ok and bool(t.get("criteria"))
-                t.update(status="review" if review else "done" if r.ok else ("cancelled" if r.extra.get("cancelled") else "failed"),
-                         finished=time.time(), result=(r.text if r.ok else r.error)[:4000])
+                accepted = t["status"] == "done" and bool(t.get("accepted_by"))  # accepted while it was still at it
+                review = r.ok and bool(t.get("criteria")) and not accepted
+                status = "done" if accepted else "review" if review else "done" if r.ok else \
+                    ("cancelled" if r.extra.get("cancelled") else "failed")
+                t.update(status=status, finished=time.time(), result=(r.text if r.ok else r.error)[:4000])
                 task = t
         self._save_tasks(lab, tasks)
         self.log(lab, {"kind": "task_done", "from": role["title"], "to": self._title(caller), "task": task["id"], "ok": r.ok,
                        "text": r.text if r.ok else r.error})
         if caller in self.sessions.specs:
-            status = "待验收" if review else "完成" if r.ok else "没有完成"
+            status = "完成（已验收）" if accepted else "待验收" if review else "完成" if r.ok else "没有完成"
             text = full_record(r)
             if review:
                 text += (f"\n\n——\n这个任务带了验收标准：\n{task['criteria']}\n请逐条核对（以实际改动和运行记录为准，不只看它怎么说），"

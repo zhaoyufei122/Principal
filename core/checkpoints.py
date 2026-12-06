@@ -96,7 +96,7 @@ class Checkpoints:
         self.off: dict[str, str] = {}           # lab -> why it has no checkpoints
 
     # ---- git plumbing (blocking; called in a thread) ----
-    def _git(self, lab: dict, *args: str, timeout: float = 180) -> str:
+    def _git(self, lab: dict, *args: str, timeout: float = 180, data: bytes | None = None) -> str:
         repo = ROOT / f"{lab['id']}.git"
         if not repo.exists():
             ROOT.mkdir(parents=True, exist_ok=True)
@@ -106,7 +106,7 @@ class Checkpoints:
             for k, v in (("core.bare", "false"), ("core.quotepath", "false"), ("gc.auto", "0")):
                 subprocess.run(["git", f"--git-dir={repo}", "config", k, v], check=True, capture_output=True)
         r = subprocess.run(["git", f"--git-dir={repo}", f"--work-tree={lab['path']}", *args], capture_output=True,
-                           cwd=lab["path"], timeout=timeout, env={**os.environ, **GIT_ENV})
+                           cwd=lab["path"], timeout=timeout, env={**os.environ, **GIT_ENV}, input=data)
         if r.returncode:
             raise CheckpointError(r.stderr.decode(errors="replace").strip()[:300])
         return r.stdout.decode("utf-8", errors="surrogateescape")
@@ -119,8 +119,8 @@ class Checkpoints:
             raise CheckpointError(f"要记录的文件太多（{len(files)} 个）。把数据目录写进项目的 .gitignore 就能减少。")
         big = []
         for f in files:
-            try:
-                if (work / f).stat().st_size > (RESULTS_BIG if f.lower().endswith(RESULTS) else BIG):
+            try:  # (a link is recorded as the link, whatever the size of what it points at)
+                if (work / f).lstat().st_size > (RESULTS_BIG if f.lower().endswith(RESULTS) else BIG):
                     big.append(f)
             except OSError:
                 pass
@@ -244,6 +244,13 @@ class Checkpoints:
             await asyncio.sleep(6 * 3600)
 
     # ---- undo ----
+    def _now(self, lab: dict, rel: str) -> str | None:
+        """What is at a path now, as git names it: a symbolic link by where it points (hash-object would follow it)."""
+        path = Path(lab["path"]) / rel
+        if path.is_symlink():
+            return self._git(lab, "hash-object", "--stdin", data=os.fsencode(os.readlink(path))).strip()
+        return self._git(lab, "hash-object", "--", rel).strip() if path.is_file() else None
+
     def _undo(self, lab: dict, before: str, after: str, paths: list[str] | None) -> dict:
         work = Path(lab["path"])
         files = [f for f in self._diff(lab, before, after) if not paths or f["path"] in paths]
@@ -252,7 +259,7 @@ class Checkpoints:
         for f in files:
             path = work / f["path"]
             expected = None if f["status"] == "D" else self._git(lab, "rev-parse", f"{after}:{f['path']}").strip()
-            current = self._git(lab, "hash-object", "--", f["path"]).strip() if path.is_file() else None
+            current = self._now(lab, f["path"])
             if current != expected:  # changed again after that turn: leave it alone
                 kept.append(f["path"])
                 continue

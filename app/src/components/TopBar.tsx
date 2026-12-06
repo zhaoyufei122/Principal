@@ -7,8 +7,12 @@ import { ago, resetText } from "../util";
 import { I, Pop, Tile } from "./atoms";
 
 const left = (w: UsageWindow) => Math.max(0, Math.min(100, 100 - w.used_pct));
-/** The window of an account that is closest to running out. */
-const tightest = (a: Account) => a.windows.reduce<UsageWindow | null>((m, w) => (!m || left(w) < left(m) ? w : m), null);
+/** The window of an account's own quota that is closest to running out (Antigravity's Gemini ring is Gemini's,
+ *  not the Claude/GPT quota it also lends, which is listed beside it). */
+const tightest = (a: Account) => {
+  const own = a.windows.filter((w) => w.own !== false);
+  return (own.length ? own : a.windows).reduce<UsageWindow | null>((m, w) => (!m || left(w) < left(m) ? w : m), null);
+};
 const LOW = 20;
 
 function Ring({ a }: { a: Account }) {

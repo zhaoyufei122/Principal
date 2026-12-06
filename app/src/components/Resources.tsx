@@ -178,9 +178,9 @@ export function ResourceModal({ r, all, onClose, onEdit }: { r: Resource; all: R
           {r.leases.length === 0 && r.queue.length === 0 && <div className="text-muted">没人在用。</div>}
           <div className="space-y-1.5">
             {r.leases.map((l, i) => (
-              <div key={i} className="flex items-center gap-2 rounded-lg bg-sunken/70 px-3 py-1.5">
+              <div key={l.id ?? i} className="flex items-center gap-2 rounded-lg bg-sunken/70 px-3 py-1.5">
                 <span className="min-w-0 flex-1 truncate">{l.who}：{l.purpose}{l.heavy ? "（重活）" : ""} · {span(l.since)}</span>
-                <button onClick={() => api.releaseResource(r.id).catch(() => {})} title="收回：它会被告知不要再用"
+                <button onClick={() => l.id && api.releaseResource(r.id, l.id).catch(() => {})} title="收回这一条：它会被告知不要再用"
                         className="shrink-0 text-[11.5px] text-muted hover:text-critical">收回</button>
               </div>
             ))}

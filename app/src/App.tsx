@@ -95,8 +95,17 @@ export default function App() {
   useEffect(() => startStore(), []);
   useAttentionBridge();
   const ok = !!info && !("error" in info);
-  // a fresh install opens the settings as a welcome
-  useEffect(() => { if (ok) api.settings().then((v) => v.first_run && setSettingsOpen(true)).catch(() => {}); }, [ok]);
+  // a fresh install opens the settings as a welcome: asked once core has answered (it may still be starting when
+  // the window knows its port), and asked again if that fails
+  const synced = useStore((s) => s.synced);
+  useEffect(() => {
+    if (!synced) return;
+    let gone = false, timer = 0;
+    const ask = (wait: number) => api.settings().then((v) => { if (!gone && v.first_run) setSettingsOpen(true); })
+      .catch(() => { if (!gone) timer = window.setTimeout(() => ask(Math.min(wait * 2, 8000)), wait); });
+    ask(500);
+    return () => { gone = true; clearTimeout(timer); };
+  }, [synced]);
 
   // the startup animation plays at least once through, then fades out over the app
   const [minDone, setMinDone] = useState(false);

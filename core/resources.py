@@ -31,7 +31,7 @@ from pathlib import Path
 from core import sandbox
 from core.bus import EventBus
 from core.config import DATA, ROOT, read_json, write_json
-from core.labs import LabError, SECRETARY
+from core.labs import LabError, SECRETARY, parse_key
 
 log = logging.getLogger("resources")
 
@@ -159,6 +159,7 @@ class Resources:
             self.items.insert(0, {"id": "local", "name": "本机", "kind": "local", "note": "运行 Principal 的这台电脑",
                                   "created": time.time()})
             self._save()
+        self.forget(self.gone)  # left behind by a role taken out before this was looked after
 
     # ---- the registry ----
     def _save(self):
@@ -360,6 +361,36 @@ class Resources:
             await asyncio.sleep(CHECK_EVERY)
 
     # ---- leases: who is using what ----
+    def gone(self, holder: str) -> bool:
+        """Is this no longer anyone: a role taken out of its lab, or the member of a lab taken off the list? (A lab
+        whose folder is away for now keeps its members, and so what they hold.)"""
+        parsed = parse_key(holder)
+        if not parsed:
+            return False
+        lab = self.labs.labs.get(parsed[0])
+        if lab is None:
+            return not any(e.get("id") == parsed[0] for e in self.labs.missing)
+        return not any(r["id"] == parsed[1] for r in lab["roles"])
+
+    def forget(self, who) -> None:
+        """Whoever `who(holder)` says has left: its uses end and its places in the queue go, and the next in line
+        gets what it held."""
+        leases = [l for l in self.leases if who(l["holder"])]
+        queued = [q for q in self.queue if who(q["holder"])]
+        if not leases and not queued:
+            return
+        self.leases = [l for l in self.leases if l not in leases]
+        self.queue = [q for q in self.queue if q not in queued]
+        for l in leases:
+            r = next((x for x in self.items if x["id"] == l["res"]), None)
+            if r:
+                self._log("", r, "收回", f"{l['who']} 已经不在了（{l['purpose']}）")
+        self._save()
+        for rid in {l["res"] for l in leases}:
+            if r := next((x for x in self.items if x["id"] == rid), None):
+                self._next(r)
+        self._publish()
+
     def _holder(self, caller: str) -> tuple[str, str | None]:
         lab, who = self.labs._who(caller)
         return who, (lab["id"] if lab else None)
@@ -402,9 +433,11 @@ class Resources:
         self._log(who["holder"], r, "开始用", who["purpose"] + ("（重活）" if who["heavy"] else ""))
         self._publish()
 
-    def done(self, caller: str, ref: str, by_you: bool = False) -> dict:
+    def done(self, caller: str, ref: str, by_you: bool = False, lease: str | None = None) -> dict:
+        """Release what the caller holds of it; or, `by_you`, take back one use (`lease`) or all of them."""
         r = self.get(ref)
-        mine = [l for l in self.leases if l["res"] == r["id"] and (by_you or l["holder"] == caller)]
+        mine = [l for l in self.leases if l["res"] == r["id"]
+                and ((not lease or l.get("id") == lease) if by_you else l["holder"] == caller)]
         self.queue = [q for q in self.queue if not (q["res"] == r["id"] and q["holder"] == caller)]
         if not mine:
             self._save()
@@ -423,10 +456,18 @@ class Resources:
     def _next(self, r: dict):
         """Hand a freed resource to whoever waits for it, in order, as far as it can be shared."""
         for q in [q for q in self.queue if q["res"] == r["id"]]:
+            if self.gone(q["holder"]):  # left while it waited
+                self.queue.remove(q)
+                continue
             if self._conflict(r, q["heavy"], q["holder"]) is not None:
                 break
             self.queue.remove(q)
-            self._grant(r, {k: q[k] for k in ("holder", "who", "lab", "purpose", "heavy")})
+            if held := next((l for l in self.leases if l["res"] == r["id"] and l["holder"] == q["holder"]), None):
+                held.update(heavy=held["heavy"] or q["heavy"], purpose=q["purpose"])  # light use that waited to be heavy
+                self._save()
+                self._log(q["holder"], r, "改成重活", q["purpose"])
+            else:
+                self._grant(r, {k: q[k] for k in ("holder", "who", "lab", "purpose", "heavy")})
             if q["holder"] in self.sessions.specs:
                 self.sessions.submit(q["holder"], f"轮到你了：「{r['name']}」现在归你用（{q['purpose']}）。"
                                                   f"用完 lab res done {r['name']}。", via="lab", label=f"资源 · {r['name']}")

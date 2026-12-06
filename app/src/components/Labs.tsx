@@ -41,6 +41,9 @@ const TEMPLATES = [
   { id: "lead_split", name: "主导 + 分工", desc: "PI 拆任务，两位执行员各做一块（DOA 的做法）" },
 ];
 
+/** Vendors by name, for one that is not installed (the catalog lists only those that are). */
+const VENDOR: Record<string, string> = { claude: "Claude", codex: "Codex", kimi: "Kimi", agy: "Gemini", deepseek: "DeepSeek" };
+
 export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catalog; onClose: () => void; onCreated: (l: Lab) => void }) {
   const [mode, setMode] = useState<"new" | "import">("new");
   const [name, setName] = useState("");
@@ -49,6 +52,12 @@ export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catal
   const [pi, setPi] = useState<Brain>({ provider: "claude", model: "claude-opus-5-5", effort: "max" });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [root, setRoot] = useState<string | null>(null);  // where new folders go: the setting core uses
+  useEffect(() => { api.settings().then((v) => setRoot(v.labs_root.replace(/(.)\/+$/, "$1"))).catch(() => {}); }, []);
+  // who each template starts with on this computer: a vendor whose CLI is not installed is replaced before the lab is made
+  const [teams, setTeams] = useState<Awaited<ReturnType<typeof api.labTemplates>> | null>(null);
+  useEffect(() => { api.labTemplates(pi.provider, pi.model).then(setTeams).catch(() => {}); }, [pi.provider, pi.model]);
+  const vendor = (p: string) => catalog[p]?.name ?? VENDOR[p] ?? p;
 
   const pick = async () => {
     const p = await window.principal.pickFolder();
@@ -83,14 +92,14 @@ export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catal
         ))}
       </div>
       {mode === "import" && (
-        <Field label="项目文件夹" hint="以前就是实验室的文件夹会原样恢复，成员都在，下面的岗位和 PI 不用选">
+        <Field label="项目文件夹" hint="以前就是实验室的文件夹（或它的副本）带着原来的成员导入，下面的岗位和 PI 不用选">
           <div className="flex gap-2">
             <input className={inputCls} value={path} onChange={(e) => setPath(e.target.value)} placeholder="~/projects/my-robot-project" />
             <Button onClick={pick}>选择…</Button>
           </div>
         </Field>
       )}
-      <Field label="名字" hint={mode === "new" ? `会在 ~/Desktop/${name || "名字"} 新建文件夹` : undefined}>
+      <Field label="名字" hint={mode === "new" && root !== null ? `会在 ${root === "/" ? "" : root}/${name.trim() || "名字"} 新建文件夹` : undefined}>
         <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="SmolVLA" autoFocus />
       </Field>
       <Field label="一开始的岗位">
@@ -100,6 +109,11 @@ export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catal
                     className={`block w-full rounded-lg px-3 py-2 text-left ring-1 ${template === t.id ? "bg-accent-soft ring-accent/50" : "ring-line hover:bg-sunken"}`}>
               <div className="text-[13px] font-medium">{t.name}</div>
               <div className="text-[11.5px] text-muted">{t.desc}</div>
+              {!!teams?.[t.id]?.length && (
+                <div className="mt-0.5 text-[11.5px] text-ink2">
+                  {teams[t.id].map((r) => `${r.title}：${vendor(r.provider)}${r.was ? `（本机没有 ${vendor(r.was)}）` : ""}`).join(" · ")}
+                </div>
+              )}
             </button>
           ))}
         </div>

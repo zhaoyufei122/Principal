@@ -271,8 +271,9 @@ def create_app(ctx: Ctx) -> FastAPI:
         return {"resources": ctx.resources.listing()}
 
     @app.post("/api/resources/{rid}/release", dependencies=[Depends(auth)])
-    async def resources_release(rid: str):
-        return ctx.resources.done("", rid, by_you=True)
+    async def resources_release(rid: str, lease: str | None = None):
+        """Take back one use (`lease`), or every use of it."""
+        return ctx.resources.done("", rid, by_you=True, lease=lease)
 
     @app.get("/api/resources/{rid}/history", dependencies=[Depends(auth)])
     async def resources_history(rid: str):
@@ -301,9 +302,11 @@ def create_app(ctx: Ctx) -> FastAPI:
     async def settings_save(body: SettingsIn):
         from core import settings
         try:
-            return await asyncio.to_thread(settings.save, body.model_dump(exclude_none=True))  # may ask Feishu
+            view = await asyncio.to_thread(settings.save, body.model_dump(exclude_none=True))  # may ask Feishu
         except ValueError as e:
             raise HTTPException(400, str(e))
+        ctx.labs.root = Path(view["labs_root"]).expanduser()  # this one needs no restart: new labs go there now
+        return view
 
     # ---- accounts / usage (left column) ----
     @app.get("/api/accounts", dependencies=[Depends(auth)])
@@ -522,6 +525,13 @@ def create_app(ctx: Ctx) -> FastAPI:
     @app.get("/api/labs", dependencies=[Depends(auth)])
     async def labs():
         return ctx.labs.listing()
+
+    @app.get("/api/labs/templates", dependencies=[Depends(auth)])
+    async def lab_templates(provider: str = "claude", model: str = ""):
+        """Who each template would start with on this computer, for the PI given (shown before a lab is made)."""
+        from core.labs import TEMPLATES
+        pi = {"provider": provider, "model": model}
+        return {t: await asyncio.to_thread(ctx.labs.team, t, pi) for t in TEMPLATES}
 
     @app.post("/api/labs", dependencies=[Depends(auth)])
     async def lab_create(body: LabIn):

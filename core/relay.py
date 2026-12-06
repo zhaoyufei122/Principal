@@ -142,12 +142,14 @@ class Channel:
 
 
 def covered(final: str, sent: list[str]) -> bool:
-    """Has the final answer already gone out piece by piece?"""
+    """Has the final answer already gone out piece by piece? Only what was sent counts: a short answer ("已完成")
+    nothing of which went out is not covered, however little is left of it."""
     norm = lambda s: re.sub(r"[\s*_`#>|-]+", "", s)
-    rest = norm(final)
+    whole = rest = norm(final)
     for t in sent:
-        rest = rest.replace(norm(t), "")
-    return len(rest) <= max(8, len(norm(final)) // 20)
+        if norm(t):
+            rest = rest.replace(norm(t), "")
+    return not rest or (len(rest) < len(whole) and len(rest) <= max(8, len(whole) // 20))
 
 
 class Streaming(Channel):

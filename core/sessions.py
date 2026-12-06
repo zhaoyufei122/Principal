@@ -97,6 +97,7 @@ class SessionManager:
         self._ops: dict[str, list[dict]] = {}  # changes to it not sent yet: streamed words go out together
         self._flush: dict[str, asyncio.TimerHandle] = {}
         self._own: dict[str, dict] = {}       # transcript file -> {"size", "rows"}: read once, then only what was added
+        self._found: dict[str, tuple[str, str]] = {}  # an old session's (vendor, folder), found by looking (_where)
         # What the last run of core still owed when it ended (you quit the APP while roles worked, or it crashed):
         # role -> {"since", "tasks", "asked"}. main hands it to Labs.reconcile, which tells you whose work was cut off.
         self.cut_off: dict[str, dict] = read_json(OWED_PATH, {})
@@ -193,7 +194,9 @@ class SessionManager:
 
     @staticmethod
     def _new_session(spec: dict):
-        spec.setdefault("past_sessions", []).append({"id": spec["session_id"], "ended": time.time()})
+        # which CLI it was in: after a change of vendor the old one is still read with its own parser
+        spec.setdefault("past_sessions", []).append({"id": spec["session_id"], "ended": time.time(),
+                                                     "provider": spec.get("provider"), "cwd": spec.get("cwd")})
         spec["session_id"] = str(uuid.uuid4())
         spec["started"] = False
 
@@ -330,11 +333,14 @@ class SessionManager:
             self.procs.pop(key, None)
             self.running_chain.pop(key, None)
             self._set_state(key, "idle")
+        # the session this turn was in: someone new may have taken the role meanwhile (a change of person or vendor
+        # without a handover), and what this turn says belongs to the one who said it
+        same = session_at_start in (spec["session_id"], spec.get("session_aliases", {}).get(spec["session_id"]))
         if key in self.cancelled:
             self.cancelled.discard(key)
-            result = TurnResult(False, "", spec["session_id"], extra={"cancelled": True},
+            result = TurnResult(False, "", session_at_start, extra={"cancelled": True},
                                 error="Principal 退出了，这一轮被打断。" if self.stopping else "你叫停了这一轮。")
-        elif result.ok and session_at_start in (spec["session_id"], spec.get("session_aliases", {}).get(spec["session_id"])):
+        elif result.ok and same:
             # Some CLIs (Codex) only name the session after its first turn (a terminal's adopts the name mid-turn).
             if result.session_id and result.session_id != spec["session_id"]:
                 spec.setdefault("session_aliases", {})[result.session_id] = spec["session_id"]
@@ -343,19 +349,19 @@ class SessionManager:
             spec.pop("brief_pending", None)
             self._save()
         result.extra["turn_id"] = turn_id
+        sid = spec["session_id"] if same else session_at_start
         if checkpoint and (changes := await self.checkpoints.end(checkpoint)):
             result.extra["changes"] = changes
         for step in result.extra.pop("steps", None) or []:  # CLIs whose own history the APP cannot read
-            self._append(key, {**step, "ts": time.time(), "turn_id": turn_id, "session_id": spec["session_id"]})
+            self._append(key, {**step, "ts": time.time(), "turn_id": turn_id, "session_id": sid})
         if changes := result.extra.get("changes"):  # measured by Principal, not reported by the agent
             self._append(key, {"role": "changes", "text": f"改动了 {changes['count']} 个文件", "ts": time.time(),
-                               "turn_id": turn_id, "session_id": spec["session_id"], **changes})
+                               "turn_id": turn_id, "session_id": sid, **changes})
         role, text = ("assistant", result.text) if result.ok else (
             ("cancelled" if result.extra.get("cancelled") else "error"), result.error)
-        self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id,
-                           "session_id": spec["session_id"],
+        self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id, "session_id": sid,
                            **{k: v for k, v in result.extra.items() if k in ("cost_usd", "duration_ms")}})
-        self.bus.publish("message", key=key, role=role, text=text, turn_id=turn_id)
+        self.bus.publish("message", key=key, role=role, text=text, turn_id=turn_id, **({} if same else {"former": True}))
         if self.attention:
             self.attention.turn_ended(key, result)
         if result.usage:
@@ -635,6 +641,26 @@ class SessionManager:
             rows = [r for r in rows if r.get("session_id") in ids]
         return rows
 
+    def _where(self, spec: dict, sid: str) -> tuple[str, str]:
+        """(vendor, folder) of a session of this role: the current one, or one in its past, which may have been with
+        another vendor. Sessions put in the past before that was written down are looked for where each CLI keeps
+        its files."""
+        here = (spec.get("provider", ""), spec.get("cwd", ""))
+        if sid == spec.get("session_id") or sid in (spec.get("session_aliases") or {}):
+            return here
+        past = next((p for p in spec.get("past_sessions") or [] if p.get("id") == sid), None)
+        if past is None:
+            return here
+        if past.get("provider"):
+            return past["provider"], past.get("cwd") or here[1]
+        if (found := self._found.get(sid)) is None:
+            found = next(((p, here[1]) for p in dict.fromkeys((here[0], "claude", "codex", "kimi", "agy"))
+                          if p and native_path(p, here[1], sid)), None)
+            if found is None:
+                return here
+            self._found[sid] = found
+        return found
+
     def _all_rows(self, key: str, session_id: str | None) -> list[dict]:
         """The CLI's own file is the full record (it includes everything before Principal adopted the
         session). Principal's transcript adds what the CLI never saw: errors, stops, notices, queued messages."""
@@ -646,7 +672,7 @@ class SessionManager:
         waiting = {it.ts for it in self.queues.get(key, [])}
         if waiting:
             own = [{**r, "queued": True} if r.get("role") == "user" and r.get("ts") in waiting else r for r in own]
-        full = native(spec.get("provider", ""), spec.get("cwd", ""), sid) if spec else None
+        full = native(*self._where(spec, sid), sid) if spec else None
         if full is None:
             return own
         last = full[-1]["ts"] if full else 0

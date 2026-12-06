@@ -1,4 +1,5 @@
-export type UsageWindow = { label: string; used_pct: number; resets_at: number | null; detail?: string };
+/** `own: false`: a quota the account lends for other vendors' models (Antigravity's Claude/GPT), not its own. */
+export type UsageWindow = { label: string; used_pct: number; resets_at: number | null; detail?: string; own?: boolean };
 
 export type Account = {
   id: string;

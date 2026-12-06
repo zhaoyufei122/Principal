@@ -193,6 +193,8 @@ function apply(e: any) {
       return tasksSoon();
     }
     case "message": {
+      // the last words of whoever had the role before (a new person came in while it was answering): its own record
+      if (e.former) return;
       const turnEnd = TURN_END.has(e.role) ? { ...s.turnEnd, [e.key]: { role: e.role, ts: e.ts } } : s.turnEnd;
       const live = e.role === "assistant" && s.turns[e.key]?.steps.length;  // already on screen as the turn's last step
       const row: Msg = { role: e.role, text: e.text, via: e.via, label: e.label, mid: e.mid, queued: e.queued, ts: e.ts, turn_id: e.turn_id };

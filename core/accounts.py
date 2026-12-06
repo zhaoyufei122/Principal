@@ -228,7 +228,9 @@ async def gemini(http: httpx.AsyncClient) -> dict | None:
             win = {"5h": "5 小时", "weekly": "每周"}.get(b.get("window"), b.get("window"))
             acc["windows"].append({"label": f"{group} · {win}",
                                    "used_pct": round(100 * (1 - float(b.get("remaining_fraction") or 0))),
-                                   "resets_at": _epoch(b.get("reset_time"))})
+                                   "resets_at": _epoch(b.get("reset_time")),
+                                   # Antigravity also lends Claude and GPT: listed, but not Gemini's own quota
+                                   **({} if group == "Gemini" else {"own": False})})
     return acc
 
 

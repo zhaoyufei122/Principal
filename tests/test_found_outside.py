@@ -1,0 +1,334 @@
+"""Bugs an outside test of 0.7.0 found (2026-12), each kept here as it was reproduced."""
+import asyncio
+import json
+import os
+import shutil
+import time
+import unittest
+
+import tests  # noqa: F401  (isolates data, HOME and CLIs before core is imported)
+from core.agents.base import TurnResult
+from core.bus import EventBus
+from core.config import DATA, write_json
+from core.labs import Labs, key_of
+from core.relay import Streaming
+from core.resources import REGISTRY, Resources
+from core.sessions import SessionManager
+
+
+def make_lab(sessions, bus, lab_id, roles=(), tasks=()):
+    folder = tests.TMP / "labs" / lab_id
+    (folder / ".lab").mkdir(parents=True, exist_ok=True)
+    lab = {"id": lab_id, "name": lab_id, "created": time.time(), "template": "lead_review", "roles": [
+        {"id": "pi", "title": "PI", "kind": "pi", "duty": "", "provider": "claude", "model": "claude-opus-5-5", "effort": "max"},
+        *roles]}
+    write_json(folder / ".lab/lab.json", lab)
+    write_json(folder / ".lab/tasks.json", list(tasks))
+    write_json(DATA / "labs.json", {"labs": [{"id": lab_id, "path": str(folder)}]})
+    return Labs(sessions, bus, {"labs_root": str(tests.TMP / "labs")}), folder
+
+
+ANALYST = {"id": "analyst", "title": "分析", "kind": "worker", "duty": "看数据", "provider": "claude",
+           "model": "claude-sonnet-5-5", "effort": "high"}
+WORKER = {"id": "m1", "title": "执行", "kind": "worker", "duty": "", "provider": "claude", "model": "claude-sonnet-5-5",
+          "effort": "high"}
+
+
+class ImportingACopy(unittest.IsolatedAsyncioTestCase):
+    """A copy of a lab's folder, imported while the lab itself is still on the list, is a lab of its own with the
+    same members: not a fresh team from the default template written over the copy's lab.json."""
+
+    async def test_the_copy_keeps_its_members_and_their_tasks(self):
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        orig = f"orig{time.time_ns()}"
+        labs, folder = make_lab(sessions, bus, orig, roles=[ANALYST], tasks=[
+            {"id": 3, "title": "看分布", "detail": "看分布", "owner": "analyst", "by": "user", "by_label": "你",
+             "status": "review", "created": time.time(), "result": "看完了"}])
+        copy = folder.with_name(folder.name + "-copy")
+        shutil.copytree(folder, copy)
+        lab = labs.create("副本", "import", str(copy), "lead_review", {})
+        self.assertNotEqual(lab["id"], orig)
+        self.assertEqual([r["id"] for r in lab["roles"]], ["pi", "analyst"])
+        on_disk = json.loads((copy / ".lab/lab.json").read_text())
+        self.assertEqual((on_disk["id"], [r["id"] for r in on_disk["roles"]]), (lab["id"], ["pi", "analyst"]))
+        self.assertEqual([r["id"] for r in labs.labs[orig]["roles"]], ["pi", "analyst"])   # the original as it was
+        # its members start new conversations: the original's stay with the original
+        self.assertNotEqual(sessions.specs[key_of(lab["id"], "analyst")]["session_id"],
+                            sessions.specs[key_of(orig, "analyst")]["session_id"])
+        sessions.submit = lambda *a, **k: asyncio.get_running_loop().create_future()   # (no CLI is run)
+        labs.reject("user", lab["id"], 3, "再看一下尾部")                                 # used to fail: no analyst
+        self.assertEqual(labs.tasks(lab["id"])[0]["status"], "doing")
+
+
+class Leases(unittest.TestCase):
+    """Who uses a server (core/resources.py)."""
+
+    def setUp(self):
+        REGISTRY.unlink(missing_ok=True)
+        self.bus = EventBus()
+        self.sessions = SessionManager(self.bus, {})
+        self.labs, _ = make_lab(self.sessions, self.bus, f"res{time.time_ns()}", roles=[WORKER])
+        self.lab = next(iter(self.labs.labs))
+        self.told = []
+        self.sessions.submit = lambda key, text, **kw: self.told.append((key, text))
+        self.res = Resources(self.bus, self.labs, self.sessions)
+        self.a, self.b = key_of(self.lab, "pi"), key_of(self.lab, "m1")
+
+    def test_taking_back_one_use_leaves_the_others(self):
+        self.res.use(self.a, "本机", "看日志", heavy=False)
+        self.res.use(self.b, "本机", "跑评测", heavy=False)
+        first = self.res.leases[0]
+        self.res.done("", "本机", by_you=True, lease=first["id"])
+        self.assertEqual([l["holder"] for l in self.res.leases], [self.b])
+        self.assertEqual([k for k, _ in self.told], [self.a])                # only the one it was taken from is told
+
+    def test_light_use_that_waited_to_become_heavy_is_one_use(self):
+        self.res.use(self.a, "本机", "看日志", heavy=False)
+        self.res.use(self.b, "本机", "训练", heavy=True)
+        self.assertIn("排在第 1 位", self.res.use(self.a, "本机", "训练第二版", heavy=True)["text"])
+        self.res.done(self.b, "本机")
+        mine = [l for l in self.res.leases if l["holder"] == self.a]
+        self.assertEqual([(l["heavy"], l["purpose"]) for l in mine], [(True, "训练第二版")])
+        self.assertEqual(self.res.queue, [])
+        self.assertEqual([k for k, _ in self.told], [self.a])
+
+
+class ShortNotices(unittest.IsolatedAsyncioTestCase):
+    """The secretary's answer goes out on Feishu and Telegram unless it already went out piece by piece."""
+
+    async def test_a_short_answer_nothing_was_streamed_of_goes_out(self):
+        ch = Streaming()
+        self.assertFalse(ch.already_sent("已完成"))
+        ch._streamed = ["我先看一下日志。"]
+        self.assertFalse(ch.already_sent("好了"))                            # what went out was something else
+
+    async def test_an_answer_that_went_out_as_it_was_said_is_not_sent_again(self):
+        ch = Streaming()
+        ch._streamed = ["训练跑完了，成功率 62%。", "**下一步**：把学习率调回 3e-4 再跑一轮。"]
+        self.assertTrue(ch.already_sent("训练跑完了，成功率 62%。\n\n下一步：把学习率调回 3e-4 再跑一轮。"))
+        ch._streamed = ["已完成"]
+        self.assertTrue(ch.already_sent("已完成。"))
+
+
+class AcceptedEarly(unittest.IsolatedAsyncioTestCase):
+    """A task accepted while its owner is still at it stays accepted when the owner hands the result in."""
+
+    async def asyncSetUp(self):
+        self.bus = EventBus()
+        self.sessions = SessionManager(self.bus, {})
+        self.labs, _ = make_lab(self.sessions, self.bus, f"acc{time.time_ns()}", roles=[WORKER], tasks=[
+            {"id": 5, "title": "调参", "detail": "调参", "owner": "m1", "by": "", "by_label": "PI", "status": "doing",
+             "created": time.time(), "result": None, "criteria": "成功率过 60%"}])
+        self.lab = self.labs.labs[next(iter(self.labs.labs))]
+        self.role = self.labs.role(self.lab, "m1")
+
+    async def handed_in(self, text: str):
+        fut = asyncio.get_running_loop().create_future()
+        fut.set_result(TurnResult(True, text))
+        await self.labs._task_done(self.lab, self.role, {"id": 5}, "", fut)
+        return self.labs.tasks(self.lab["id"])[0]
+
+    async def test_it_stays_done_and_the_result_is_kept(self):
+        self.labs.accept("user", self.lab["id"], 5, "够了")
+        task = await self.handed_in("成功率 63%")
+        self.assertEqual((task["status"], task["accepted_by"], task["result"]), ("done", "你", "成功率 63%"))
+
+    async def test_sent_back_after_it_was_accepted_it_is_open_again(self):
+        self.labs.accept("user", self.lab["id"], 5, "够了")
+        self.sessions.submit = lambda *a, **k: asyncio.get_running_loop().create_future()   # (no CLI is run)
+        self.labs.reject("user", self.lab["id"], 5, "再跑一个种子")
+        task = self.labs.tasks(self.lab["id"])[0]
+        self.assertEqual(task["status"], "doing")
+        self.assertNotIn("accepted_by", task)
+        self.assertEqual((await self.handed_in("两个种子都过 60%"))["status"], "review")
+
+
+class UndoingLinks(unittest.IsolatedAsyncioTestCase):
+    """A symbolic link a turn made is undone like a file (core/checkpoints.py)."""
+
+    async def test_a_new_link_goes_with_the_rest_of_the_turn(self):
+        from core.checkpoints import BIG, Checkpoints
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        labs, folder = make_lab(sessions, bus, f"link{time.time_ns()}")
+        lab = next(iter(labs.labs.values()))
+        (folder / "train.py").write_text("print(1)\n")
+        (folder / "weights").mkdir()
+        (folder / "weights" / "big.bin.part").write_bytes(b"\0" * (BIG + 1))
+        cp = Checkpoints(labs)
+        token = await cp.begin(key_of(lab["id"], "pi"))
+        (folder / "train.py").write_text("print(2)\n")
+        os.symlink("train.py", folder / "latest.py")
+        os.symlink("weights", folder / "ckpt")                            # to a folder
+        os.symlink("weights/big.bin.part", folder / "best")               # to a file too big to keep: the link is small
+        changes = await cp.end(token)
+        self.assertEqual([f["path"] for f in changes["files"]], ["best", "ckpt", "latest.py", "train.py"])
+        undone = await cp.undo(lab["id"], changes["before"], changes["after"])
+        self.assertEqual((sorted(undone["undone"]), undone["kept"]), (["best", "ckpt", "latest.py", "train.py"], []))
+        self.assertEqual((folder / "train.py").read_text(), "print(1)\n")
+        self.assertFalse(any(os.path.lexists(folder / n) for n in ("latest.py", "ckpt", "best")))
+        self.assertTrue((folder / "weights" / "big.bin.part").exists())   # what they pointed at is not touched
+
+    async def test_a_link_changed_again_after_the_turn_is_left_alone(self):
+        from core.checkpoints import Checkpoints
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        labs, folder = make_lab(sessions, bus, f"link{time.time_ns()}")
+        lab = next(iter(labs.labs.values()))
+        (folder / "a.py").write_text("a\n")
+        (folder / "b.py").write_text("b\n")
+        cp = Checkpoints(labs)
+        token = await cp.begin(key_of(lab["id"], "pi"))
+        os.symlink("a.py", folder / "cur.py")
+        changes = await cp.end(token)
+        os.unlink(folder / "cur.py")
+        os.symlink("b.py", folder / "cur.py")                             # pointed elsewhere since
+        undone = await cp.undo(lab["id"], changes["before"], changes["after"])
+        self.assertEqual((undone["undone"], undone["kept"]), ([], ["cur.py"]))
+        self.assertEqual(os.readlink(folder / "cur.py"), "b.py")
+
+
+class LeftWhileWaiting(unittest.TestCase):
+    """A role taken out of its lab no longer holds or waits for anything (second round, 2026-12)."""
+
+    def setUp(self):
+        REGISTRY.unlink(missing_ok=True)
+        self.bus = EventBus()
+        self.sessions = SessionManager(self.bus, {})
+        self.labs, _ = make_lab(self.sessions, self.bus, f"left{time.time_ns()}", roles=[
+            WORKER, {**WORKER, "id": "m2", "title": "仿真"}])
+        self.lab = next(iter(self.labs.labs))
+        self.told = []
+        self.sessions.submit = lambda key, text, **kw: self.told.append((key, text))
+        self.res = Resources(self.bus, self.labs, self.sessions)
+        self.labs.resources = self.res
+        self.a, self.b, self.c = (key_of(self.lab, r) for r in ("pi", "m1", "m2"))
+
+    def test_the_next_in_line_gets_it(self):
+        self.res.use(self.a, "本机", "训练", heavy=True)
+        self.res.use(self.b, "本机", "训练", heavy=True)
+        self.res.use(self.c, "本机", "训练", heavy=True)
+        self.labs.remove_role(self.lab, "m1")
+        self.assertEqual([q["holder"] for q in self.res.queue], [self.c])
+        self.res.done(self.a, "本机")                                     # used to fail (400) and hand it to m1
+        self.assertEqual([l["holder"] for l in self.res.leases], [self.c])
+        on_disk = json.loads(REGISTRY.read_text())
+        self.assertEqual(([l["holder"] for l in on_disk["leases"]], on_disk["queue"]), ([self.c], []))
+
+    def test_what_it_held_goes_on_and_what_was_left_on_disk_is_cleared_at_start(self):
+        self.res.use(self.b, "本机", "训练", heavy=True)
+        self.res.use(self.c, "本机", "训练", heavy=True)
+        self.labs.remove_role(self.lab, "m1")
+        self.assertEqual([l["holder"] for l in self.res.leases], [self.c])
+        data = json.loads(REGISTRY.read_text())                           # as an earlier version left it
+        data["leases"] = [{**data["leases"][0], "id": "old111", "holder": key_of(self.lab, "gone")}]
+        write_json(REGISTRY, data)
+        self.assertEqual(Resources(self.bus, self.labs, self.sessions).leases, [])
+
+
+class DefaultTeam(unittest.TestCase):
+    """A template's members are put on CLIs this computer has (here only Claude Code, tests/fakes)."""
+
+    def test_a_vendor_that_is_not_installed_is_replaced(self):
+        team = Labs.team("lead_review", {"provider": "claude", "model": "claude-opus-5-5"})
+        self.assertEqual([(r["id"], r["provider"], r.get("was")) for r in team], [("reviewer", "claude", "codex")])
+        self.assertEqual(team[0]["model"], "claude-opus-5-5")             # the PI's brain, as nothing else is here
+        split = Labs.team("lead_split", {"provider": "claude", "model": "claude-opus-5-5"})
+        self.assertEqual([(r["id"], r["provider"], r.get("was")) for r in split], [("p1", "claude", None), ("p2", "claude", "codex")])
+
+    def test_the_lab_is_made_with_them(self):
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        labs, _ = make_lab(sessions, bus, f"team{time.time_ns()}")
+        lab = labs.create(f"新{time.time_ns()}", "new", None, "lead_review", {"provider": "claude", "model": "claude-opus-5-5"})
+        self.assertEqual([(r["id"], r["provider"]) for r in lab["roles"]], [("pi", "claude"), ("reviewer", "claude")])
+        self.assertNotIn("was", lab["roles"][1])
+
+
+class OldSessionsOfAnotherVendor(unittest.TestCase):
+    """A role's past session is read with the parser of the CLI it was in, not the role's vendor now."""
+
+    def test_after_a_change_of_vendor_the_old_session_is_read_as_what_it_was(self):
+        from core.history import claude_file
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        cwd = str(tests.TMP / "labs")
+        key = f"lab:old{time.time_ns()}:m1"   # (sessions are kept on disk between tests: a key of its own)
+        sessions.ensure(key, provider="claude", model="claude-sonnet-5-5", cwd=cwd)
+        old = "11111111-2222-3333-4444-555555555555"
+        f = claude_file(cwd, old)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("".join(json.dumps(r) + "\n" for r in (
+            {"type": "user", "message": {"role": "user", "content": "看一下日志"}, "timestamp": "2026-12-06T01:00:00Z"},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "看完了"}]},
+             "timestamp": "2026-12-06T01:00:05Z"})))
+        sessions.adopt(key, old, "终端里的会话")
+        sessions.update(key, provider="codex", model="gpt-6-astra")
+        past = sessions.specs[key]["past_sessions"][-1]
+        self.assertEqual((past["id"], past["provider"]), (old, "claude"))
+        rows = sessions.page(key, session_id=old)["rows"]
+        self.assertEqual([r["role"] for r in rows if r["role"] in ("user", "assistant")], ["user", "assistant"])
+        del past["provider"], past["cwd"]                                  # archived before the vendor was written down
+        sessions._found.clear()
+        self.assertEqual(sessions._where(sessions.specs[key], old), ("claude", cwd))
+
+
+class AnswerOfThePredecessor(unittest.IsolatedAsyncioTestCase):
+    """Someone new takes the role while the one before is still answering: the answer stays with who gave it."""
+
+    async def test_it_is_written_to_the_session_it_was_said_in(self):
+        go = asyncio.Event()
+
+        class Slow:
+            async def run_turn(self, spec, prompt, on_event=None, on_proc=None, **kw):
+                await go.wait()
+                return TurnResult(True, "前任的最后一句", spec["session_id"])
+
+        bus = EventBus()
+        sessions = SessionManager(bus, {"claude": Slow()})
+        key = f"lab:pred{time.time_ns()}:m1"
+        sessions.ensure(key, provider="claude", model="claude-sonnet-5-5", cwd=str(tests.TMP))
+        events = bus.subscribe()
+        before = sessions.specs[key]["session_id"]
+        fut = sessions.submit(key, "说点什么", via="app")
+        await asyncio.sleep(0.05)
+        await sessions.replace(key, handoff=False)                      # (a turn is running: no handover asked)
+        after = sessions.specs[key]["session_id"]
+        go.set()
+        await fut
+        said = lambda sid: [r["text"] for r in sessions._own_rows(key, sid) if r["role"] == "assistant"]
+        self.assertEqual((said(before), said(after)), (["前任的最后一句"], []))
+        sent = []
+        while not events.empty():
+            e = events.get_nowait()
+            if e["type"] == "message" and e.get("role") == "assistant":
+                sent.append(e)
+        self.assertTrue(sent and all(e.get("former") for e in sent))    # the APP leaves it out of the new one's chat
+
+
+class StoppedAfterItEnded(unittest.IsolatedAsyncioTestCase):
+    """Stopping a run that has just ended by itself records how it ended, not "stopped"."""
+
+    async def test_the_run_keeps_its_own_ending(self):
+        from core.runs import Runs
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        labs, _ = make_lab(sessions, bus, f"run{time.time_ns()}")
+        lab = next(iter(labs.labs))
+        sessions.submit = lambda *a, **k: None
+        runs = Runs(bus, sessions, labs, None)
+        rid = (await runs.start(key_of(lab, "pi"), "echo done", "", "快"))["run"]
+        proc = runs.procs[(lab, rid)]
+        for _ in range(200):
+            if proc.poll() is not None and (tests.TMP / "labs" / lab / ".lab/runs" / str(rid) / "exit_code").exists():
+                break
+            await asyncio.sleep(0.02)
+        self.assertEqual(runs.get(labs.labs[lab], rid)["status"], "running")   # not looked at yet (every 3 s)
+        self.assertIn("已经结束了（完成）", runs.stop(lab, rid, "你")["text"])
+        run = runs.get(labs.labs[lab], rid)
+        self.assertEqual((run["status"], run["exit_code"]), ("done", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
