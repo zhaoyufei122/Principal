@@ -36,21 +36,26 @@
 
 ---
 
-Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI 命令行工具（Claude Code、Codex、Gemini、Kimi、DeepSeek）组织成一个有分工的团队：**秘书**替你接话、汇报、转达，每个项目一位 **PI** 带几位成员干活，**你**随时介入、拍板。它们做的每一步你都看得到，危险的操作先问你。
+Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI 命令行工具（Claude Code、Codex、Gemini、Kimi、DeepSeek）组织成一个有分工的团队：**秘书**替你接话、汇报、转达，每个项目一位 **PI** 带几位成员干活，**你**随时介入、拍板。一家 AI 做的事可以交给另一家去查，不用你在中间来回复制粘贴。它们做的每一步你都看得到，危险的操作先问你。
 
 > [!NOTE]
 > 现在是 **v0.7.0 Alpha**：只支持 Linux，界面只有中文，功能和界面还会变。它是作者自己每天在用的工具，功能是边用边加出来的，带着作者的工作习惯（机器人实验室、几家 AI 一起用）。
 
 ## 为什么做它
 
-同时用好几家 AI 时，它们是散的：每个开在各自的终端里，彼此不知道对方在干什么；离开电脑就管不了；额度分散在各家网站；AI 在后台删文件、`git push`、占满 GPU，没人把关。
+做科研也好，做别的工作也好，我发现很多时候人在做的事，其实是把一个 AI 的回答丢给另一个 AI。
 
-Principal 把它们组织成一个实验室。它不需要另外的账号或服务器，用的就是你电脑上已经登录好的 AI 工具和你自己的额度。
+这样做确实有用。Claude 交付的结果，丢给 GPT 看，它能查出一堆问题；再把这些问题丢回给 Claude，让它自己改，潜在的 bug 就少了很多。可是中间来回复制粘贴的是人：你得守在电脑前，等一个答完，再转给另一个。这很浪费时间。
+
+所以我想：为什么不让它们直接替对方干活、互相查问题？这就是 Principal 的出发点。在 Principal 里，一个岗位做完，可以交给另一家模型担任的复核去查，查出的问题直接回到它手里改。你不用守着，只在需要拍板的时候出现。
+
+顺着这个想法做下去，还有几件事要一起解决：同时用好几家 AI 时，它们是散的，每个开在各自的终端里，彼此不知道对方在干什么；离开电脑就管不了；额度分散在各家网站；AI 在后台删文件、`git push`、占满 GPU，没人把关。Principal 把它们组织成一个实验室。它不需要另外的账号或服务器，用的就是你电脑上已经登录好的 AI 工具和你自己的额度。
 
 ## 它能做什么
 
 | | |
 |---|---|
+| **AI 互相检查** | 让另一家模型担任复核，独立地核对方案、代码和结论，查出的问题直接交回去改。你不用在几个 AI 之间来回复制粘贴。 |
 | **按岗位分工** | 每个项目文件夹是一个实验室：PI 定方案、拆任务、验收，执行岗位干活，复核岗位只读、只给意见。每个岗位各自选厂商、模型和思考强度。 |
 | **一位秘书** | 在 APP、飞书或 Telegram 上跟她说话。她查各实验室的状态、替你派任务、把 PI 的请示报给你。 |
 | **每一步都看得到** | 谁在想什么、在跑哪条命令、跑了多久，实时显示。每一轮结束后列出实际改了哪些文件，改错了一键撤销。 |
@@ -309,6 +314,8 @@ Principal 的代码以 **GNU Affero General Public License v3.0 only**（SPDX：
 ## English
 
 Principal is a Linux desktop app that turns the AI command-line tools already logged in on your machine (Claude Code, Codex, Gemini through the Antigravity CLI, Kimi, DeepSeek) into a team you direct. You are the one decision maker; the agents do the work.
+
+**Why it exists:** a lot of real work with AI is a person carrying one model's answer to another. Claude delivers a result, GPT finds a list of problems in it, and the list goes back to Claude to fix. That works and it catches bugs, but the person in the middle sits at the computer copying and pasting. Principal lets the agents work for each other and check each other's work directly, so you step in only when a decision is yours.
 
 - **A secretary** you talk to from the app, Feishu (飞书) or Telegram. She checks on every lab, hands out tasks and brings you what needs a decision.
 - **Labs.** Each project folder gets a PI agent and members with roles: workers who do the work, reviewers who can only read. Every role picks its own vendor, model and effort. Agents coordinate with a small `lab` command, and every exchange is recorded.
