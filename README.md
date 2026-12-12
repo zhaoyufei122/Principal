@@ -1,74 +1,102 @@
 <p align="center">
-  <img src="assets/brand/principal-128.png" width="68" alt="Principal">
-</p>
-
-<h1 align="center">Principal</h1>
-
-<p align="center">
-  <b>One principal. Many agents.</b><br>
-  让 AI 分工干活、互相复核。关键一步，你来拍板。
-</p>
-
-<p align="center">
-  <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-555">
-  <img alt="AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-2ea44f">
-  <img alt="v0.7.0 alpha" src="https://img.shields.io/badge/version-0.7.0%20alpha-3b82f6">
-  <img alt="Claude · Codex · Gemini · Kimi · DeepSeek" src="https://img.shields.io/badge/agents-Claude%20·%20Codex%20·%20Gemini%20·%20Kimi%20·%20DeepSeek-f59e0b">
-</p>
-
-<p align="center">
-  <a href="https://zhaoyufei122.github.io/Principal/docs/video/#play"><b>观看宣传片</b></a> ·
-  <a href="https://zhaoyufei122.github.io/Principal/docs/demo/"><b>在线演示</b></a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#看看它">界面截图</a> ·
-  <a href="docs/DESIGN.md">设计文档</a> ·
-  <a href="CHANGELOG.md">版本记录</a> ·
-  <a href="#english">English</a>
-</p>
-
-<p align="center">
   <a href="https://zhaoyufei122.github.io/Principal/docs/video/#play">
-    <img src="docs/video/cover.webp" width="100%" alt="播放 Principal 宣传片《这次，不用我传话了。》，时长 1 分 02 秒">
+    <img src="docs/images/principal-banner.webp" width="100%" alt="Principal · 这次，不用我传话了。点击播放 1 分 38 秒宣传片">
   </a>
 </p>
 
 <p align="center">
-  机械臂偏了 4 厘米，为什么评测还会通过？<br>
-  <sub>片中使用演示数据 · <a href="https://github.com/zhaoyufei122/Principal/raw/refs/heads/main/docs/video/principal.mp4">下载 MP4</a> · 1080p · 60 fps</sub>
+  <strong>One principal. Many agents.</strong><br>
+  让不同的 AI 一起推敲想法，和一位秘书聊所有项目。
 </p>
 
----
+<p align="center">
+  <a href="https://zhaoyufei122.github.io/Principal/docs/video/#play"><b>▶ 宣传片</b></a> ·
+  <a href="https://zhaoyufei122.github.io/Principal/docs/demo/"><b>在线体验</b></a> ·
+  <a href="#快速开始"><b>快速开始</b></a> ·
+  <a href="#english">English</a>
+</p>
 
-Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI 命令行工具（Claude Code、Codex、Gemini、Kimi、DeepSeek）组织成一个团队。
-
-你把任务交给**秘书**，**项目负责人（PI）**可以安排一位 AI 执行，另一位独立复核。查出问题，复核员直接把意见发给执行者，你不用在两个窗口之间来回复制粘贴。你随时可以查看进度、插话，或在手机上批准操作。
-
-> [!NOTE]
-> 现在是 **v0.7.0 Alpha**：只支持 Linux，界面只有中文，功能和界面还会变。它是作者自己每天在用的工具，功能是边用边加出来的，带着作者的工作习惯（机器人实验室、几家 AI 一起用）。
+<p align="center">
+  <a href="CHANGELOG.md"><img alt="v0.7.0 Alpha" src="https://img.shields.io/badge/v0.7.0-Alpha-7654ef?style=flat-square&amp;labelColor=292541"></a>
+  <img alt="Linux desktop" src="https://img.shields.io/badge/Linux-Desktop-116e7a?style=flat-square&amp;labelColor=292541">
+  <a href="LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/License-AGPL--3.0--only-855188?style=flat-square&amp;labelColor=292541"></a>
+</p>
 
 ## 为什么做它
 
-做科研也好，做别的工作也好，我发现很多时候人在做的事，其实是把一个 AI 的回答丢给另一个 AI。
+> `[Pasted text #1 +42 lines]`<br>
+> **这是一个 Agent 的看法，你怎么看？**
 
-这样做确实有用。Claude 交付的结果，丢给 GPT 看，它能查出一堆问题；再把这些问题丢回给 Claude，让它自己改，潜在的 bug 就少了很多。可是中间来回复制粘贴的是人：你得守在电脑前，等一个答完，再转给另一个。这很浪费时间。
+我想知道，只做 200 次实验，怎么公平比较两套机械臂抓取策略？A 写了好几屏方案。我扫了眼结尾，整段复制给 B，只补了上面这一句。
 
-所以我想：为什么不让它们直接替对方干活、互相查问题？这就是 Principal 的出发点。在 Principal 里，一个岗位做完，可以交给另一家模型担任的复核去查，查出的问题直接回到它手里改。你不用守着，只在需要拍板的时候出现。
+B 又回了 56 行。我切回 A，粘贴，再问一遍。**明明是想让它们一起讨论，怎么成了我在来回传话？**
 
-顺着这个想法做下去，还有几件事要一起解决：同时用好几家 AI 时，它们是散的，每个开在各自的终端里，彼此不知道对方在干什么；离开电脑就管不了；额度分散在各家网站；AI 在后台删文件、`git push`、占满 GPU，没人把关。Principal 把它们组织成一个实验室。它不需要另外的账号或服务器，用的就是你电脑上已经登录好的 AI 工具和你自己的额度。
+于是有了 **Principal**。这个 Linux 桌面应用把你已经登录的 Claude Code、Codex、Gemini、Kimi 和 DeepSeek 组织成团队。你可以让不同的 AI 直接讨论方案，保留每一轮的问答，随时加入讨论或改变方向。
+
+## 一个项目，一个 Lab
+
+先建一个实验室（Lab），选好负责人（PI）。简单的事，PI 自己就能做。要跑实验、核对结果时，再给团队加上**执行**和**复核**，每个岗位都能单独选模型。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/lab-poster.webp">
+    <img src="docs/images/create-lab.webp" width="100%" alt="创建实验室后，依次点加号加入 PI、执行和复核。三个岗位各自使用一个示例模型。">
+  </picture>
+</p>
+
+<sub>建组过程为动画示意。模型名称仅作举例，实际可选项取决于你接入的工具和账号。</sub>
+
+## 一位秘书，多个 Lab
+
+「让抓取组讨论怎么比两套方案。复现组进展如何？」
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/secretary-poster.webp">
+    <img src="docs/images/one-secretary.webp" width="100%" alt="紫色机器人秘书把你的要求分别交给两个 Lab 的 PI，收到回复后逐项打勾。视觉抓取组正在讨论方案，论文复现组正在比对基线。">
+  </picture>
+</p>
+
+有了第二个、第三个 Lab，你仍然只需要和**同一位秘书**说话。她能把你的要求转给对应的 PI，查各组的进度，再把需要你决定的事带回来。在桌面、飞书或 Telegram 上，都能接着聊。
+
+## 跟着橙色小球，看一项任务怎么做完
+
+短片里，两套抓取策略一共只能试 200 次。PI 提议用同一批物体，各测 100 次。复核员提议沿用论文的标准，**落点误差不超过 2 厘米才算成功**。PI 把这条写进任务，再交给执行。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/pi-poster.webp">
+    <img src="docs/images/pi-loop.webp" width="100%" alt="橙色 PI 把任务交给蓝色执行，发现问题后退回。执行修改并再次交回，PI 核对后交给白色复核员独立检查，最后由 PI 验收。">
+  </picture>
+</p>
+
+1. **执行交回记录。** 评测结束后，PI 拿到每次抓取的实际落点。另一项训练任务还在后台运行。
+2. **PI 初审并退回。** 有一次偏了 4 厘米，脚本却判定成功。PI 请执行检查判定条件。
+3. **执行修正，再次交回。** 脚本把允许误差写成了 5 厘米。执行改为 2 厘米，PI 核对后请复核员独立检查。
+4. **复核员确认，PI 验收。** 复核员对照论文确认标准一致，PI 安排重测。要把改动推到远端时，由你在手机上确认。
+
+这是一个带验收标准和独立复核的协作示例。简单任务也可以只让 PI 完成。
+
+<p align="center">
+  <a href="#看看它">界面截图</a> ·
+  <a href="https://github.com/zhaoyufei122/Principal/raw/refs/heads/main/docs/video/principal.mp4">下载 MP4</a> ·
+  <a href="docs/DESIGN.md">设计文档</a> ·
+  <a href="CHANGELOG.md">版本记录</a>
+</p>
+
+> [!NOTE]
+> 当前版本为 **v0.7.0 Alpha**，仅支持 Linux，界面为中文。短片和在线演示使用示例数据，手机消息为示意。Principal 使用你自己的订阅或 API 额度。
 
 ## 它能做什么
 
-| | |
-|---|---|
-| **AI 互相检查** | 让另一家模型担任复核，独立地核对方案、代码和结论，查出的问题直接交回去改。你不用在几个 AI 之间来回复制粘贴。 |
-| **按岗位分工** | 每个项目文件夹是一个实验室：PI 定方案、拆任务、验收，执行岗位干活，复核岗位只读、只给意见。每个岗位各自选厂商、模型和思考强度。 |
-| **一位秘书** | 在 APP、飞书或 Telegram 上跟她说话。她查各实验室的状态、替你派任务、把 PI 的请示报给你。 |
-| **每一步都看得到** | 谁在想什么、在跑哪条命令、跑了多久，实时显示。每一轮结束后列出实际改了哪些文件，改错了一键撤销。 |
-| **危险操作先问你** | `sudo`、`git push`、删实验室以外的东西、控制机械臂……在 APP 和手机上等你确认。原始数据可以设成只读。 |
-| **真正的 CLI** | 每个岗位背后就是那一家自己的命令行工具，切到"终端"就能直接打字、随时插话。 |
-| **长任务在后台跑** | 训练、评测交给 `lab run`，关掉 APP、断网都不影响，跑完结果自动交回。 |
-| **机器人和服务器** | SSH 能连上的机器人和 GPU 服务器登记在总部。每台机器人有一位负责它的 AI；训练这类重活排队，一次只给一个实验室。 |
-| **用你自己的订阅** | Principal 不提供模型，也没有自己的服务器。各家的额度集中显示在窗口右上角。 |
+| 你想做的事 | Principal 怎么配合 |
+| --- | --- |
+| **推敲一个想法** | 各岗位可以选不同厂商、模型和思考强度。让一个 AI 提方案，另一个提出质疑，再请前者回应。 |
+| **同时跟进几个项目** | 问秘书查进度、传达指示、汇总各组的请示。每个 Lab 有自己的 PI 和历史记录。 |
+| **查看过程或接手** | 展开思考、命令、输出和文件改动。可以直接插话、叫停、撤销，或切到对应的 CLI 终端。 |
+| **把关关键操作** | `sudo`、`git push`、删除实验室以外的文件等操作会请你确认。原始数据可以设为只读。 |
+| **让长任务继续跑** | 用 `lab run` 在后台训练、评测，关掉桌面应用也能继续，完成后结果交回发起的岗位。 |
+| **管理设备和额度** | 在总部登记机器人和 GPU 服务器，重任务排队使用服务器。窗口右上角集中显示各家 AI 的可用额度。 |
 
 ## 看看它
 
@@ -321,18 +349,18 @@ Principal 的代码以 **GNU Affero General Public License v3.0 only**（SPDX：
 
 - 代码许可不包括 "Principal" 名称、Logo 和秘书形象的使用权。可以怎么用、修改版（fork）要注意什么，见 [docs/TRADEMARKS.md](docs/TRADEMARKS.md)。
 - 界面里的 Claude、ChatGPT、Gemini、Kimi、DeepSeek 图标是各公司的商标，只用来标明是哪家的工具；Principal 与这些公司没有隶属或背书关系。第三方素材和依赖的来源与许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，它们不随本项目改为 AGPL。
-- 截图、动图和演示页里的额度、项目和对话都是虚构的演示数据。
+- 截图、动图、宣传片和演示页里的额度、项目和对话都是虚构的演示数据。
 
 ---
 
 ## English
 
-Principal is a Linux desktop app that turns the AI command-line tools already logged in on your machine (Claude Code, Codex, Gemini through the Antigravity CLI, Kimi, DeepSeek) into a team you direct. You are the one decision maker; the agents do the work.
+**One principal. Many agents.** Principal is a Linux desktop app that brings the AI tools you already use into one team. It works with Claude Code, Codex, Gemini through the Antigravity CLI, Kimi and DeepSeek.
 
-**Why it exists:** a lot of real work with AI is a person carrying one model's answer to another. Claude delivers a result, GPT finds a list of problems in it, and the list goes back to Claude to fix. That works and it catches bugs, but the person in the middle sits at the computer copying and pasting. Principal lets the agents work for each other and check each other's work directly, so you step in only when a decision is yours.
+**“Here’s another agent’s take. What do you think?”** I’d paste 42 lines from one terminal into another, add that one question, then copy 56 lines back. The discussion improved the idea. I built Principal so the agents could have that conversation directly, with me free to jump in at any point.
 
-- **A secretary** you talk to from the app, Feishu (飞书) or Telegram. She checks on every lab, hands out tasks and brings you what needs a decision.
-- **Labs.** Each project folder gets a PI agent and members with roles: workers who do the work, reviewers who can only read. Every role picks its own vendor, model and effort. Agents coordinate with a small `lab` command, and every exchange is recorded.
+- **One assistant across all labs.** Create a lab for each project, choose a lead (PI) and add members as needed. Tell the same assistant what you want done, ask about several projects at once and make decisions from the desktop, Feishu or Telegram.
+- **A second opinion when you need it.** In the film, the PI and reviewer agree on a 2 cm tolerance before the worker runs the experiment. When the PI spots a 4 cm miss marked as a success, the worker fixes the script and sends it back. The PI checks the fix and asks the reviewer to verify it independently before ordering a new test. A PI can also handle a simple task alone.
 - **You see every step.** What each agent is thinking, which command it is running, and after each turn which files actually changed, with one-click undo.
 - **Risky actions wait for you.** `sudo`, `git push`, deleting outside the lab folder and the like ask for your approval in the app or on your phone.
 - **Real CLIs underneath.** Switch any role to its terminal and type into the vendor's own CLI.
@@ -340,7 +368,7 @@ Principal is a Linux desktop app that turns the AI command-line tools already lo
 
 **Status:** v0.7.0 alpha, Linux only (developed on Ubuntu 24.04), and the interface is in Chinese for now. It runs on your own AI subscriptions; Principal has no server of its own and collects no usage data.
 
-[Watch the 62-second film](https://zhaoyufei122.github.io/Principal/docs/video/?lang=en#play) with English subtitles, or [try the browser demo](https://zhaoyufei122.github.io/Principal/docs/demo/) with sample data and recorded replies. No installation required.
+[Watch the 98-second film](https://zhaoyufei122.github.io/Principal/docs/video/?lang=en#play) with English subtitles, or [try the browser demo](https://zhaoyufei122.github.io/Principal/docs/demo/) with sample data and recorded replies. No installation required.
 
 **Install** (needs [uv](https://docs.astral.sh/uv/) and at least one logged-in AI CLI):
 

@@ -1,60 +1,113 @@
 WEBVTT
 
-00:00:00.300 --> 00:00:03.400
-Two AIs. One writes the code.
-The other checks it.
+00:00:00.050 --> 00:00:03.560
+How do I compare two grasping strategies
+fairly with only 200 trials?
 
-00:00:03.650 --> 00:00:06.900
-My job? Copy and paste.
+00:00:03.640 --> 00:00:06.950 line:0%
+I paste all 42 lines. “What do you think?”
 
-00:00:08.700 --> 00:00:10.950
-Let the AIs check each other's work.
+00:00:07.050 --> 00:00:08.980 line:0%
+B writes another 56 lines.
 
-00:00:11.150 --> 00:00:13.050
-Just tell your assistant.
+00:00:09.060 --> 00:00:12.120 line:0%
+I paste B’s whole reply back into A.
 
-00:00:13.100 --> 00:00:17.450
-“Start training the robot arm and have
-another AI review the evaluation script.”
+00:00:12.200 --> 00:00:13.980 line:0%
+And back to B again.
 
-00:00:17.950 --> 00:00:20.350
-The project lead assigns the work.
+00:00:14.100 --> 00:00:16.920
+Somehow, I’m their messenger.
 
-00:00:20.450 --> 00:00:23.400
-Claude runs the task.
-Codex reviews it independently.
+00:00:18.700 --> 00:00:20.940
+Let the AIs think it through together.
 
-00:00:23.650 --> 00:00:27.200
+00:00:21.080 --> 00:00:23.380
+Create a lab for your project.
+
+00:00:23.430 --> 00:00:25.060 line:0%
+Start with a lead, the PI.
+
+00:00:25.150 --> 00:00:26.890 line:0%
+Add a worker to run the tests.
+
+00:00:26.920 --> 00:00:29.430 line:0%
+Choose a separate reviewer.
+
+00:00:29.600 --> 00:00:31.940
+One assistant for all your labs.
+
+00:00:32.000 --> 00:00:35.960
+“Ask the grasping team to discuss a fair test.
+How’s the replication project going?”
+
+00:00:36.050 --> 00:00:39.410 line:0%
+The grasping team is discussing the test.
+
+00:00:39.450 --> 00:00:41.410 line:0%
+The other lab is checking its baseline.
+
+00:00:41.550 --> 00:00:43.800
+The PI proposes 100 trials per method.
+
+00:00:43.850 --> 00:00:45.740
+The reviewer sets a 2 cm tolerance.
+
+00:00:45.780 --> 00:00:47.420
+The PI adds the rule to the task.
+
+00:00:47.600 --> 00:00:50.040
+The PI assigns the test to the worker.
+
+00:00:50.080 --> 00:00:52.180
+The results come back.
+Training continues in the background.
+
+00:00:52.240 --> 00:00:54.190
+The PI spots a problem.
+
+00:00:54.250 --> 00:00:57.420
+The PI sends the task back
+and asks the worker to fix the script.
+
+00:00:57.650 --> 00:01:01.200
 The arm missed by 4 cm.
 How did it pass?
 
-00:00:27.300 --> 00:00:31.400
-The reviewer spots the bug. The paper
-allows 2 cm, but the script allows 5.
+00:01:01.300 --> 00:01:05.400
+The worker corrects the tolerance
+from 5 cm to 2 cm, as the paper specifies.
 
-00:00:31.600 --> 00:00:33.850
-This time, I don't have to relay a thing.
+00:01:05.540 --> 00:01:07.180
+The worker resubmits the fix.
 
-00:00:33.900 --> 00:00:36.450
-The team fixes the script
-and signs off on the change.
+00:01:07.220 --> 00:01:09.060
+The PI checks it and asks
+for an independent review.
 
-00:00:36.600 --> 00:00:40.400
-Training keeps running in the background.
+00:01:09.120 --> 00:01:10.970
+The reviewer confirms
+that the script matches the paper.
 
-00:00:40.750 --> 00:00:45.050
-You've got time for a game of badminton.
+00:01:11.030 --> 00:01:12.460
+The PI approves a new test.
 
-00:00:45.850 --> 00:00:49.050
+00:01:12.600 --> 00:01:16.400
+Training continues in the background.
+
+00:01:16.750 --> 00:01:21.050
+You have time for a game of badminton.
+
+00:01:21.850 --> 00:01:25.050
 Push the fix to the remote repository?
 Your call.
 
-00:00:49.100 --> 00:00:51.950
+00:01:25.100 --> 00:01:27.950
 You approve it from your phone.
 
-00:00:52.200 --> 00:00:56.350
+00:01:28.200 --> 00:01:32.350
 The new test passes.
 The arm landed within 2 cm of the target.
 
-00:00:58.750 --> 00:01:01.750
+00:01:34.750 --> 00:01:37.750
 Open source for Linux.

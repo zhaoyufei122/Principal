@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>这次，不用我传话了。 · Principal</title>
-  <meta name="description" content="一位 AI 执行，另一位独立复核。在 62 秒的短片里，看 Principal 如何帮你找出机械臂评测脚本中的错误。">
+  <meta name="description" content="把 A 的回复整段贴给 B，再把 B 的意见贴回 A？用 98 秒看看多个 AI 如何讨论一个想法、一位秘书如何跟进多个 Lab，以及 PI 如何组织执行与独立复核。">
   <link rel="icon" href="../../assets/brand/principal-64.png">
   <style>
     * { box-sizing: border-box }
@@ -40,7 +40,7 @@
     }
     video { display: block; width: 100%; aspect-ratio: 16 / 9 }
     #start { position: absolute; inset: 0; width: 100%; height: 100%; outline-offset: -5px; border-radius: inherit }
-    #chapters { grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 24px 0 }
+    #chapters { grid-template-columns: repeat(6, 1fr); gap: 14px; margin: 24px 0 }
     #chapters:not([hidden]) { display: grid }
     #chapters button {
       color: #cfccdf;
@@ -48,12 +48,16 @@
       border-top: 2px solid #403c52;
       padding: 10px 0;
     }
-    #chapters time { color: #aba6bd; margin-right: 8px; font: 13px ui-monospace, monospace }
+    #chapters time { display: block; color: #aba6bd; margin-bottom: 5px; font: 13px ui-monospace, monospace }
     #chapters button:is(:hover, [aria-current]) { color: white; border-color: #b09aff }
     #chapters button:is(:hover, [aria-current]) time { color: #c7b7ff }
     footer { margin-top: 24px; font-size: 14px; color: #b9b5ca }
     footer a { color: #e8e3ff; white-space: nowrap }
     h1 { font-size: clamp(18px, 2.2vw, 24px); letter-spacing: -.02em; margin: 0 0 4px; color: #f9f8ff }
+    @media (max-width: 950px) {
+      #chapters { grid-template-columns: repeat(3, 1fr); gap: 8px 14px }
+      #chapters time { display: inline; margin-right: 8px }
+    }
     @media (max-width: 760px) {
       header, nav { gap: 14px; font-size: 14px }
       .brand { font-size: 18px; gap: 7px }
@@ -90,15 +94,17 @@
     <p id="error" hidden role="alert" data-en="Playback failed. Use the MP4 download below.">无法播放视频，请用下方链接下载 MP4。</p>
     <div id="chapters" hidden>
       <button data-at="0"><time datetime="PT0S">00:00</time><span data-en="Copy &amp; paste">来回传话</span></button>
-      <button data-at="11"><time datetime="PT11S">00:11</time><span data-en="Delegate">交给秘书</span></button>
-      <button data-at="23.5"><time datetime="PT23.5S">00:23</time><span data-en="Catch the bug">发现误判</span></button>
-      <button data-at="45.25"><time datetime="PT45.25S">00:45</time><span data-en="Approval">手机确认</span></button>
+      <button data-at="21"><time datetime="PT21S">00:21</time><span data-en="Create a lab">建实验室</span></button>
+      <button data-at="29.5"><time datetime="PT29.5S">00:29</time><span data-en="One assistant">一位秘书</span></button>
+      <button data-at="41.5"><time datetime="PT41.5S">00:41</time><span data-en="Discuss">讨论方案</span></button>
+      <button data-at="47.5"><time datetime="PT47.5S">00:47</time><span data-en="Two checks">初审与复核</span></button>
+      <button data-at="81.25"><time datetime="PT81.25S">01:21</time><span data-en="Approval">手机确认</span></button>
     </div>
   </main>
   <footer>
     <div>
       <h1 data-en="No more playing messenger.">这次，不用我传话了。</h1>
-      01:02 · 1080p · 60 fps · <span data-en="Sample data">演示数据</span>
+      01:38 · 1080p · 60 fps · <span data-en="Sample data">演示数据</span>
     </div>
     <a href="principal.mp4" download="Principal.mp4" data-en="Download MP4 ↓">下载 MP4 ↓</a>
   </footer>
