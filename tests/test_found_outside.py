@@ -5,6 +5,8 @@ import os
 import shutil
 import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import tests  # noqa: F401  (isolates data, HOME and CLIs before core is imported)
 from core.agents.base import TurnResult
@@ -328,6 +330,150 @@ class StoppedAfterItEnded(unittest.IsolatedAsyncioTestCase):
         self.assertIn("已经结束了（完成）", runs.stop(lab, rid, "你")["text"])
         run = runs.get(labs.labs[lab], rid)
         self.assertEqual((run["status"], run["exit_code"]), ("done", 0))
+
+
+class ThirdRound(unittest.IsolatedAsyncioTestCase):
+    """What the third outside test (2026-12-06) found in the fixes of the second."""
+
+    async def test_work_sent_back_in_a_copy_reports_to_the_copy(self):
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        orig = f"orig{time.time_ns()}"
+        labs, folder = make_lab(sessions, bus, orig, roles=[ANALYST], tasks=[
+            {"id": 4, "title": "看尾部", "detail": "看尾部", "owner": "analyst", "by": key_of(orig, "pi"),
+             "by_label": "原 · PI", "status": "review", "created": time.time(), "result": "看完了"}])
+        copy = folder.with_name(folder.name + "-copy")
+        shutil.copytree(folder, copy)
+        lab = labs.create("副本", "import", str(copy), "lead_review", {})
+        self.assertEqual(labs.tasks(lab["id"])[0]["by"], key_of(lab["id"], "pi"))
+        self.assertEqual(labs.tasks(orig)[0]["by"], key_of(orig, "pi"))              # the original's stays its own
+        sent = []
+
+        def submit(key, text, **kw):
+            sent.append((key, f := asyncio.get_running_loop().create_future()))
+            return f
+        sessions.submit = submit
+        labs.reject("user", lab["id"], 4, "再看一下")
+        self.assertEqual(sent[-1][0], key_of(lab["id"], "analyst"))
+        sent[-1][1].set_result(TurnResult(True, "改好了"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(sent[-1][0], key_of(lab["id"], "pi"))                       # used to be the original's PI
+
+    def test_with_only_codex_the_pi_is_on_codex_too(self):
+        codex_only = {"codex": {"name": "ChatGPT · Codex", "icon": "openai", "efforts": ["low", "high", "xhigh"],
+                                "models": [{"id": "gpt-6-astra", "name": "GPT-6", "efforts": ["low", "high", "xhigh"]}]}}
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        labs, _ = make_lab(sessions, bus, f"cx{time.time_ns()}")
+        with mock.patch("core.providers.catalog", return_value=codex_only):
+            lab = labs.create(f"新{time.time_ns()}", "new", None, "lead_review",
+                              {"provider": "claude", "model": "claude-opus-5-5", "effort": "max"})
+        pi = lab["roles"][0]
+        self.assertEqual((pi["provider"], pi["model"], pi["effort"]), ("codex", "gpt-6-astra", "xhigh"))
+        self.assertEqual([r["provider"] for r in lab["roles"]], ["codex", "codex"])
+        self.assertEqual(sessions.specs[key_of(lab["id"], "pi")]["provider"], "codex")
+        self.assertFalse(any("was" in r for r in lab["roles"]))
+
+    def test_a_codex_session_is_read_whole_after_a_change_to_claude(self):
+        bus = EventBus()
+        sessions = SessionManager(bus, {})
+        key = f"lab:cx{time.time_ns()}:m1"
+        spec = sessions.ensure(key, provider="codex", model="gpt-6-astra", cwd=str(tests.TMP))
+        real = f"019a0000-0000-7000-8000-{time.time_ns() % 10**12:012d}"
+        spec.update(session_aliases={real: spec["session_id"]}, session_id=real, started=True)  # as after a first turn
+        f = Path.home() / ".codex/sessions/2026/12/06" / f"rollout-2026-12-06T01-00-00-{real}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        item = lambda ts, p: json.dumps({"timestamp": f"2026-12-06T01:00:0{ts}Z", "type": "response_item", "payload": p})
+        f.write_text("\n".join([
+            item(0, {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "看一下日志"}]}),
+            item(1, {"type": "reasoning", "summary": [{"text": "先列文件"}]}),
+            item(2, {"type": "function_call", "name": "shell", "call_id": "c1", "arguments": '{"command": ["ls"]}'}),
+            item(3, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "看完了"}]}),
+        ]) + "\n")
+        before = [r["role"] for r in sessions.page(key, session_id=real)["rows"]]
+        self.assertEqual(before, ["user", "thinking", "tool", "assistant"])
+        sessions.update(key, provider="claude", model="claude-sonnet-5-5")
+        self.assertEqual([r["role"] for r in sessions.page(key, session_id=real)["rows"]], before)   # was 2 of 4
+
+    async def test_the_new_secretary_does_not_show_the_last_words_of_the_one_before(self):
+        go = asyncio.Event()
+
+        class Slow:
+            async def run_turn(self, spec, prompt, on_event=None, on_proc=None, **kw):
+                await go.wait()
+                return TurnResult(True, "前任的最后一句", spec["session_id"])
+
+        bus = EventBus()
+        sessions = SessionManager(bus, {"claude": Slow()})
+        sessions.specs.pop("secretary", None)
+        (DATA / "transcripts/secretary.jsonl").unlink(missing_ok=True)
+        sessions._own.clear()
+        sessions.ensure("secretary", provider="claude", model="claude-opus-5-5", cwd=str(tests.TMP / f"sec{time.time_ns()}"))
+        fut = sessions.submit("secretary", "说点什么", via="app")
+        await asyncio.sleep(0.05)
+        await sessions.replace("secretary", handoff=False)
+        go.set()
+        await fut
+        shown = [r["text"] for r in sessions.page("secretary")["rows"] if r["role"] == "assistant"]
+        self.assertEqual(shown, [])                                                   # the APP's page of it now
+
+
+class NewEffortLevel(unittest.IsolatedAsyncioTestCase):
+    """2026-12-11: Codex's model list gained a level Principal had never heard of, /api/providers answered 500, and
+    the APP, which waited for it together with the labs, showed no labs at all."""
+
+    def test_a_level_nobody_knows_comes_last(self):
+        from core import providers
+        cache = Path.home() / ".codex/models_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        before = cache.read_text() if cache.exists() else None
+        cache.write_text(json.dumps({"models": [
+            {"slug": "gpt-new", "display_name": "New", "visibility": "list",
+             "supported_reasoning_levels": [{"effort": e} for e in ("ultra", "low", "persistent", "high")]},
+            {"slug": "gpt-odd", "display_name": "Odd", "supported_reasoning_levels": [{"effort": "persistent"}, {}]}]}))
+        try:
+            with mock.patch("core.settings.installed", lambda name: name == "codex"):
+                codex = providers.catalog()["codex"]
+                self.assertEqual(providers.model_name("codex", "gpt-new"), "New")   # the PI's roster reads it too
+        finally:
+            cache.write_text(before) if before is not None else cache.unlink()
+        self.assertEqual(codex["efforts"], ["low", "high", "ultra", "persistent"])
+        self.assertEqual([m["efforts"] for m in codex["models"]], [["low", "high", "ultra", "persistent"], ["persistent"]])
+        self.assertEqual(providers.strongest(codex["efforts"]), "ultra")               # can be picked, is never the default
+
+    async def test_a_new_model_is_told_to_the_app_while_it_is_open(self):
+        from core import providers
+        bus, told = EventBus(), []
+        bus.publish = lambda kind, **kw: told.append(kind)
+        bin_ = Path(os.environ["HOME"]) / f"bin{time.time_ns()}"
+        bin_.mkdir()
+        cache = Path.home() / ".codex/models_cache.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        rows = lambda *ids: json.dumps({"models": [{"slug": i, "supported_reasoning_levels": [{"effort": "high"}]} for i in ids]})
+        cache.write_text(rows("gpt-a"))
+        fake = bin_ / "codex"                      # like Codex: asked for its models, it renews the file it keeps them in
+        fake.write_text(f"#!/bin/sh\n[ \"$1 $2\" = 'debug models' ] && cp '{bin_}/next' '{cache}'\n")
+        fake.chmod(0o755)
+        (bin_ / "next").write_text(rows("gpt-a"))
+        ids = lambda: [m["id"] for m in providers.catalog()["codex"]["models"]]
+        try:
+            with mock.patch.dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}"), \
+                    mock.patch("core.settings.installed", lambda name: name == "codex"):
+                models = providers.Models(bus)
+                self.assertFalse(await models.refresh())                               # nothing new: nothing said
+                (bin_ / "next").write_text(rows("gpt-b", "gpt-a"))
+                self.assertFalse(await models.refresh())                               # looked a moment ago
+                os.utime(cache, (time.time() - 290,) * 2)
+                self.assertTrue(await models.refresh())                                # its time has come
+                self.assertEqual((told, ids()), (["catalog"], ["gpt-b", "gpt-a"]))
+                (bin_ / "next").write_text(rows("gpt-c"))
+                self.assertTrue(await models.refresh(force=True))                      # the refresh button does not wait
+                self.assertEqual((told, ids()), (["catalog"] * 2, ["gpt-c"]))
+                with mock.patch("core.providers.refresh_agy_models", side_effect=RuntimeError("agy")), \
+                        self.assertLogs("providers", "ERROR"):
+                    self.assertFalse(await models.refresh(force=True))                 # one vendor's trouble stays its own
+        finally:
+            cache.unlink()
 
 
 if __name__ == "__main__":

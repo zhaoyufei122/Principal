@@ -140,6 +140,23 @@ def _slug(text: str, fallback: str) -> str:
     return s[:32] or fallback
 
 
+def _placed(role: dict, have: dict, pi: dict | None) -> dict:
+    """A role on a CLI this computer has (`have`: core.providers.catalog()). One whose CLI is not installed gets
+    another vendor's: a reviewer preferably not the PI's, for a look of its own; else the PI's brain, or the first
+    there is. `was` names the vendor it would have had. Without any CLI it is left as it is."""
+    if not have or role["provider"] in have:
+        return role
+    pi_vendor = (pi or {}).get("provider")
+    others = [p for p in have if p != pi_vendor]
+    vendor = others[0] if others and role.get("kind") == "reviewer" else pi_vendor if pi_vendor in have else next(iter(have))
+    from core.providers import strongest
+    models = [m["id"] for m in have[vendor]["models"]]
+    efforts = have[vendor].get("efforts") or []
+    model = pi["model"] if pi and vendor == pi_vendor and pi.get("model") in models else (models or [""])[0]
+    return {**role, "was": role["provider"], "provider": vendor, "model": model,
+            "effort": role.get("effort") if role.get("effort") in efforts or not efforts else strongest(efforts)}
+
+
 class Labs:
     def __init__(self, sessions: SessionManager, bus: EventBus, cfg: dict):
         self.sessions = sessions
@@ -256,7 +273,11 @@ class Labs:
                   "duty": ROBOT_DUTY if robot else "本实验室的最高技术负责人：定方案、拆任务、验收结果；可以自己动手，也可以派给执行岗位。",
                   "provider": pi.get("provider", "claude"), "model": pi.get("model", "claude-opus-5-5"),
                   "effort": pi.get("effort", "max")}]
-        roles += [{k: v for k, v in r.items() if k != "was"} for r in self.team(template, roles[0])]
+        from core.providers import catalog
+        have = catalog()
+        roles[0] = _placed(roles[0], have, None)  # (the APP offers only installed CLIs; a script may name any)
+        roles += self.team(template, roles[0], have)
+        roles = [{k: v for k, v in r.items() if k != "was"} for r in roles]
         lab = {"id": lab_id, "name": name, "path": str(folder), "created": time.time(), "template": template, "roles": roles}
         if robot:
             lab.update(kind="robot", robot=robot)
@@ -269,26 +290,12 @@ class Labs:
         return lab
 
     @staticmethod
-    def team(template: str, pi: dict) -> list[dict]:
-        """The members a template starts with besides the PI, each on a CLI this computer has. One whose CLI is not
-        installed gets another vendor's (a reviewer preferably not the PI's, for a look of its own; else the PI's
-        brain); `was` names the vendor it would have had. Without any CLI the template is as it is."""
-        from core.providers import catalog
-        have = catalog()
-        out = []
-        for r in TEMPLATES.get(template, []):
-            r = dict(r)
-            if have and r["provider"] not in have:
-                pi_vendor = pi.get("provider", "claude")
-                others = [p for p in have if p != pi_vendor]
-                vendor = others[0] if others and r["kind"] == "reviewer" else pi_vendor if pi_vendor in have else next(iter(have))
-                models = [m["id"] for m in have[vendor]["models"]]
-                efforts = have[vendor].get("efforts") or []
-                model = pi.get("model") if vendor == pi_vendor and pi.get("model") in models else (models or [""])[0]
-                r.update(was=r["provider"], provider=vendor, model=model,
-                         effort=r["effort"] if r["effort"] in efforts or not efforts else efforts[-1])
-            out.append(r)
-        return out
+    def team(template: str, pi: dict, have: dict | None = None) -> list[dict]:
+        """The members a template starts with besides the PI, each on a CLI this computer has (see _placed)."""
+        if have is None:
+            from core.providers import catalog
+            have = catalog()
+        return [_placed(dict(r), have, pi) for r in TEMPLATES.get(template, [])]
 
     def _restore(self, lab: dict, folder: Path, name: str) -> dict:
         """A folder that was a lab before (taken off the list, or back from the trash) is that lab again: its members,
@@ -307,7 +314,8 @@ class Labs:
     def _copy(self, lab: dict, folder: Path, name: str) -> dict:
         """A copy of the folder of a lab that is still on the list: a lab of its own with the same members (its tasks
         name them), under an id of its own. Its members start new conversations; the original's stay with it."""
-        source = self.labs[lab["id"]]["name"]
+        source_id = lab["id"]
+        source = self.labs[source_id]["name"]
         lab_id = _slug(folder.name, f"lab-{len(self.labs) + 1}")
         while lab_id in self.labs:
             lab_id += "-2"
@@ -319,6 +327,16 @@ class Labs:
         for r in lab["roles"]:
             self._ensure_session(lab, r, fresh=True)
         self._save(lab)
+        # its tasks were given by members of the original: in the copy, by the same roles of the copy (results and
+        # sent-back work go to them, not to the original's)
+        tasks = self.tasks(lab_id)
+        for t in tasks:
+            parsed = parse_key(t.get("by") or "")
+            if parsed and parsed[0] == source_id and any(r["id"] == parsed[1] for r in lab["roles"]):
+                t["by"] = key_of(lab_id, parsed[1])
+                t["by_label"] = self._who(t["by"])[1]
+        if tasks:
+            self._save_tasks(lab, tasks)
         self.log(lab, {"kind": "system", "text": f"实验室导入（导入：{folder}）：是「{source}」的副本，"
                                                  f"{len(lab['roles'])} 个岗位照原样，对话从头开始"})
         return lab

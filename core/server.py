@@ -47,6 +47,7 @@ class Ctx:
     shells: object = None     # core.shells.Shells: your own terminal on a robot
     attention: object = None  # core.attention.Attention: what waits for you
     health: object = None     # core.health.Health: whether each vendor's CLI still takes what Principal passes
+    models: object = None     # core.providers.Models: keeps the model lists fresh
 
 
 class ApprovalIn(BaseModel):
@@ -315,6 +316,8 @@ def create_app(ctx: Ctx) -> FastAPI:
 
     @app.post("/api/accounts/refresh", dependencies=[Depends(auth)])
     async def accounts_refresh(force: bool = False):
+        if force and ctx.models:  # the button asks for new models as well; they arrive by an event of their own
+            ctx.models.asked = asyncio.create_task(ctx.models.refresh(force=True))
         return await ctx.accounts.refresh(force=force)  # force only from the refresh button
 
     # ---- approvals (guard hook blocks on this call until you answer) ----

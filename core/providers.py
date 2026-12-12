@@ -1,6 +1,8 @@
 """Which vendors can fill a role, with their models and effort levels (for the APP's pickers)."""
 
+import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -10,8 +12,11 @@ from pathlib import Path
 
 from core.config import DATA, read_json, write_json
 
+log = logging.getLogger("providers")
+
 AGY_CACHE = DATA / "agy_models.json"
 CLAUDE_CACHE = DATA / "claude_models.json"
+CODEX_CACHE = Path.home() / ".codex/models_cache.json"  # Codex's own
 EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max", "ultra"]
 
 CLAUDE_FALLBACK = [  # until Claude Code has been asked (or when it cannot be)
@@ -21,6 +26,18 @@ CLAUDE_FALLBACK = [  # until Claude Code has been asked (or when it cannot be)
     {"id": "claude-haiku-5-5", "name": "Haiku 5.5"},
 ]
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+
+def ranked(levels) -> list[str]:
+    """Effort levels, weakest first. A vendor can add one overnight (Codex: `persistent`, 2026-12-11): those
+    Principal has never heard of can be picked too, after the others, in the vendor's order."""
+    seen = list(dict.fromkeys(e for e in levels if e))
+    return [e for e in EFFORT_ORDER if e in seen] + [e for e in seen if e not in EFFORT_ORDER]
+
+
+def strongest(efforts: list[str]) -> str:
+    """The level to fall back to when nobody chose one: never one whose meaning is not known here."""
+    return next((e for e in reversed(efforts) if e in EFFORT_ORDER), efforts[-1] if efforts else "high")
 
 
 def refresh_claude_models(max_age: float = 6 * 3600) -> bool:
@@ -57,7 +74,7 @@ def refresh_claude_models(max_age: float = 6 * 3600) -> bool:
             continue
         seen.add(mid)
         models.append({"id": mid, "name": m.get("displayName") or mid,
-                       "efforts": [e for e in m.get("supportedEffortLevels") or [] if e in EFFORT_ORDER]})
+                       "efforts": ranked(m.get("supportedEffortLevels") or [])})
     if not models:
         return False
     write_json(CLAUDE_CACHE, {"ts": time.time(), "build": build, "models": models})
@@ -68,14 +85,30 @@ def _claude_models() -> list[dict]:
     return read_json(CLAUDE_CACHE, {}).get("models") or CLAUDE_FALLBACK
 
 
+def refresh_codex_models(max_age: float = 6 * 3600) -> None:
+    """Codex keeps its own list and renews it when it runs; this has it look now (no message, no tokens)."""
+    exe = shutil.which("codex")
+    try:
+        if not exe or time.time() - CODEX_CACHE.stat().st_mtime < max_age:
+            return
+    except OSError:
+        pass  # no list yet
+    from core.agents.base import clean_env
+    try:
+        subprocess.run([exe, "debug", "models"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=60, cwd=DATA, env=clean_env())
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # an older Codex, or no network: the list stays as it is
+
+
 def _codex_models() -> list[dict]:
-    cache = read_json(Path.home() / ".codex/models_cache.json", {})
+    cache = read_json(CODEX_CACHE, {})
     rows = cache.get("models", []) if isinstance(cache, dict) else []
     out = []
     for m in rows:
         if isinstance(m, dict) and m.get("visibility", "list") == "list" and m.get("slug"):
             out.append({"id": m["slug"], "name": m.get("display_name") or m["slug"],
-                        "efforts": [r.get("effort") for r in m.get("supported_reasoning_levels") or [] if r.get("effort")]})
+                        "efforts": ranked(r.get("effort") for r in m.get("supported_reasoning_levels") or [])})
     return out or [{"id": "gpt-6-astra", "name": "GPT-6-Astra", "efforts": ["low", "medium", "high", "xhigh", "max"]}]
 
 
@@ -123,11 +156,10 @@ def catalog() -> dict:
     out = {}
     if installed("claude"):
         out["claude"] = {"name": "Claude", "icon": "claude", "models": claude,
-                         "efforts": sorted({e for m in claude for e in m.get("efforts") or []}, key=EFFORT_ORDER.index)
-                         or CLAUDE_EFFORTS}
+                         "efforts": ranked(e for m in claude for e in m.get("efforts") or []) or CLAUDE_EFFORTS}
     if installed("codex"):
         out["codex"] = {"name": "ChatGPT · Codex", "icon": "openai", "models": codex,
-                        "efforts": sorted({e for m in codex for e in m["efforts"]}, key=EFFORT_ORDER.index)}
+                        "efforts": ranked(e for m in codex for e in m["efforts"])}
     from core.agents.kimi import models as kimi_models
     if km := kimi_models():
         out["kimi"] = {"name": "Kimi", "icon": "kimi", "models": km, "efforts": ["low", "high"]}
@@ -135,10 +167,10 @@ def catalog() -> dict:
         from core.agents.deepseek import models as deepseek_models
         ds = deepseek_models()
         out["deepseek"] = {"name": "DeepSeek", "icon": "deepseek", "models": ds,
-                           "efforts": sorted({e for m in ds for e in m["efforts"]}, key=EFFORT_ORDER.index)}
+                           "efforts": ranked(e for m in ds for e in m["efforts"])}
     if agy:
         out["agy"] = {"name": "Gemini · Antigravity", "icon": "gemini", "models": agy,
-                      "efforts": sorted({e for m in agy for e in m["efforts"]}, key=EFFORT_ORDER.index)}
+                      "efforts": ranked(e for m in agy for e in m["efforts"])}
     return out
 
 
@@ -147,3 +179,52 @@ def model_name(provider: str, model: str) -> str:
         if m["id"] == model:
             return m["name"]
     return model
+
+
+class Models:
+    """Keeps the model lists as fresh as the quota numbers (core/accounts.py), so that a model a vendor brings out
+    can be picked without opening the APP again. Whatever changed the catalog (a new model, a CLI just installed,
+    Kimi's config) is noticed the same way: it is compared with what the APP was last told."""
+
+    def __init__(self, bus, deepseek=None):
+        self.bus = bus
+        self.deepseek = deepseek  # refresh(max_age) of DeepSeek's list, when there is a key
+        self._lock = asyncio.Lock()
+        self._told = None
+
+    def _look(self, force: bool) -> dict:
+        from core.accounts import CLAUDE_EVERY, REFRESH_EVERY
+        often, claude = (0, 0) if force else (REFRESH_EVERY - 30, CLAUDE_EVERY - 30)  # a little less than the pace
+        for ask, age in ((refresh_codex_models, often), (refresh_agy_models, often), (refresh_claude_models, claude),
+                         (self.deepseek, often)):
+            try:
+                if ask:
+                    ask(age)
+            except Exception:  # one vendor's trouble is not the others'
+                log.exception("model list: %s", getattr(ask, "__name__", ask))
+        return catalog()
+
+    async def refresh(self, force: bool = False) -> bool:
+        """True when the APP was told to read the lists again."""
+        if self._lock.locked():
+            return False  # already looking
+        async with self._lock:
+            if self._told is None:
+                self._told = await asyncio.to_thread(catalog)
+            now = await asyncio.to_thread(self._look, force)
+            if now == self._told:
+                return False
+            new = {m["id"] for v in now.values() for m in v["models"]} - {m["id"] for v in self._told.values() for m in v["models"]}
+            log.info("model lists changed%s", f", new: {', '.join(sorted(new))}" if new else "")
+            self._told = now
+            self.bus.publish("catalog")  # the APP refetches the lists
+            return True
+
+    async def run_forever(self):
+        from core.accounts import REFRESH_EVERY
+        while True:
+            try:
+                await self.refresh()
+            except Exception:
+                log.exception("model lists refresh crashed")
+            await asyncio.sleep(REFRESH_EVERY)

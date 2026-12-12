@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { api, errorText } from "../api";
 import { act, getState, moodOf, shallow, useStore, type State } from "../store";
 import type { Catalog, Lab, LabRow, Resource, Role, Run, Task } from "../types";
-import { clock, externalBy } from "../util";
+import { clock, externalBy, placed } from "../util";
 import { Glyph, I, Pop, TabMark, Tile, Timer } from "./atoms";
 import { NewPersonModal } from "./NewPerson";
 import { DevicePanel } from "./Robots";
@@ -49,7 +49,8 @@ export function CreateLabModal({ catalog, onClose, onCreated }: { catalog: Catal
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [template, setTemplate] = useState("lead_review");
-  const [pi, setPi] = useState<Brain>({ provider: "claude", model: "claude-opus-5-5", effort: "max" });
+  const [pi, setPi] = useState<Brain>(() => placed(catalog, { provider: "claude", model: "claude-opus-5-5", effort: "max" }));
+  useEffect(() => setPi((b) => placed(catalog, b)), [catalog]);  // (the catalog may come after the dialog opened)
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [root, setRoot] = useState<string | null>(null);  // where new folders go: the setting core uses

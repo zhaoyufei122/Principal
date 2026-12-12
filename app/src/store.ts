@@ -270,8 +270,10 @@ async function resync() {
     const turns: Record<string, Turn> = {};
     for (const [key, t] of Object.entries<any>(d.live ?? {})) turns[key] = { ...t, steps: t.steps ?? [] };
     set({ sessions: d.sessions ?? {}, channels: d.channels ?? state.channels, approvals: d.approvals ?? [], attention: d.attention ?? [], clis: d.clis ?? state.clis, sandbox: d.sandbox ?? state.sandbox, turns, synced: true });
-    const [labs, catalog, accounts] = await Promise.all([api.labs(), api.providers(), api.accounts()]);
-    set({ labs, catalog, accounts });
+    // each on its own: a model list that cannot be read must not leave the labs looking gone
+    api.providers().then((catalog) => set({ catalog })).catch(() => {});
+    api.accounts().then((accounts) => set({ accounts })).catch(() => {});
+    set({ labs: await api.labs() });
     api.resources().then((r) => set({ resources: r.resources })).catch(() => {});
     for (const key of Object.keys(state.rows)) delete anchor[key];  // whatever was loaded may be stale
     set({ rows: {}, more: {} });

@@ -20,11 +20,11 @@ import { api, consoleUrl, errorText, fileUrl, upload } from "../api";
 import { act, getState, labOfKey, moodOf, SECRETARY, shallow, threadOf, useStore, type State } from "../store";
 import { useSecretaryState } from "../secretary";
 import type { Catalog, Command, ConsoleInfo, Msg, Turn } from "../types";
-import { clock, externalBy, modelName, span, tenure } from "../util";
+import { clock, externalBy, fitEffort, modelName, span, tenure } from "../util";
 import { Glyph, I, Pop, SecHead, StateTail, TabMark, Tile, Timer } from "./atoms";
 import { NeedList } from "./HQ";
 import { XTerm } from "./Terminal";
-import { fitEffort, type Brain } from "./ui";
+import type { Brain } from "./ui";
 import "./chat.css";
 
 type Tab = "chat" | "term" | "dev";

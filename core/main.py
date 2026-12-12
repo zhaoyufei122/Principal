@@ -39,7 +39,7 @@ from core.settings import default_secretary
 from core.update import Updates
 from core.config import CORE_INFO, DATA, ROOT, SECRETARY_DIR, backup_state, load_config, write_json
 from core.labs import Labs
-from core.providers import refresh_agy_models, refresh_claude_models
+from core.providers import Models
 from core.relay import SECRETARY, Relay
 from core.server import Ctx, create_app
 from core.sessions import SessionManager
@@ -218,27 +218,18 @@ async def amain(args):
     from core.shells import Shells
     shells = Shells(resources)
     health = Health(bus)
+    models = Models(bus, (lambda age: refresh_deepseek_models(ds["key_file"], age)) if ds else None)
     sandbox.enabled = cfg.get("reviewer_sandbox", True) is not False
     sandbox.check()  # once, so the first reviewer to start does not wait for it; the APP shows what was found
     server = Server(uvicorn.Config(create_app(Ctx(token, bus, sessions, approvals, relay, accounts, labs, consoles, runs,
                                                        Commands(sessions, accounts, labs), updates, resources, shells,
-                                                       attention, health)),
+                                                       attention, health, models)),
                                            host="127.0.0.1", port=port, log_level="warning",
                                    timeout_graceful_shutdown=3))
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(sig, lambda: setattr(server, "should_exit", True))
-    async def agy_models():
-        while True:
-            changed = await asyncio.to_thread(refresh_agy_models)
-            if await asyncio.to_thread(refresh_claude_models):
-                changed = True
-            if ds and await asyncio.to_thread(refresh_deepseek_models, ds["key_file"]):
-                changed = True
-            if changed:
-                bus.publish("catalog")  # the APP refetches the model lists
-            await asyncio.sleep(600)  # each list keeps its own age; Claude Code's also follows its updates
-    side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(agy_models()),
+    side = [asyncio.create_task(accounts.run_forever()), asyncio.create_task(models.run_forever()),
             asyncio.create_task(sessions.watch_external()), asyncio.create_task(consoles.run_forever()),
             asyncio.create_task(runs.run_forever()), asyncio.create_task(sessions.checkpoints.warm()),
             asyncio.create_task(sessions.checkpoints.tidy_forever()), asyncio.create_task(health.run_forever()),

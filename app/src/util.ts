@@ -3,6 +3,7 @@ import claude from "./assets/providers/claude.svg";
 import deepseek from "./assets/providers/deepseek.svg";
 import gemini from "./assets/providers/gemini.svg";
 import kimi from "./assets/providers/kimi.png";
+import type { Catalog } from "./types";
 
 export const PROVIDER_ICON: Record<string, string> = { claude, openai: chatgpt, kimi, deepseek, gemini };
 
@@ -15,7 +16,27 @@ export const CLAUDE_MODELS: { id: string; name: string }[] = [
   { id: "claude-sonnet-5-5", name: "Sonnet 5.5" },
   { id: "claude-haiku-5-5", name: "Haiku 5.5" },
 ];
-export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];  // weakest first; a vendor may have others
+
+/** Nearest effort a model supports: the same one, else the closest by rank; a level not known here only if there is
+ *  nothing else (it can be picked, but is not chosen for you). */
+export function fitEffort(effort: string, allowed: string[]): string {
+  if (!allowed.length || allowed.includes(effort)) return effort;
+  const want = EFFORTS.indexOf(EFFORTS.includes(effort) ? effort : "high");
+  const far = (e: string) => (EFFORTS.includes(e) ? Math.abs(EFFORTS.indexOf(e) - want) : 99);
+  return [...allowed].sort((a, b) => far(a) - far(b))[0];
+}
+
+/** A default brain (vendor, model, effort) on a CLI this computer has: the one wanted if its vendor is installed, else
+ *  the first vendor there is (a friend may have only Codex). The catalog lists only installed CLIs. */
+export function placed<B extends { provider: string; model: string; effort: string }>(catalog: Catalog, want: B): B {
+  const have = Object.keys(catalog);
+  if (!have.length || catalog[want.provider]) return want;
+  const info = catalog[have[0]];
+  const efforts = info.efforts ?? [];
+  return { ...want, provider: have[0], model: info.models[0]?.id ?? "",
+           effort: efforts.includes(want.effort) || !efforts.length ? want.effort : fitEffort(want.effort, efforts) };
+}
 
 export function modelName(id: string): string {
   return CLAUDE_MODELS.find((m) => m.id === id)?.name ?? id;

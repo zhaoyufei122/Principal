@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorText, shellUrl } from "../api";
 import type { Catalog, Lab, Resource } from "../types";
-import { VENDOR_ICON } from "../util";
+import { placed, VENDOR_ICON } from "../util";
 import { PlusIcon, RefreshIcon, RobotIcon, TerminalIcon } from "./icons";
 import { ProviderIcon } from "./Sidebar";
 import { XTerm } from "./Terminal";
@@ -100,7 +100,8 @@ export function RobotForm({ edit, catalog, onClose, onDone }: {
   const [key, setKey] = useState(edit?.ssh?.key ?? "");
   const keys = useKeys((k) => { if (!edit) setKey((cur) => cur || k); });
   const [note, setNote] = useState(edit?.note ?? "");
-  const [brain, setBrain] = useState<Brain>({ provider: "claude", model: "claude-sonnet-5-5", effort: "high" });
+  const [brain, setBrain] = useState<Brain>(() => placed(catalog, { provider: "claude", model: "claude-sonnet-5-5", effort: "high" }));
+  useEffect(() => setBrain((b) => placed(catalog, b)), [catalog]);
   const [mode, setMode] = useState<"new" | "import">("new");
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);

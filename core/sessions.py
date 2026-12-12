@@ -646,7 +646,10 @@ class SessionManager:
         another vendor. Sessions put in the past before that was written down are looked for where each CLI keeps
         its files."""
         here = (spec.get("provider", ""), spec.get("cwd", ""))
-        if sid == spec.get("session_id") or sid in (spec.get("session_aliases") or {}):
+        now, aliases = spec.get("session_id"), spec.get("session_aliases") or {}
+        # another name of the current session (Codex's first placeholder; Kimi's ses_ prefix). The names of sessions
+        # now in the past stay in this table too, and those are read as what they were, below.
+        if sid == now or aliases.get(now) == sid or aliases.get(sid) == now:
             return here
         past = next((p for p in spec.get("past_sessions") or [] if p.get("id") == sid), None)
         if past is None:
@@ -666,7 +669,9 @@ class SessionManager:
         session). Principal's transcript adds what the CLI never saw: errors, stops, notices, queued messages."""
         spec = self.specs.get(key, {})
         sid = session_id or spec.get("session_id")
-        own = self._own_rows(key, sid if (session_id or key != "secretary") else None)
+        # only this session's rows, the secretary's too: since it can be replaced, what its predecessors said is in
+        # their own sessions (once it was one long chat; only a few rows of October 2026 have no session at all)
+        own = self._own_rows(key, sid)
         # your messages still in the queue say so. (Not "later than the turn began": the CLI writes down the very
         # message a turn is answering a moment after the turn began, and that one is not waiting for anything.)
         waiting = {it.ts for it in self.queues.get(key, [])}

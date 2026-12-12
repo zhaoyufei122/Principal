@@ -21,7 +21,7 @@ def installed(vendor: str) -> bool:
 
 def default_secretary(cfg: dict) -> dict:
     """The secretary's brain on a fresh install: Claude if it is there, else the first CLI that is."""
-    from core.providers import catalog
+    from core.providers import catalog, strongest
     if cfg.get("secretary"):
         return {"provider": "claude", "model": "claude-opus-5-5", "effort": "max", **cfg["secretary"]}
     if installed("claude"):
@@ -31,7 +31,7 @@ def default_secretary(cfg: dict) -> dict:
         if installed(vendor) and cat.get(vendor, {}).get("models"):
             model = cat[vendor]["models"][0]
             efforts = model.get("efforts") or cat[vendor].get("efforts") or ["high"]
-            return {"provider": vendor, "model": model["id"], "effort": "high" if "high" in efforts else efforts[-1]}
+            return {"provider": vendor, "model": model["id"], "effort": "high" if "high" in efforts else strongest(efforts)}
     return {"provider": "claude", "model": "claude-opus-5-5", "effort": "max"}
 
 

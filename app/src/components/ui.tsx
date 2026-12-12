@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { PROVIDER_ICON } from "../util";
+import { fitEffort, PROVIDER_ICON } from "../util";
 import type { Catalog } from "../types";
 import { XIcon } from "./icons";
 
@@ -120,14 +120,6 @@ export function Select({ value, options, onChange, compact = false, up = false, 
       )}
     </div>
   );
-}
-
-/** Nearest effort a model supports: the same one, else the closest by rank. */
-export function fitEffort(effort: string, allowed: string[]): string {
-  if (!allowed.length || allowed.includes(effort)) return effort;
-  const rank = ["low", "medium", "high", "xhigh", "max", "ultra"];
-  const want = rank.indexOf(effort);
-  return [...allowed].sort((a, b) => Math.abs(rank.indexOf(a) - want) - Math.abs(rank.indexOf(b) - want))[0];
 }
 
 /** Provider + model + effort pickers. Changing provider picks that provider's first model. */
