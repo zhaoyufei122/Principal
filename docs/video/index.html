@@ -82,7 +82,7 @@
   </header>
   <main>
     <div class="screen">
-      <video controls playsinline preload="metadata" poster="cover.webp" src="principal.mp4" aria-label="Principal 宣传片">
+      <video controls playsinline preload="none" poster="cover.webp" src="principal.mp4" aria-label="Principal 宣传片">
         <track kind="subtitles" src="en.vtt" srclang="en" label="English">
       </video>
       <button id="start" hidden aria-label="播放宣传片"></button>
@@ -123,22 +123,47 @@
       video.controls = true;
       if (focused) video.focus({ preventScroll: true });
     }
-    function showError() {
-      showControls();
-      document.querySelector('#error').hidden = false;
-    }
     function play() {
-      video.play().catch(() => {
-        if (video.error) showError();
-      });
+      // An autoplay refusal leaves the poster clickable. Media errors are handled below.
+      video.play().catch(() => {});
     }
+
+    // Prefer GitHub's raw file on the project site. Local copies and forks stay self-contained.
+    const localFile = video.src;
+    const download = document.querySelector('[download]');
+    if (['zhaoyufei.cn', 'zhaoyufei122.github.io'].includes(location.hostname)) {
+      video.src = 'https://raw.githubusercontent.com/zhaoyufei122/Principal/main/docs/video/principal.mp4';
+      download.href = video.src;
+    }
+    let buffering;
+    function useLocalFile() {
+      clearTimeout(buffering);
+      if (video.src === localFile) {
+        if (video.error) {
+          showControls();
+          document.querySelector('#error').hidden = false;
+        }
+        return;
+      }
+      const position = video.currentTime;
+      const resume = !video.paused || (video.error && start.hidden);
+      video.src = download.href = localFile;
+      if (position) video.currentTime = position;
+      if (resume) play();
+    }
+    video.addEventListener('error', useLocalFile);
+    video.addEventListener('waiting', () => {
+      clearTimeout(buffering);
+      if (video.src !== localFile) buffering = setTimeout(useLocalFile, 8000);
+    });
+    video.addEventListener('playing', () => clearTimeout(buffering));
+    video.addEventListener('pause', () => clearTimeout(buffering));
+    video.preload = 'metadata';
     video.controls = false;
     start.hidden = false;
     start.onclick = play;
     video.addEventListener('play', showControls);
-    video.addEventListener('error', showError);
-    if (video.error) showError();
-    else if (location.hash === '#play') play();
+    if (location.hash === '#play') play();
 
     chapters.hidden = false;
     for (const button of buttons) {
@@ -154,6 +179,7 @@
         else button.removeAttribute('aria-current');
       }
     }
+    video.addEventListener('seeking', markChapter);
     video.addEventListener('timeupdate', markChapter);
     markChapter();
   </script>
