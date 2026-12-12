@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>这次，不用我传话了。 · Principal</title>
+  <meta name="description" content="一位 AI 执行，另一位独立复核。在 62 秒的短片里，看 Principal 如何帮你找出机械臂评测脚本中的错误。">
+  <link rel="icon" href="../../assets/brand/principal-64.png">
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: auto;
+      width: min(92%, 1080px, 128vh);
+      padding: clamp(16px, 3vh, 38px) 0 36px;
+      min-height: 100vh;
+      background: radial-gradient(ellipse at 50% 25%, #2b2545, transparent 70%), #0e0e16;
+      color: #f8f7ff;
+      font: 15px/1.55 system-ui, sans-serif;
+    }
+    header, nav, .brand, footer {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+    }
+    header, footer { justify-content: space-between }
+    header { margin-bottom: clamp(16px, 2.6vh, 32px) }
+    a { color: inherit; text-decoration: none }
+    a:hover { text-decoration: underline; text-underline-offset: 4px }
+    .brand { gap: 10px; font-weight: 700; font-size: 22px; letter-spacing: -.04em }
+    .demo { padding: 8px 16px; border-radius: 22px; background: #eeeaff; color: #241d3d; font-weight: 600 }
+    button { cursor: pointer; font: inherit; color: inherit; border: 0; padding: 0; background: none }
+    :focus-visible { outline: 3px solid #ffbb49; outline-offset: 4px }
+    .screen {
+      position: relative;
+      overflow: hidden;
+      border-radius: 18px;
+      background: #000;
+      box-shadow: 0 16px 62px #0005;
+    }
+    video { display: block; width: 100%; aspect-ratio: 16 / 9 }
+    #start { position: absolute; inset: 0; width: 100%; height: 100%; outline-offset: -5px; border-radius: inherit }
+    #chapters { grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 24px 0 }
+    #chapters:not([hidden]) { display: grid }
+    #chapters button {
+      color: #cfccdf;
+      text-align: left;
+      border-top: 2px solid #403c52;
+      padding: 10px 0;
+    }
+    #chapters time { color: #aba6bd; margin-right: 8px; font: 13px ui-monospace, monospace }
+    #chapters button:is(:hover, [aria-current]) { color: white; border-color: #b09aff }
+    #chapters button:is(:hover, [aria-current]) time { color: #c7b7ff }
+    footer { margin-top: 24px; font-size: 14px; color: #b9b5ca }
+    footer a { color: #e8e3ff; white-space: nowrap }
+    h1 { font-size: clamp(18px, 2.2vw, 24px); letter-spacing: -.02em; margin: 0 0 4px; color: #f9f8ff }
+    @media (max-width: 760px) {
+      header, nav { gap: 14px; font-size: 14px }
+      .brand { font-size: 18px; gap: 7px }
+      .brand img { width: 30px; height: 30px }
+      .demo { padding: 7px 10px }
+      .screen { border-radius: 11px }
+      #chapters { grid-template-columns: 1fr 1fr; gap: 8px 14px }
+      footer { flex-direction: column; align-items: flex-start; gap: 14px }
+    }
+    @media (max-width: 370px) {
+      .brand img { display: none }
+      header, nav { gap: 9px; font-size: 13px }
+      #chapters button { font-size: 13px }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="https://github.com/zhaoyufei122/Principal">
+      <img src="../../assets/brand/principal-64.png" width="36" height="36" alt="">Principal
+    </a>
+    <nav>
+      <a href="https://github.com/zhaoyufei122/Principal#readme">GitHub ↗</a>
+      <a class="demo" href="../demo/" data-en="Try the demo →">在线演示 →</a>
+    </nav>
+  </header>
+  <main>
+    <div class="screen">
+      <video controls playsinline preload="metadata" poster="cover.webp" src="principal.mp4" aria-label="Principal 宣传片">
+        <track kind="subtitles" src="en.vtt" srclang="en" label="English">
+      </video>
+      <button id="start" hidden aria-label="播放宣传片"></button>
+    </div>
+    <p id="error" hidden role="alert" data-en="Playback failed. Use the MP4 download below.">无法播放视频，请用下方链接下载 MP4。</p>
+    <div id="chapters" hidden>
+      <button data-at="0"><time datetime="PT0S">00:00</time><span data-en="Copy &amp; paste">来回传话</span></button>
+      <button data-at="11"><time datetime="PT11S">00:11</time><span data-en="Delegate">交给秘书</span></button>
+      <button data-at="23.5"><time datetime="PT23.5S">00:23</time><span data-en="Catch the bug">发现误判</span></button>
+      <button data-at="45.25"><time datetime="PT45.25S">00:45</time><span data-en="Approval">手机确认</span></button>
+    </div>
+  </main>
+  <footer>
+    <div>
+      <h1 data-en="No more playing messenger.">这次，不用我传话了。</h1>
+      01:02 · 1080p · 60 fps · <span data-en="Sample data">演示数据</span>
+    </div>
+    <a href="principal.mp4" download="Principal.mp4" data-en="Download MP4 ↓">下载 MP4 ↓</a>
+  </footer>
+  <script>
+    const video = document.querySelector('video');
+    const start = document.querySelector('#start');
+    const chapters = document.querySelector('#chapters');
+    const buttons = [...chapters.querySelectorAll('button')];
+    if (new URLSearchParams(location.search).get('lang') === 'en') {
+      document.documentElement.lang = 'en';
+      for (const el of document.querySelectorAll('[data-en]')) el.textContent = el.dataset.en;
+      document.title = document.querySelector('h1').textContent + ' · Principal';
+      start.setAttribute('aria-label', 'Play film');
+      video.setAttribute('aria-label', 'Principal film');
+      video.textTracks[0].mode = 'showing';
+    }
+
+    // Keep the native controls if scripting is off. Browsers may require a second tap for sound.
+    function showControls() {
+      const focused = document.activeElement === start;
+      start.hidden = true;
+      video.controls = true;
+      if (focused) video.focus({ preventScroll: true });
+    }
+    function showError() {
+      showControls();
+      document.querySelector('#error').hidden = false;
+    }
+    function play() {
+      video.play().catch(() => {
+        if (video.error) showError();
+      });
+    }
+    video.controls = false;
+    start.hidden = false;
+    start.onclick = play;
+    video.addEventListener('play', showControls);
+    video.addEventListener('error', showError);
+    if (video.error) showError();
+    else if (location.hash === '#play') play();
+
+    chapters.hidden = false;
+    for (const button of buttons) {
+      button.onclick = () => {
+        video.currentTime = Number(button.dataset.at);
+        play();
+      };
+    }
+    function markChapter() {
+      const active = buttons.filter(b => Number(b.dataset.at) <= video.currentTime).pop();
+      for (const button of buttons) {
+        if (button === active) button.setAttribute('aria-current', 'true');
+        else button.removeAttribute('aria-current');
+      }
+    }
+    video.addEventListener('timeupdate', markChapter);
+    markChapter();
+  </script>
+</body>
+</html>

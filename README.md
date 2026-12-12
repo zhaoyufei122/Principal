@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/brand/principal-128.png" width="88" alt="Principal">
+  <img src="assets/brand/principal-128.png" width="68" alt="Principal">
 </p>
 
 <h1 align="center">Principal</h1>
 
 <p align="center">
   <b>One principal. Many agents.</b><br>
-  你是唯一的决策者，一群 AI 替你干活。
+  让 AI 分工干活、互相复核。关键一步，你来拍板。
 </p>
 
 <p align="center">
@@ -17,26 +17,31 @@
 </p>
 
 <p align="center">
+  <a href="https://zhaoyufei122.github.io/Principal/docs/video/#play"><b>观看宣传片</b></a> ·
   <a href="https://zhaoyufei122.github.io/Principal/docs/demo/"><b>在线演示</b></a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#看看它">截图</a> ·
+  <a href="#看看它">界面截图</a> ·
   <a href="docs/DESIGN.md">设计文档</a> ·
   <a href="CHANGELOG.md">版本记录</a> ·
   <a href="#english">English</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/demo.gif" alt="演示：在总部问秘书一句话；打开一个实验室，让一个岗位去查问题，看它一步步读日志、改配置；回到总部批准一条删除命令" width="100%">
+  <a href="https://zhaoyufei122.github.io/Principal/docs/video/#play">
+    <img src="docs/video/cover.webp" width="100%" alt="播放 Principal 宣传片《这次，不用我传话了。》，时长 1 分 02 秒">
+  </a>
 </p>
 
 <p align="center">
-  <b><a href="https://zhaoyufei122.github.io/Principal/docs/demo/">▶ 在浏览器里亲自试试</a></b><br>
-  <sub>不用安装。界面是真的，数据是虚构的，回答是预先录好的。克隆后在本机也能开，见 <a href="docs/demo/README.md">docs/demo</a>。</sub>
+  机械臂偏了 4 厘米，为什么评测还会通过？<br>
+  <sub>片中使用演示数据 · <a href="https://github.com/zhaoyufei122/Principal/raw/refs/heads/main/docs/video/principal.mp4">下载 MP4</a> · 1080p · 60 fps</sub>
 </p>
 
 ---
 
-Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI 命令行工具（Claude Code、Codex、Gemini、Kimi、DeepSeek）组织成一个有分工的团队：**秘书**替你接话、汇报、转达，每个项目一位 **PI** 带几位成员干活，**你**随时介入、拍板。一家 AI 做的事可以交给另一家去查，不用你在中间来回复制粘贴。它们做的每一步你都看得到，危险的操作先问你。
+Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI 命令行工具（Claude Code、Codex、Gemini、Kimi、DeepSeek）组织成一个团队。
+
+你把任务交给**秘书**，**项目负责人（PI）**可以安排一位 AI 执行，另一位独立复核。查出问题，复核员直接把意见发给执行者，你不用在两个窗口之间来回复制粘贴。你随时可以查看进度、插话，或在手机上批准操作。
 
 > [!NOTE]
 > 现在是 **v0.7.0 Alpha**：只支持 Linux，界面只有中文，功能和界面还会变。它是作者自己每天在用的工具，功能是边用边加出来的，带着作者的工作习惯（机器人实验室、几家 AI 一起用）。
@@ -66,6 +71,15 @@ Principal 是一个 Linux 桌面应用。它把你电脑上已经登录的 AI �
 | **用你自己的订阅** | Principal 不提供模型，也没有自己的服务器。各家的额度集中显示在窗口右上角。 |
 
 ## 看看它
+
+[打开在线演示](https://zhaoyufei122.github.io/Principal/docs/demo/)，试着问秘书各个项目的进度，或在总部批准一条命令。无需安装，界面使用虚构数据和预录回复。[本地打开方法](docs/demo/README.md)
+
+<details>
+<summary>展开操作动图 · 问秘书、查看执行过程、批准命令</summary>
+
+<img src="docs/images/demo.gif" alt="在总部问秘书，进入实验室看成员读日志、改配置，再回到总部批准删除命令" width="100%">
+
+</details>
 
 ### 总部：等你拍板的事都在这
 
@@ -326,7 +340,7 @@ Principal is a Linux desktop app that turns the AI command-line tools already lo
 
 **Status:** v0.7.0 alpha, Linux only (developed on Ubuntu 24.04), and the interface is in Chinese for now. It runs on your own AI subscriptions; Principal has no server of its own and collects no usage data.
 
-**Try it without installing:** the [browser demo](https://zhaoyufei122.github.io/Principal/docs/demo/) is the real interface on made-up data with recorded answers.
+[Watch the 62-second film](https://zhaoyufei122.github.io/Principal/docs/video/?lang=en#play) with English subtitles, or [try the browser demo](https://zhaoyufei122.github.io/Principal/docs/demo/) with sample data and recorded replies. No installation required.
 
 **Install** (needs [uv](https://docs.astral.sh/uv/) and at least one logged-in AI CLI):
 
