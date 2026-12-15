@@ -117,7 +117,9 @@ export function WinBar({ railHidden, onShowRail }: { railHidden: boolean; onShow
   const [, tick] = useState(0); // "1 小时 18 分后重置" moves on
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 60_000); return () => clearInterval(t); }, []);
 
+  const blocked = accounts.find((a) => a.dispatch_block);
   const low = accounts.flatMap((a) => (a.status === "ok" ? a.windows.map((w) => ({ a, w })) : []))
+    .filter(({ w }) => !w.resets_at || w.resets_at > Date.now() / 1000)
     .filter(({ w }) => left(w) <= LOW).sort((x, y) => left(x.w) - left(y.w))[0];
   const names = Object.values(channels), allOn = names.length > 0 && names.every((c) => c.connected);
   const broken = clis.filter((c) => c.installed && !c.ok);  // a CLI update took away something Principal passes
@@ -126,8 +128,9 @@ export function WinBar({ railHidden, onShowRail }: { railHidden: boolean; onShow
       {railHidden && <button className="ib rail-open" onClick={onShowRail} data-tip="展开侧栏" aria-label="展开侧栏"><I.panel /></button>}
       <span className="spacer" />
       <button ref={quotaBtn} className="qpill" onClick={() => setOpen(open === "quota" ? "" : "quota")} data-tip="点开看各家额度">
-        {low ? <><Tile provider={low.a.provider} />{low.a.name} {low.w.label}<span className="w num">{left(low.w) <= 0 ? "用完了" : `${left(low.w)}%`}</span></>
-          : <span style={{ paddingLeft: 4 }}>额度都够</span>}
+        {blocked ? <><Tile provider={blocked.provider} /><span className="w">{blocked.dispatch_block}</span></>
+          : low ? <><Tile provider={low.a.provider} />{low.a.name} {low.w.label}<span className="w num">{left(low.w) <= 0 ? "用完了" : `${left(low.w)}%`}</span></>
+          : <span style={{ paddingLeft: 4 }}>{accounts.some((a) => a.status !== "ok") ? "部分额度待更新" : "查看额度"}</span>}
       </button>
       <button ref={connBtn} className={`connb ${connected ? "" : "off"}`} onClick={() => setOpen(open === "conn" ? "" : "conn")}
               data-tip={!connected ? "后台没有连上" : broken.length ? `${broken.map((c) => c.name).join("、")} 更新后可能不兼容，点开看`

@@ -21,8 +21,9 @@ from core import sandbox
 from core.agents.deepseek import upgrade as upgrade_model
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
-from core.providers import model_name
+from core.providers import fit_effort, model_name
 from core.sessions import SessionManager
+from core.task_review import HISTORY, OPEN, Receipts, inspect_board, quota_block, quota_error, revision, same_receipt
 
 log = logging.getLogger("labs")
 
@@ -30,6 +31,7 @@ REGISTRY = DATA / "labs.json"
 ROBOTS = DATA / "robots"  # a robot's development home, unless you bring a folder of your own: kept out of the desktop
 SECRETARY = "secretary"
 ASK_WAIT = 540  # seconds a `lab ask` blocks; agents' shell tools time out at ~10 min
+MCP_WAIT = 25  # return a scoped ticket well before the Codex tool deadline
 MAX_CHAIN = 5
 
 KIND_CN = {"pi": "PI", "worker": "执行", "reviewer": "复核"}
@@ -144,28 +146,33 @@ def _placed(role: dict, have: dict, pi: dict | None) -> dict:
     """A role on a CLI this computer has (`have`: core.providers.catalog()). One whose CLI is not installed gets
     another vendor's: a reviewer preferably not the PI's, for a look of its own; else the PI's brain, or the first
     there is. `was` names the vendor it would have had. Without any CLI it is left as it is."""
-    if not have or role["provider"] in have:
+    if not have:
         return role
     pi_vendor = (pi or {}).get("provider")
-    others = [p for p in have if p != pi_vendor]
-    vendor = others[0] if others and role.get("kind") == "reviewer" else pi_vendor if pi_vendor in have else next(iter(have))
-    from core.providers import strongest
+    vendor = role["provider"]
+    if vendor not in have:
+        others = [p for p in have if p != pi_vendor]
+        vendor = others[0] if others and role.get("kind") == "reviewer" else pi_vendor if pi_vendor in have else next(iter(have))
+        role = {**role, "was": role["provider"], "provider": vendor}
     models = [m["id"] for m in have[vendor]["models"]]
-    efforts = have[vendor].get("efforts") or []
-    model = pi["model"] if pi and vendor == pi_vendor and pi.get("model") in models else (models or [""])[0]
-    return {**role, "was": role["provider"], "provider": vendor, "model": model,
-            "effort": role.get("effort") if role.get("effort") in efforts or not efforts else strongest(efforts)}
+    model = role["model"]
+    if "was" in role or (role["kind"] != "pi" and models and model not in models):
+        model = pi["model"] if pi and vendor == pi_vendor and pi.get("model") in models else (models or [""])[0]
+    return {**role, "model": model, "effort": fit_effort(vendor, model, role["effort"], have)}
 
 
 class Labs:
     def __init__(self, sessions: SessionManager, bus: EventBus, cfg: dict):
         self.sessions = sessions
+        self.receipts = Receipts(sessions)
         self.bus = bus
         self.root = Path(cfg.get("labs_root", "~/Desktop")).expanduser()
         self.labs: dict[str, dict] = {}
-        self.tickets: dict[str, asyncio.Future] = {}
+        self.tickets: dict[str, tuple[str, asyncio.Future]] = {}
         self.waits_on: dict[str, str] = {}  # caller -> target while a `lab ask` blocks the caller
         self._bg: set[asyncio.Task] = set()
+        self._inflight: set[tuple[str, int]] = set()  # until the reply is written to the board
+        self.accounts = None  # read the existing usage cache only
         self.runs = None       # core.runs.Runs, set in main
         self.protect = None    # core.protect.Protect, set in main
         self.approvals = None  # core.approvals.Approvals, set in main (task board: "waiting for your approval")
@@ -213,6 +220,10 @@ class Labs:
                      permission="read" if role["kind"] == "reviewer" else "write")
         self.sessions.ensure(key, fresh=fresh, add_dirs=[], **attrs)
         self.sessions.sync(key, **attrs)
+        # Existing Codex threads may still have the old "you cannot dispatch" instructions.
+        spec = self.sessions.specs[key]
+        if spec["provider"] == "codex" and spec.get("started"):
+            spec["brief_pending"] = True
         return key
 
     def get(self, lab_id: str) -> dict:
@@ -326,17 +337,27 @@ class Labs:
         self.labs[lab_id] = lab
         for r in lab["roles"]:
             self._ensure_session(lab, r, fresh=True)
-        self._save(lab)
         # its tasks were given by members of the original: in the copy, by the same roles of the copy (results and
         # sent-back work go to them, not to the original's)
         tasks = self.tasks(lab_id)
+        interrupted = []
         for t in tasks:
             parsed = parse_key(t.get("by") or "")
             if parsed and parsed[0] == source_id and any(r["id"] == parsed[1] for r in lab["roles"]):
                 t["by"] = key_of(lab_id, parsed[1])
                 t["by_label"] = self._who(t["by"])[1]
+            # Only the original has a running turn. Never silently run the same work a second time.
+            if t["status"] == "doing":
+                t.update(status="failed", interrupted="copy", finished=time.time(),
+                         result="复制时任务还在原件中执行。请先检查已有结果，再决定是否在副本中重新派发。")
+                interrupted.append(t)
         if tasks:
             self._save_tasks(lab, tasks)
+        self._save(lab)
+        for t in interrupted:
+            key = key_of(lab_id, t["owner"])
+            if self.attention and key in self.sessions.specs:
+                self.attention.interrupted(key, f"任务 #{t['id']}「{t['title']}」未在副本中运行。请检查已有结果后再决定是否重新派发。", t["id"])
         self.log(lab, {"kind": "system", "text": f"实验室导入（导入：{folder}）：是「{source}」的副本，"
                                                  f"{len(lab['roles'])} 个岗位照原样，对话从头开始"})
         return lab
@@ -375,14 +396,22 @@ class Labs:
         lab = self.get(lab_id)
         if kind not in ("worker", "reviewer"):
             raise LabError("岗位类型只能是执行或复核")
+        # A role key addresses tasks, receipts and conversations. Older labs may only have the task
+        # left to tell us a key was used, including as the person who assigned it.
+        used = {r["id"] for r in lab["roles"]} | set(lab.get("retired_roles", {}))
+        for task in self.tasks(lab_id):
+            used.add(task["owner"])
+            by = parse_key(task.get("by", ""))
+            if by and by[0] == lab_id:
+                used.add(by[1])
         rid = _slug(title, "")
-        if not rid or rid.isdigit() or any(r["id"] == rid for r in lab["roles"]):  # 分析员2 -> m1, not "2"
+        if not rid or rid.isdigit() or rid in used:  # 分析员2 -> m1, not "2"
             n = 1
-            while any(r["id"] == f"m{n}" for r in lab["roles"]):
+            while f"m{n}" in used:
                 n += 1
             rid = f"m{n}"
         role = {"id": rid, "title": title.strip() or KIND_CN[kind], "kind": kind, "duty": duty.strip(),
-                "provider": provider, "model": model, "effort": effort}
+                "provider": provider, "model": model, "effort": fit_effort(provider, model, effort)}
         if session_id and any(s.get("session_id") == session_id for s in self.sessions.specs.values()):
             raise LabError("这个会话已经被别的岗位用着了")
         lab["roles"].append(role)
@@ -404,6 +433,8 @@ class Labs:
             raise LabError("岗位名称不能为空")
         before = {k: role.get(k) for k in ("title", "duty")}
         role.update(allowed)
+        if {"provider", "model", "effort"} & allowed.keys():
+            role["effort"] = fit_effort(role["provider"], role["model"], role["effort"])
         key = key_of(lab_id, role_id)
         self.sessions.update(key, label=f"{lab['name']} · {role['title']}", provider=role["provider"],
                              model=role["model"], effort=role["effort"])
@@ -421,14 +452,49 @@ class Labs:
         self._save(lab)
         return role
 
+    def set_suspended(self, lab_id: str, role_id: str, suspended: bool):
+        lab = self.get(lab_id)
+        role = self.role(lab, role_id)
+        if role["kind"] == "pi":
+            raise LabError("PI 不能停用，可以换模型")
+        if bool(role.get("suspended")) == suspended:
+            return
+        role["suspended"] = suspended
+        self._save(lab)
+        text = f"成员 {role_id}（{role['title']}）" + ("已停用，暂停接收新任务、询问和留言。已有工作继续。" if suspended else "已恢复接单。")
+        self.log(lab, {"kind": "system", "text": text})
+        self._tell_pi(lab, text)
+
+    def _block(self, role: dict) -> str | None:
+        if role.get("suspended"):
+            return f"成员 {role['id']} 已停用"
+        if self.accounts:
+            return quota_block(self.accounts.items.get(role["provider"], {}), time.time())
+        return None
+
+    def _can_dispatch(self, lab: dict, role: dict):
+        if reason := self._block(role):
+            raise LabError(f"{reason}，暂停派发。请换一位成员，或恢复后再试。")
+        if key_of(lab["id"], role["id"]) not in self.sessions.specs:
+            raise LabError("成员会话不存在，请刷新实验室。")
+
     def remove_role(self, lab_id: str, role_id: str):
         lab = self.get(lab_id)
         if role_id == "pi":
             raise LabError("PI 不能删除，可以换模型")
         role = self.role(lab, role_id)
+        key = key_of(lab_id, role_id)
+        pending = [f"#{t['id']}" for t in self.tasks(lab_id, checked=True)
+                   if t["status"] in OPEN and (t["owner"] == role_id or t.get("by") == key)]
+        if pending:
+            raise LabError(f"「{role['title']}」还有未结束的任务（{'、'.join(pending)}）。请先处理这些任务，再移出成员。")
+        if activity := self._activity(lab_id, key):
+            raise LabError(f"该成员仍有活动（{activity}），请等结束后再移出。")
+        lab.setdefault("retired_roles", {})[role_id] = role["title"]
         lab["roles"].remove(role)
-        self.sessions.remove(key_of(lab_id, role_id))
+        self.sessions.remove(key)
         self._save(lab)
+        self.bus.publish("lab_tasks", lab=lab_id, tasks=self.tasks_view(lab_id))  # show the retired title immediately
         if self.resources:  # what it held or waited for goes to the next in line
             self.resources.forget(lambda k: k == key_of(lab_id, role_id))
         self._tell_pi(lab, f"成员 {role_id}（{role['title']}）已被移出实验室。")
@@ -498,7 +564,8 @@ class Labs:
         robot = lab.get("kind") == "robot"
         members = "\n".join(
             f"- {r['id']}：{r['title']}（{'负责人' if robot and r['kind'] == 'pi' else KIND_CN[r['kind']]} · {model_name(r['provider'], r['model'])}"
-            f"{' · 只读' if r['kind'] == 'reviewer' else ''}）{'← 你' if r is role else ''}" for r in lab["roles"])
+            f"{' · 只读' if r['kind'] == 'reviewer' else ''}{' · 已停用' if r.get('suspended') else ''}）"
+            f"{'← 你' if r is role else ''}" for r in lab["roles"])
         boss = {"pi": "用户（经秘书）", "reviewer": "用户（你独立于 PI）"}.get(role["kind"], "负责人" if robot else "PI")
         if robot and role["kind"] == "pi":
             lines = ["[岗位说明 · 系统]", *self._robot_brief(lab)]
@@ -515,7 +582,22 @@ class Labs:
             "长期记忆在 .lab/ 里：decisions.md（决策记录）、tasks.json（任务板）、notes.md（项目笔记）。新会话开工前先读这几个文件"
             + ("和 README.md。" if robot else "。"),
         ]
-        if role["provider"] in ("claude", "agy", "deepseek", "kimi"):
+        lines.append("任务板、协作记录和岗位配置由 Principal 维护。只读 .lab/tasks.json、transcript.jsonl、lab.json，"
+                     "不要直接写入。内部子代理不是登记岗位。只有后台返回任务号才算派单，只有岗位回执才算交付。"
+                     "调用受阻要说明原因，不要改用同名子代理。")
+        codex = role["provider"] == "codex"
+        if codex:
+            lines.append("协作方式已更新。使用 principal_lab 的 MCP 工具（可在工具列表搜索 principal_lab 或 lab_status），不要在 shell 执行 lab。"
+                         "先用 lab_status 看真实岗位 ID 和进度。")
+            if role["kind"] != "reviewer":
+                lines.append("用 lab_ask(target, text) 请本组成员讨论或复核，收到等待回执号后用 lab_result(ticket) 续取，"
+                             "不要重复询问。lab_tell 留言，lab_report 请示用户。")
+            if role["kind"] == "pi":
+                lines.append("用户要求派单时，必须用 lab_assign(target, text, check) 指定真实岗位 ID、目标和验收标准。"
+                             "回复用户时写明任务号和岗位 ID，然后结束本轮等自动回执。"
+                             "需要独立复核时先与复核员讨论标准，交回后先初审，有问题用 lab_reject(target, text) 退回原执行，"
+                             "修正后再请复核员 lab_ask 核对，通过后 lab_accept(target, text)。验收和退回的 target 填任务编号字符串。")
+        elif role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('沟通用 `lab` 命令：`lab ask <成员> "..."`（等对方回复）、`lab assign <成员> "..."`（派任务，'
                          '对方做完结果自动交回给你）、`lab status`、`lab note "..."`（记一条重要决定到 decisions.md）。'
                          '服务器（本机、租的显卡服务器）各实验室共用，用 `lab res` 看和用：'
@@ -532,7 +614,8 @@ class Labs:
                              '需要 conda 环境时写 `conda run --no-capture-output -n <环境> <命令>`。')
         else:
             lines.append("你在沙箱里运行，没有 `lab` 命令。直接回复即可，你的回复会自动交回给提问的人。")
-        lines.append((ROBOT_RULES if robot else PI_RULES) if role["kind"] == "pi" else ROLE_RULES[role["kind"]])
+        rule = (ROBOT_RULES if robot else PI_RULES) if role["kind"] == "pi" else ROLE_RULES[role["kind"]]
+        lines.append(rule.replace('`lab report "..."`', 'lab_report') if codex else rule)
         if role["kind"] == "pi" and role["provider"] in ("claude", "agy", "deepseek", "kimi"):
             lines.append('请示时能给出选项就写上，用户在 APP 里点一下就能答复你：'
                          '`lab report "<要用户决定的事>" --option "<选项一>" --option "<选项二>"`。')
@@ -546,7 +629,7 @@ class Labs:
                          "核对时要生成临时文件（脚本、输出）就放到 /tmp 下面。")
         if lab.get("protected"):
             lines.append("这些文件夹是只读的（用户保护的原始数据）：" + "、".join(lab["protected"])
-                         + "。不要修改、移动、删除里面的东西，也不要改它们的权限；确实需要时用 `lab report` 请示用户。")
+                         + "。不要修改、移动、删除里面的东西，也不要改它们的权限；确实需要时请示用户。")
         lines.append("你最后一段回复会交给提问或派任务的人，中途的话别人不一定看到：把这一轮做了什么、"
                      "删了或改了什么、结果如何，在最后完整写一遍。")
         lines.append("消息开头的标签说明来源：[来自 …] 是其他成员；[用户直接指示 · 最高优先级] 是用户本人，优先执行。")
@@ -566,8 +649,14 @@ class Labs:
             return []
         return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()[-limit:] if l.strip()]
 
-    def tasks(self, lab_id: str) -> list[dict]:
-        return read_json(Path(self.get(lab_id)["path"]) / ".lab/tasks.json", [])
+    def tasks(self, lab_id: str, *, checked: bool = False) -> list[dict]:
+        path = Path(self.get(lab_id)["path"]) / ".lab/tasks.json"
+        tasks = read_json(path, None)
+        if not isinstance(tasks, list):
+            if checked and (path.exists() or not path.parent.is_dir()):
+                raise LabError("无法读取任务板，请先检查实验室中的 .lab/tasks.json。")
+            return []
+        return tasks
 
     def _save_tasks(self, lab: dict, tasks: list[dict]):
         write_json(Path(lab["path"]) / ".lab/tasks.json", [{k: v for k, v in t.items() if k != "waiting"} for t in tasks])
@@ -595,7 +684,8 @@ class Labs:
                               "session_id": spec.get("session_id"),
                               "past_sessions": spec.get("past_sessions", [])})
             out.append({"id": lab["id"], "name": lab["name"], "path": lab["path"], "created": lab.get("created"),
-                        "kind": lab.get("kind", "lab"), "robot": lab.get("robot"), "roles": roles, "open_tasks": sum(t["status"] in ("todo", "doing", "review") for t in tasks),
+                        "kind": lab.get("kind", "lab"), "robot": lab.get("robot"), "roles": roles,
+                        "open_tasks": sum(t["status"] in OPEN for t in tasks),
                         "protected": lab.get("protected", [])})
         return out
 
@@ -689,6 +779,7 @@ class Labs:
                 raise LabError(f"秘书要写成 <实验室>/<成员>，比如 {next(iter(self.labs), 'smolvla')}/pi")
             role_part = "pi"
         role = self.role(lab, role_part or "pi")
+        self._can_dispatch(lab, role)
         return lab, role, key_of(lab["id"], role["id"])
 
     def _robot(self, ref: str) -> dict | None:
@@ -712,7 +803,7 @@ class Labs:
         if len(chain) >= MAX_CHAIN:
             raise LabError("转问的层级太深了，请直接处理或向上回复")
 
-    async def ask(self, caller: str, target: str, text: str, chain: list[str]) -> dict:
+    async def ask(self, caller: str, target: str, text: str, chain: list[str], *, short: bool = False) -> dict:
         lab, role, tkey = self._resolve(caller, target)
         self._check_chain(caller, tkey, chain)
         caller_lab, who = self._who(caller)
@@ -720,11 +811,11 @@ class Labs:
         self._answered(caller, tkey)
         self.log(lab, {"kind": "ask", "from": self._title(caller), "to": role["title"], "text": text})
         ticket = uuid.uuid4().hex[:8]
-        self.tickets[ticket] = fut
+        self.tickets[ticket] = caller, fut
         fut.add_done_callback(lambda f: self._log_reply(lab, role, self._title(caller), f))
         self.waits_on[caller] = tkey
         try:
-            return await self.wait(ticket)
+            return await self.wait(ticket, caller, short=short)
         finally:
             self.waits_on.pop(caller, None)
 
@@ -750,13 +841,17 @@ class Labs:
         r = fut.result()
         self.log(lab, {"kind": "reply", "from": role["title"], "to": to, "text": r.text if r.ok else f"（出错：{r.error}）"})
 
-    async def wait(self, ticket: str) -> dict:
-        fut = self.tickets.get(ticket)
-        if fut is None:
+    async def wait(self, ticket: str, caller: str, *, short: bool = False) -> dict:
+        entry = self.tickets.get(ticket)
+        if entry is None or entry[0] != caller:
             raise LabError("没有这个回执号")
+        _, fut = entry
         try:
-            r = await asyncio.wait_for(asyncio.shield(fut), ASK_WAIT)
+            r = await asyncio.wait_for(asyncio.shield(fut), MCP_WAIT if short else ASK_WAIT)
         except asyncio.TimeoutError:
+            if short:
+                return {"done": False, "ticket": ticket,
+                        "text": f"对方还在处理。请用 lab_result(ticket=\"{ticket}\") 续取同一回复，不要重新提问。"}
             return {"done": False, "ticket": ticket,
                     "text": f"对方还在处理。稍后用 `lab result {ticket}` 取回回复（每次最多等 9 分钟）。"}
         self.tickets.pop(ticket, None)
@@ -766,7 +861,7 @@ class Labs:
         lab, role, tkey = self._resolve(caller, target)
         self._check_chain(caller, tkey, [])  # async: the caller is not blocked, so no deadlock
         _, who = self._who(caller)
-        tasks = self.tasks(lab["id"])
+        tasks = self.tasks(lab["id"], checked=True)
         tid = max((t["id"] for t in tasks), default=0) + 1
         task = {"id": tid, "title": text.strip().splitlines()[0][:80], "detail": text, "owner": role["id"],
                 "by": caller, "by_label": who, "status": "doing", "created": time.time(), "result": None,
@@ -783,9 +878,18 @@ class Labs:
 
     def _send_task(self, lab: dict, role: dict, task: dict, caller: str, text: str, label: str):
         fut = self.sessions.submit(key_of(lab["id"], role["id"]), text, via="lab", label=label, task=task["id"])
+        self.receipts.record(lab, task)
+        token = lab["id"], task["id"]
+        self._inflight.add(token)
+
+        async def record(f):
+            try:
+                await self._task_done(lab, role, task, caller, f)
+            finally:
+                self._inflight.discard(token)
 
         def done(f):
-            t = asyncio.get_running_loop().create_task(self._task_done(lab, role, task, caller, f))
+            t = asyncio.get_running_loop().create_task(record(f))
             self._bg.add(t)
             t.add_done_callback(self._bg.discard)
         fut.add_done_callback(done)
@@ -810,8 +914,14 @@ class Labs:
         self._may_verify(caller, lab, task)
         if task["status"] not in ("review", "doing", "failed"):
             raise LabError(f"任务 #{tid} 现在是「{task['status']}」，不用验收")
+        verified = task["status"] == "review" and self.receipts.matches(lab, task, self.receipts.load(lab))
+        if caller != "user" and not verified:
+            raise LabError(f"任务 #{tid} 没有可核实的成员回执，无法自动验收。请检查实际派单和交付记录。")
         who = "你" if caller == "user" else self._title(caller)
         task.update(status="done", accepted_by=who, accepted=time.time(), verdict=text.strip() or None)
+        self._clear_interruption(lab, task)
+        if verified:
+            self.receipts.record(lab, task)
         self._save_tasks(lab, tasks)
         self.log(lab, {"kind": "accept", "from": who, "task": tid, "text": text.strip() or task["title"]})
         if caller == "user" and task["by"] in self.sessions.specs:
@@ -826,9 +936,18 @@ class Labs:
             raise LabError('退回要写原因：lab reject <编号> "<原因>"')
         tasks, task = self._task(lab, tid)
         self._may_verify(caller, lab, task)
+        if task["status"] in HISTORY | {"paused"} or (lab["id"], tid) in self._inflight:
+            raise LabError("该任务当前不能退回，请查看最新进度。")
+        if self.sessions.specs.get(caller, {}).get("provider") == "codex" and (
+                task["status"] not in ("review", "done") or not self.receipts.matches(lab, task, self.receipts.load(lab))):
+            raise LabError("没有可核实的成员回执，无法退回。请核对原任务，必要时重新派单。")
         role = self.role(lab, task["owner"])
+        self._can_dispatch(lab, role)
         who = "你" if caller == "user" else self._title(caller)
-        task.update(status="doing", rejected=(task.get("rejected") or 0) + 1, verdict=text.strip())
+        task.update(status="doing", dispatched=time.time(), rejected=(task.get("rejected") or 0) + 1, verdict=text.strip())
+        for field in ("reminded", "receipt_checked", "receipt_peer", "receipt_note"):
+            task.pop(field, None)
+        self._clear_interruption(lab, task)
         for k in ("accepted_by", "accepted"):  # sent back after it was accepted: open again
             task.pop(k, None)
         self._save_tasks(lab, tasks)
@@ -840,57 +959,207 @@ class Labs:
                         f"请改好后直接回复结果，会再交回给 {task['by_label']} 验收。", f"任务 #{tid} 退回 · 来自 {label}")
         return {"text": f"已把任务 #{tid} 退回给 {role['id']}（{role['title']}）。"}
 
+    def _activity(self, lab_id: str, key: str) -> str | None:
+        """Some signals are per member only. Be conservative when handling an old assignment."""
+        if self.approvals and any(a["info"].get("session_key") == key for a in self.approvals.listing()):
+            return "等你批准"
+        if key in self.waits_on:
+            return f"在等 {self._title(self.waits_on[key])} 回复"
+        if self.sessions.state.get(key) == "working" or self.sessions.batches.get(key):
+            return "正在做"
+        if self.runs:
+            mine = [f"#{rid}" for (lid, rid), r in self.runs.active.items() if lid == lab_id and r["by"] == key]
+            if mine:
+                return "后台运行 " + "、".join(mine) + " 进行中"
+        if self.sessions.busy(key):
+            return "排队中"
+        if self.sessions.external.get(key) or self.sessions.state.get(key) == "external":
+            return "终端里有别的事在做"
+        return None
+
+    def _task_activity(self, lab_id: str, task: dict) -> str | None:
+        key = key_of(lab_id, task["owner"])
+        if activity := self._activity(lab_id, key):
+            return activity
+        if task["status"] == "doing" and (lab_id, task["id"]) in self._inflight:
+            return "正在交回结果"
+        if self.resources:
+            if any(l["holder"] == key for l in self.resources.leases):
+                return "成员仍在使用设备"
+            if any(q["holder"] == key for q in self.resources.queue):
+                return "成员正在等设备"
+        return None
+
     def tasks_view(self, lab_id: str) -> list[dict]:
-        """The task board with what each open task is waiting for, read from core's own state."""
+        """Transient annotations. All commands read the original task and recheck it before writing."""
         lab = self.get(lab_id)
-        tasks = self.tasks(lab_id)
-        pending = {a["info"].get("session_key") for a in (self.approvals.listing() if self.approvals else [])}
-        runs = [r for r in (self.runs.listing(lab_id) if self.runs else []) if r["status"] == "running"]
+        tasks = self.tasks(lab_id, checked=True)
+        roles = {r["id"]: r for r in lab["roles"]}
         for t in tasks:
+            if t["status"] in OPEN or t["status"] == "failed":
+                t["revision"] = revision(t)
+                if activity := self._task_activity(lab_id, t):
+                    t["activity"] = activity
+                role = roles.get(t["owner"])
+                if role and (reason := self._block(role)):
+                    t["dispatch_block"] = reason
             if t["status"] == "review":
                 t["waiting"] = f"等 {t['by_label'].split(' · ')[-1]} 验收"
-                continue
-            if t["status"] != "doing":
-                continue
-            key = key_of(lab_id, t["owner"])
-            mine = [r for r in runs if r["by"] == key]
-            if key in pending:
-                t["waiting"] = "等你批准"
-            elif key in self.waits_on:
-                t["waiting"] = f"在等 {self._title(self.waits_on[key])} 回复"
-            elif self.sessions.state.get(key) == "working":
-                t["waiting"] = "正在做"
-            elif mine:
-                t["waiting"] = "后台运行 " + "、".join(f"#{r['id']}" for r in mine) + " 进行中"
-            elif self.sessions.busy(key):
-                t["waiting"] = "排队中"
-            elif self.sessions.external.get(key):
-                t["waiting"] = "终端里有别的事在做"
+            elif t["status"] == "doing" and t.get("activity"):
+                t["waiting"] = t["activity"]
+        inspect_board(tasks, time.time())
+        receipts = self.receipts.load(lab)
+        for t in tasks:
+            if t.get("similar_receipt") and t["status"] == "done":
+                t["revision"] = revision({k: v for k, v in t.items() if k != "similar_receipt"})
+            t.pop("unverified", None)
+            if t["status"] in ("done", "review") and not self.receipts.matches(lab, t, receipts):
+                t["unverified"] = True
+            if t["owner"] in lab.get("retired_roles", {}):
+                t["owner_title"] = lab["retired_roles"][t["owner"]]
         return tasks
+
+    def manage(self, lab_id: str, tid: int, action: str, expected: str, target: str = "", text: str = "") -> dict:
+        """User-confirmed operations only. No agent command can archive or reassign work."""
+        lab = self.get(lab_id)
+        tasks, task = self._task(lab, tid)
+        if revision(task) != expected:
+            raise LabError("任务已变化，请刷新后再确认。")
+        now, reason = time.time(), text.strip()
+        if action == "check":
+            peer = next((t for t in tasks if str(t["id"]) == target), None)
+            if not peer or peer.get("receipt_checked") or task.get("receipt_checked") or not same_receipt(task, peer):
+                raise LabError("回执已变化，请重新核对。")
+            task.update(receipt_checked=now, receipt_peer=peer["id"], receipt_note=reason)
+            peer.update(receipt_checked=now, receipt_peer=tid, receipt_note=reason)
+            self._save_tasks(lab, tasks)
+            message = f"已核对 #{tid} 与 #{peer['id']} 的回执，原文和验收状态保留"
+            self.log(lab, {"kind": "system", "task": tid, "text": message + (f"。{reason}" if reason else "")})
+            return {"text": message}
+        if task["status"] not in OPEN | {"failed"}:
+            raise LabError("任务已结束，无法执行该操作。")
+        if action == "remind" and task["status"] == "review":
+            pi = key_of(lab_id, "pi")
+            if task.get("reminded") or pi not in self.sessions.specs:
+                raise LabError("已提醒过 PI，或 PI 不可用。")
+            self._tell_pi(lab, f"请核对任务 #{tid}「{task['title']}」的交付和验收标准，再决定是否通过。")
+            task["reminded"] = now
+            self._save_tasks(lab, tasks)
+            return {"text": "已给 PI 留下验收提醒。"}
+        if activity := self._task_activity(lab_id, task):
+            raise LabError(f"成员仍有活动（{activity}），请等结束后再整理任务。")
+
+        before = dict(task)
+        dispatch = None
+        if action == "handover":
+            # An outgoing member may have assigned work too. Keep its executor, change who follows up.
+            origin = parse_key(task["by"])
+            pi = key_of(lab_id, "pi")
+            if (not origin or origin[0] != lab_id or origin[1] == "pi" or task["owner"] == "pi"
+                    or task["status"] not in OPEN or pi not in self.sessions.specs):
+                raise LabError("这项任务无法交给 PI 跟进。")
+            task.update(original_by=task["by"], original_by_label=task["by_label"], handed_over=now,
+                        by=pi, by_label=self._who(pi)[1])
+            message = f"任务 #{tid} 由 {origin[1]} 交给 PI 跟进，仍由 {task['owner']} 执行"
+        elif action == "pause" and task["status"] in ("doing", "todo"):
+            task.update(status="paused", paused=now, pause_reason=reason or "手动暂停")
+            message = f"已暂停任务 #{tid}"
+        elif action == "archive":
+            task.update(status="archived", archived=now, archive_reason=reason or "手动归档")
+            message = f"已归档任务 #{tid}，未计为完成"
+        elif action in ("transfer", "resume"):
+            if action == "resume" and task["status"] != "paused":
+                raise LabError("只能恢复已暂停的任务。")
+            role = self.role(lab, target if action == "transfer" else task["owner"])
+            self._can_dispatch(lab, role)
+            self._check_chain(task["by"], key_of(lab_id, role["id"]), [])
+            if action == "transfer":
+                if role["id"] == task["owner"]:
+                    raise LabError("请选另一位成员。")
+                new_id = max(t["id"] for t in tasks) + 1
+                dispatch = {k: task.get(k) for k in ("title", "detail", "criteria", "by", "by_label")}
+                dispatch.update(id=new_id, owner=role["id"], status="doing", created=now, result=None,
+                                transferred_from=tid, handoff=reason)
+                tasks.append(dispatch)
+                task.update(status="transferred", transferred=now, transferred_to=new_id, transfer_reason=reason)
+                message = f"任务 #{tid} 已转派给 {role['title']}（{role['id']}），新任务 #{new_id}"
+            else:
+                task.update(status="doing", dispatched=now, result=None)
+                task.pop("finished", None)
+                task.pop("pause_reason", None)
+                task.pop("paused", None)
+                dispatch = task
+                message = f"已恢复任务 #{tid}"
+        else:
+            raise LabError("当前状态不支持此操作。")
+
+        task.pop("interrupted", None)
+        self._save_tasks(lab, tasks)
+        if dispatch:
+            details = task.get("detail") or task["title"]
+            if task.get("criteria"):
+                details += f"\n\n验收标准：{task['criteria']}"
+            if task.get("verdict"):
+                details += f"\n上次退回原因：{task['verdict']}"
+            if reason:
+                details += f"\n用户补充：{reason}"
+            details += f"\n\n{message}。请先检查已有进度，避免重复操作。完成后直接回复结果，交回给 {task['by_label']}。"
+            try:
+                self._send_task(lab, role, dispatch, task["by"], details, f"任务 #{dispatch['id']} · 用户安排")
+            except Exception:
+                if dispatch is not task:
+                    tasks.pop()
+                tasks[tasks.index(task)] = before
+                self._save_tasks(lab, tasks)
+                raise
+        if self.attention:
+            self.attention.clear_task(lab_id, tid)
+        self.log(lab, {"kind": "system", "task": tid, "text": message + (f"。{reason}" if reason else "")})
+        if task["by"] in self.sessions.specs and task["by"] != key_of(lab_id, task["owner"]):
+            self.sessions.add_note(task["by"], f"用户操作：{message}。")
+        return {"text": message, "task": dispatch["id"] if dispatch else tid}
 
     async def _task_done(self, lab: dict, role: dict, task: dict, caller: str, fut: asyncio.Future):
         if self.sessions.stopping:  # Principal is quitting and cut this turn off: the task stays open, and the next
             return                  # start closes it and tells you and whoever assigned it (reconcile)
         r = fut.result()
         tasks = self.tasks(lab["id"])
-        review = accepted = False
-        for t in tasks:
-            if t["id"] == task["id"]:
-                accepted = t["status"] == "done" and bool(t.get("accepted_by"))  # accepted while it was still at it
-                review = r.ok and bool(t.get("criteria")) and not accepted
-                status = "done" if accepted else "review" if review else "done" if r.ok else \
-                    ("cancelled" if r.extra.get("cancelled") else "failed")
-                t.update(status=status, finished=time.time(), result=(r.text if r.ok else r.error)[:4000])
-                task = t
+        t = next((t for t in tasks if t["id"] == task["id"]), None)
+        if not t or t["owner"] != role["id"] or ("created" in task and any(
+                t.get(k) != task.get(k) for k in ("created", "dispatched", "title", "detail", "criteria", "by"))):
+            return
+        accepted = t["status"] == "done" and bool(t.get("accepted_by"))  # accepted while it was still at it
+        if not accepted and t["status"] != "doing":
+            return  # a late reply must never reopen an archived, paused or transferred task
+        review = r.ok and bool(t.get("criteria")) and not accepted
+        paused = not r.ok and not accepted and not r.extra.get("cancelled") and quota_error(r.error)
+        status = "done" if accepted else "review" if review else "done" if r.ok else \
+            "paused" if paused else "cancelled" if r.extra.get("cancelled") else "failed"
+        t.update(status=status, finished=time.time(), result=(r.text if r.ok else r.error or "这一轮没有完成。")[:4000])
+        if paused:
+            t.update(paused=time.time(), pause_reason="额度不足")
+        task = t
+        if r.ok and (not accepted or t.get("accepted_by") == "你"):
+            self.receipts.record(lab, task)
         self._save_tasks(lab, tasks)
         self.log(lab, {"kind": "task_done", "from": role["title"], "to": self._title(caller), "task": task["id"], "ok": r.ok,
                        "text": r.text if r.ok else r.error})
         if caller in self.sessions.specs:
+            parsed = parse_key(caller)
+            recipient = next((m for m in self.labs.get(parsed[0], {}).get("roles", []) if m["id"] == parsed[1]), None) if parsed else None
+            if paused or (recipient and self._block(recipient)):
+                hint = "额度不足，已暂停，等待用户恢复或转派" if paused else f"有新回执（{status}），请查看任务板"
+                self.sessions.add_note(caller, f"任务 #{task['id']} {hint}。")
+                return
             status = "完成（已验收）" if accepted else "待验收" if review else "完成" if r.ok else "没有完成"
             text = full_record(r)
             if review:
-                text += (f"\n\n——\n这个任务带了验收标准：\n{task['criteria']}\n请逐条核对（以实际改动和运行记录为准，不只看它怎么说），"
-                         f"然后用 `lab accept {task['id']}` 通过，或 `lab reject {task['id']} \"<原因>\"` 退回。")
+                target = f"{lab['id']}/{task['id']}" if caller == SECRETARY else str(task["id"])
+                text += f"\n\n——\n这个任务带了验收标准：\n{task['criteria']}\n请按实际改动和运行记录逐条核对。"
+                if self.sessions.specs[caller].get("provider") == "codex":
+                    text += f'用 principal_lab 的 lab_accept 通过或 lab_reject 退回，target="{target}"，text 写明理由。'
+                else:
+                    text += f'用 `lab accept {target}` 通过，或 `lab reject {target} "<原因>"` 退回。'
             self.sessions.submit(caller, text, via="lab", label=f"任务 #{task['id']} {status} · 来自 {role['title']}",
                                  notify=caller == SECRETARY)
 
@@ -926,7 +1195,7 @@ class Labs:
                 closed = [t for t in tasks if t["id"] in owed.get("tasks", []) and t["owner"] == parsed[1]
                           and t["status"] in ("todo", "doing")]
                 for t in closed:
-                    t.update(status="failed", finished=time.time(), result="Principal 重启时这一轮被打断，没有做完。")
+                    t.update(status="failed", interrupted="restart", finished=time.time(), result="Principal 重启时这一轮被打断，没有做完。")
                 if closed:
                     self._save_tasks(lab, tasks)
                 name = self._title(key)
@@ -940,20 +1209,32 @@ class Labs:
                 self.attention.interrupted(key, "Principal 退出的时候它这一轮还没做完，被打断了。", None)
             log.info("%s was cut off by the restart (%d task(s) closed as not finished)", key, len(closed))
 
+    def _clear_interruption(self, lab: dict, task: dict):
+        task.pop("interrupted", None)
+        if self.attention:
+            self.attention.clear_task(lab["id"], task["id"])
+
     def resend(self, lab_id: str, tid: int):
         """Send a task that was cut off to its owner again, as the same task."""
         lab = self.get(lab_id)
         tasks, task = self._task(lab, tid)
+        # Earlier versions only marked an interruption in the notice.
+        notice = self.attention and any(i.get("lab") == lab_id and i.get("task") == tid for i in self.attention.listing())
+        if task["status"] != "failed" or not (task.get("interrupted") or notice):
+            raise LabError(f"任务 #{tid} 的状态已改变，请查看最新进度。")
         role = self.role(lab, task["owner"])
-        task.update(status="doing", result=None)
+        self._can_dispatch(lab, role)
+        reason = "复制实验室时原任务还在执行，副本没有接续运行" if task.get("interrupted") == "copy" else "上次在 Principal 重启时被打断"
+        self._clear_interruption(lab, task)
+        task.update(status="doing", dispatched=time.time(), result=None)
         task.pop("finished", None)
         self._save_tasks(lab, tasks)
         crit = f"\n\n验收标准（做完会按这个核对）：\n{task['criteria']}" if task.get("criteria") else ""
         self._send_task(lab, role, task, task.get("by") or "",
-                        f"{task['detail']}{crit}\n\n（这个任务上次在 Principal 重启时被打断。先检查已经做到了哪里，从中断处继续，"
+                        f"{task.get('detail') or task['title']}{crit}\n\n（{reason}。先检查已经做到了哪里，从中断处继续，"
                         f"不要重复已经完成的操作。做完直接回复结果，会自动交回给 {task['by_label']}。）",
-                        f"任务 #{tid} · 来自 {task['by_label']}（重启后继续）")
-        self.log(lab, {"kind": "assign", "from": "你", "to": role["title"], "task": tid, "text": f"重启后继续：{task['title']}"})
+                        f"任务 #{tid} · 来自 {task['by_label']}（重新派发）")
+        self.log(lab, {"kind": "assign", "from": "你", "to": role["title"], "task": tid, "text": f"重新派发：{task['title']}"})
 
     def note(self, caller: str, text: str) -> dict:
         lab, who = self._who(caller)
@@ -1004,16 +1285,33 @@ class Labs:
                 state, by = self.sessions.state.get(k), self.sessions.external_by.get(k)
                 st = ("工作中" if state == "working" else "定时任务运行中" if state == "external" and by == "auto"
                       else "在用户自己的终端里工作" if state == "external" else "空闲")
+                if reason := self._block(r):
+                    st += f" · {reason}，暂停派发"
                 out.append(f"- {r['id']}：{r['title']} · {model_name(r['provider'], r['model'])} · {st}")
                 out += self._latest(k)
-            open_tasks = [t for t in self.tasks(l["id"]) if t["status"] in ("todo", "doing", "review")]
-            for t in open_tasks:
-                out.append(f"  任务 #{t['id']} → {t['owner']}：{t['title']}{'（待验收）' if t['status'] == 'review' else ''}")
+            for t in self.tasks_view(l["id"]):
+                if t.get("unverified"):
+                    out.append(f"  任务 #{t['id']} 登记为 {t['owner']}：{t['title']}。未核实岗位回执，不可据此认定交付或验收。")
+                    continue
+                if t.get("similar_receipt") and t["id"] < t["similar_receipt"]:
+                    out.append(f"  回执待核对：#{t['id']} 和 #{t['similar_receipt']} 几乎同时交回相同结果。")
+                if t["status"] not in OPEN:
+                    continue
+                hint = t.get("waiting", "")
+                if t["status"] == "paused":
+                    hint = f"已暂停 · {t.get('pause_reason', '')}"
+                if t.get("review_due"):
+                    hint += "，已超过 48 小时"
+                if t.get("stale_since"):
+                    hint = "疑似停滞，请先核实远程进度"
+                if t.get("possible_successor"):
+                    hint += f" · 可能已有 #{t['possible_successor']} 接手"
+                out.append(f"  任务 #{t['id']} → {t['owner']}：{t['title']}" + (f"（{hint}）" if hint else ""))
             for r in (self.runs.listing(l["id"]) if self.runs else []):
                 if r["status"] == "running":
                     out.append(f"  运行 #{r['id']} 进行中：{r['name']}（{r['by_label']}）")
         if self.resources is not None:
             out += ["", "# 设备", self.resources.summary()]
         out.append("\n（每个岗位在做什么，以上面这些指示的原话为准：最近一条如果只是\"继续\"之类，任务在更早的指示里。"
-                   "转述时不要换成别的事，也不要补充没写的内容；更细的进展用 lab ask 问它。）")
+                   "转述时不要换成别的事，也不要补充没写的内容；更细的进展请直接询问对应岗位。）")
         return {"text": "\n".join(out)}

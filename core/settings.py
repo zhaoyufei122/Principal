@@ -21,11 +21,11 @@ def installed(vendor: str) -> bool:
 
 def default_secretary(cfg: dict) -> dict:
     """The secretary's brain on a fresh install: Claude if it is there, else the first CLI that is."""
-    from core.providers import catalog, strongest
-    if cfg.get("secretary"):
-        return {"provider": "claude", "model": "claude-opus-5-5", "effort": "max", **cfg["secretary"]}
-    if installed("claude"):
-        return {"provider": "claude", "model": "claude-opus-5-5", "effort": "max"}
+    from core.providers import catalog, fit_effort, strongest
+    if cfg.get("secretary") or installed("claude"):
+        brain = {"provider": "claude", "model": "claude-opus-5-5", "effort": "max", **(cfg.get("secretary") or {})}
+        brain["effort"] = fit_effort(brain["provider"], brain["model"], brain["effort"])
+        return brain
     cat = catalog()
     for vendor in ("codex", "agy", "kimi"):
         if installed(vendor) and cat.get(vendor, {}).get("models"):

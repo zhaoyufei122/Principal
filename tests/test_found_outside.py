@@ -12,7 +12,7 @@ import tests  # noqa: F401  (isolates data, HOME and CLIs before core is importe
 from core.agents.base import TurnResult
 from core.bus import EventBus
 from core.config import DATA, write_json
-from core.labs import Labs, key_of
+from core.labs import LabError, Labs, key_of
 from core.relay import Streaming
 from core.resources import REGISTRY, Resources
 from core.sessions import SessionManager
@@ -268,7 +268,7 @@ class OldSessionsOfAnotherVendor(unittest.TestCase):
         sessions.adopt(key, old, "终端里的会话")
         sessions.update(key, provider="codex", model="gpt-6-astra")
         past = sessions.specs[key]["past_sessions"][-1]
-        self.assertEqual((past["id"], past["provider"]), (old, "claude"))
+        self.assertEqual((past["id"], past["provider"], past["model"]), (old, "claude", "claude-sonnet-5-5"))
         rows = sessions.page(key, session_id=old)["rows"]
         self.assertEqual([r["role"] for r in rows if r["role"] in ("user", "assistant")], ["user", "assistant"])
         del past["provider"], past["cwd"]                                  # archived before the vendor was written down
@@ -393,6 +393,7 @@ class ThirdRound(unittest.IsolatedAsyncioTestCase):
         before = [r["role"] for r in sessions.page(key, session_id=real)["rows"]]
         self.assertEqual(before, ["user", "thinking", "tool", "assistant"])
         sessions.update(key, provider="claude", model="claude-sonnet-5-5")
+        self.assertEqual(spec["past_sessions"][-1]["model"], "gpt-6-astra")
         self.assertEqual([r["role"] for r in sessions.page(key, session_id=real)["rows"]], before)   # was 2 of 4
 
     async def test_the_new_secretary_does_not_show_the_last_words_of_the_one_before(self):
@@ -416,6 +417,81 @@ class ThirdRound(unittest.IsolatedAsyncioTestCase):
         await fut
         shown = [r["text"] for r in sessions.page("secretary")["rows"] if r["role"] == "assistant"]
         self.assertEqual(shown, [])                                                   # the APP's page of it now
+
+
+class TaskOwnership(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.bus = EventBus()
+        self.sessions = SessionManager(self.bus, {})
+        self.lid = f"owner{time.time_ns()}"
+        self.task = {"id": 1, "title": "检查样本", "detail": "列出有误的样本", "owner": "m1",
+                     "by": key_of(self.lid, "pi"), "by_label": "原件 · PI", "status": "review",
+                     "created": time.time(), "result": "初检完成"}
+        self.labs, self.folder = make_lab(self.sessions, self.bus, self.lid, [WORKER, ANALYST], [self.task])
+
+    def add(self, title):
+        return self.labs.add_role(self.lid, title, "worker", "", "claude", "claude-sonnet-5-5", "high")
+
+    def test_removal_waits_for_review_and_retired_keys_survive_restart(self):
+        with self.assertRaisesRegex(LabError, "#1"):
+            self.labs.remove_role(self.lid, "m1")
+        self.assertIn(key_of(self.lid, "m1"), self.sessions.specs)
+        self.labs.accept("user", self.lid, 1)
+        self.labs.remove_role(self.lid, "m1")
+        self.labs.remove_role(self.lid, "analyst")
+        self.labs = Labs(self.sessions, self.bus, {})
+        self.assertNotEqual(self.add("排版员")["id"], "m1")
+        self.assertNotEqual(self.add("Analyst")["id"], "analyst")
+        self.assertEqual(self.labs.tasks_view(self.lid)[0]["owner_title"], WORKER["title"])
+        with self.assertRaises(LabError):
+            self.labs.reject("user", self.lid, 1, "复查")
+
+    def test_assigner_is_needed_too_and_old_task_ids_are_reserved(self):
+        self.task.update(by=key_of(self.lid, "analyst"), owner="m2", status="doing")
+        write_json(self.folder / ".lab/tasks.json", [self.task])
+        with self.assertRaisesRegex(LabError, "#1"):
+            self.labs.remove_role(self.lid, "analyst")
+        self.assertEqual(self.add("资料员")["id"], "m3")
+
+    async def test_copy_of_running_task_waits_for_an_explicit_retry(self):
+        from core.attention import Attention
+        self.task.update(status="doing", result=None, criteria="附上编号")
+        write_json(self.folder / ".lab/tasks.json", [self.task])
+        copy = self.folder.with_name(self.lid + "-copy")
+        shutil.copytree(self.folder, copy)
+        self.labs.attention = Attention(self.bus, self.sessions, self.labs)
+        other = self.labs.create("副本", "import", str(copy), "solo", {})["id"]
+        self.assertEqual(self.labs.tasks(self.lid), [self.task])
+        self.assertEqual(self.labs.tasks(other)[0]["status"], "failed")
+        self.assertFalse(self.sessions.busy(key_of(other, "m1")))
+        labs = Labs(self.sessions, self.bus, {})
+        labs.attention = Attention(self.bus, self.sessions, labs)
+        notices = lambda: [i for i in labs.attention.listing() if i["lab"] == other]
+        self.assertEqual([(i["key"], i["task"]) for i in notices()], [(key_of(other, "m1"), 1)])
+        self.assertEqual(labs.tasks(other)[0]["interrupted"], "copy")
+        with mock.patch.object(labs, "_send_task") as send:
+            labs.resend(other, 1)
+            with self.assertRaises(LabError):
+                labs.resend(other, 1)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[3], key_of(other, "pi"))
+            self.assertIn("附上编号", send.call_args.args[4])
+        self.assertEqual(notices(), [])
+        self.assertEqual(labs.tasks(other)[0]["status"], "doing")
+        self.assertNotIn("interrupted", labs.tasks(other)[0])
+
+    def test_new_team_added_roles_and_switches_fit_the_selected_model(self):
+        models = [{"id": "gpt-6-astra", "name": "A", "efforts": ["low", "high", "persistent"]},
+                  {"id": "other", "name": "B", "efforts": ["max"]}]
+        with mock.patch("core.providers.catalog", return_value={"codex": {"models": models, "efforts": ["low", "high", "max", "persistent"]}}):
+            lab = self.labs.create(self.lid + "-new", "new", None, "lead_review", {})
+            self.assertEqual([r["effort"] for r in lab["roles"]], ["high", "high"])
+            r = self.labs.add_role(self.lid, "排版员", "worker", "", "codex", "other", "low")
+            self.assertEqual(r["effort"], "max")
+            self.labs.update_role(self.lid, r["id"], model="gpt-6-astra")
+            self.assertEqual(self.sessions.specs[key_of(self.lid, r["id"])]["effort"], "high")
+            self.labs.update_role(self.lid, r["id"], effort="persistent")
+            self.assertEqual(r["effort"], "persistent")
 
 
 class NewEffortLevel(unittest.IsolatedAsyncioTestCase):

@@ -185,6 +185,7 @@ async def amain(args):
     labs.resources = resources
     approvals = Approvals(bus)
     accounts = Accounts(bus, cfg)
+    labs.accounts = accounts
     relay = Relay(sessions, approvals, bus)  # chat apps, each optional: set in the APP
     approvals.notifier = relay
     tcfg, fcfg = cfg.get("telegram") or {}, cfg.get("feishu") or {}

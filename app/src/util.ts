@@ -27,15 +27,21 @@ export function fitEffort(effort: string, allowed: string[]): string {
   return [...allowed].sort((a, b) => far(a) - far(b))[0];
 }
 
+/** A provider's combined list is a fallback for models that don't report their own levels. */
+export function effortsOf(catalog: Catalog, provider: string, model: string): string[] {
+  const info = catalog[provider], levels = info?.models.find((m) => m.id === model)?.efforts;
+  return levels?.length ? levels : info?.efforts ?? [];
+}
+
 /** A default brain (vendor, model, effort) on a CLI this computer has: the one wanted if its vendor is installed, else
  *  the first vendor there is (a friend may have only Codex). The catalog lists only installed CLIs. */
 export function placed<B extends { provider: string; model: string; effort: string }>(catalog: Catalog, want: B): B {
   const have = Object.keys(catalog);
-  if (!have.length || catalog[want.provider]) return want;
-  const info = catalog[have[0]];
-  const efforts = info.efforts ?? [];
-  return { ...want, provider: have[0], model: info.models[0]?.id ?? "",
-           effort: efforts.includes(want.effort) || !efforts.length ? want.effort : fitEffort(want.effort, efforts) };
+  if (!have.length) return want;
+  const provider = catalog[want.provider] ? want.provider : have[0];
+  const models = catalog[provider].models;
+  const model = models.some((m) => m.id === want.model) ? want.model : models[0]?.id ?? "";
+  return { ...want, provider, model, effort: fitEffort(want.effort, effortsOf(catalog, provider, model)) };
 }
 
 export function modelName(id: string): string {

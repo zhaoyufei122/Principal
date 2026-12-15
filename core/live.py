@@ -22,6 +22,7 @@ import json
 import re
 import time
 
+from core.agents.codex import lab_step
 from core.history import _claude_input, _claude_tool
 
 PHASES = ("thinking", "searching", "delegating", "working")
@@ -275,6 +276,11 @@ class LiveTurn:
                 more = {"output": item.get("aggregated_output") or "", "ok": item.get("exit_code") == 0} if done else {}
                 self._tool(sid, f"运行：{cmd}", cmd, ops, pending=not done, **more)
                 self._doing(f"运行：{cmd}", command_phase(cmd))
+            elif kind == "mcp_tool_call" and item.get("server") == "principal_lab":
+                title, detail = lab_step(item)
+                inp = detail.pop("input")
+                self._tool(sid, title, inp, ops, pending=not done, **(detail if done else {}))
+                self._doing(title, "searching" if item.get("tool") == "lab_status" else "delegating")
             elif kind == "web_search":
                 self._tool(sid, f"搜索网页：{item.get('query') or ''}", item.get("query") or "", ops, pending=not done)
                 self._doing(f"搜索网页：{item.get('query') or ''}", "searching")

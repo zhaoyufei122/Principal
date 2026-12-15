@@ -18,6 +18,7 @@ from core.bus import EventBus
 from core.config import DATA, read_json, write_json
 from core.history import busy_elsewhere, driven_by, native, native_path
 from core.live import LiveTurn
+from core.task_review import quota_error
 
 log = logging.getLogger("sessions")
 
@@ -127,6 +128,10 @@ class SessionManager:
 
     def update(self, key: str, **changes) -> dict:
         spec = self.specs[key]
+        if key == "secretary" and any(changes.get(k) for k in ("provider", "model", "effort")):
+            from core.providers import fit_effort
+            changes["effort"] = fit_effort(changes.get("provider") or spec["provider"], changes.get("model") or spec["model"],
+                                            changes.get("effort") or spec.get("effort", "high"))
         if "provider" in changes and changes["provider"] and changes["provider"] != spec.get("provider"):
             self._new_session(spec)  # a session cannot move between vendors
         spec.update({k: v for k, v in changes.items() if v is not None})
@@ -196,7 +201,8 @@ class SessionManager:
     def _new_session(spec: dict):
         # which CLI it was in: after a change of vendor the old one is still read with its own parser
         spec.setdefault("past_sessions", []).append({"id": spec["session_id"], "ended": time.time(),
-                                                     "provider": spec.get("provider"), "cwd": spec.get("cwd")})
+                                                     "provider": spec.get("provider"), "model": spec.get("model"),
+                                                     "effort": spec.get("effort"), "cwd": spec.get("cwd")})
         spec["session_id"] = str(uuid.uuid4())
         spec["started"] = False
 
@@ -238,7 +244,7 @@ class SessionManager:
             raise KeyError(key)
         item = Item(text, via, label, chain=chain, notify=notify, task=task)
         # you, while it works: straight into the running turn, as in the CLI (it answers at its next step)
-        if via in INTERJECT and self.state.get(key) == "working" and self.consoles:
+        if task is None and via in INTERJECT and self.state.get(key) == "working" and self.consoles:
             item.typed = self.consoles.inject(key, item.as_prompt()) or ""
         mid = {"mid": True} if item.typed else {}  # the row says it went into the turn (the APP marks it 插话)
         self._append(key, {"role": "user", "text": text, "via": via, "label": label, "ts": item.ts,
@@ -265,12 +271,19 @@ class SessionManager:
             while self.external.get(key):  # never write into a session while a terminal is mid-turn in it
                 self.emit(key, {"type": "principal_wait_external"})
                 await asyncio.sleep(2)
-            batch, self.queues[key] = self.queues.get(key, []), []
-            if not batch:
+            queue = self.queues.get(key, [])
+            if not queue:
                 continue
-            if any(it.typed for it in batch):  # interjections Claude Code is already running: follow those first
-                self.queues[key] = [it for it in batch if not it.typed] + self.queues[key]
-                batch = [it for it in batch if it.typed]
+            if any(it.typed for it in queue):  # interjections Claude Code is already running: follow those first
+                batch = [it for it in queue if it.typed]
+                self.queues[key] = [it for it in queue if not it.typed]
+            else:
+                # One turn has one reply. Batch ordinary messages up to the first assignment;
+                # every assignment needs its own turn, even if two arrived in the same tick.
+                count = next((i for i, it in enumerate(queue) if it.task is not None), len(queue)) or 1
+                batch, self.queues[key] = queue[:count], queue[count:]
+            if self.queues[key]:
+                self.wake[key].set()  # Event coalesces multiple submits into a single wake
             self.batches[key] = batch
             result = await self._run(key, batch, attach=all(it.typed for it in batch))
             if injected := self.injected.pop(key, []):
@@ -285,6 +298,13 @@ class SessionManager:
             for it in batch:
                 if not it.future.done():
                     it.future.set_result(result)
+            if not result.ok and not result.extra.get("cancelled") and quota_error(result.error):
+                # The usage cache may not have caught up. Do not spend more turns trying
+                # every pending assignment in this queue. Keep chat and interjections intact.
+                for it in self.queues[key]:
+                    if it.task is not None and not it.future.done():
+                        it.future.set_result(TurnResult(False, "", error=f"成员额度不足，任务 #{it.task} 尚未开始。"))
+                self.queues[key] = [it for it in self.queues[key] if it.task is None]
             self.batches.pop(key, None)
             self._owe()
             for hook in list(self.on_turn):
@@ -297,6 +317,11 @@ class SessionManager:
 
     def _prompt(self, key: str, spec: dict, batch: list[Item]) -> str:
         parts = []
+        if key == "secretary" and spec["provider"] == "codex":
+            parts.append("[岗位说明 · 系统]\n请用 principal_lab MCP 工具替代 shell 中的 lab 命令。"
+                         "先用 lab_status 查真实岗位，lab_ask / lab_tell / lab_assign 的 target 为 实验室ID/岗位ID，"
+                         "lab_accept / lab_reject 的 target 为 实验室ID/任务编号。等待时用 lab_result 取回执。"
+                         "不要用同名子代理代替成员，或直接写任务板。\n[/岗位说明]")
         if (not spec.get("started") or spec.get("brief_pending")) and (brief := self.brief_for(key)):
             parts.append(brief)
         if notes := spec.pop("notes", None):
@@ -362,7 +387,9 @@ class SessionManager:
         self._append(key, {"role": role, "text": text, "ts": time.time(), "turn_id": turn_id, "session_id": sid,
                            **{k: v for k, v in result.extra.items() if k in ("cost_usd", "duration_ms")}})
         self.bus.publish("message", key=key, role=role, text=text, turn_id=turn_id, **({} if same else {"former": True}))
-        if self.attention:
+        # A quota-paused assignment is resumed by ID on the board. A generic "continue"
+        # would run it out of band and the result would never be attached to the task.
+        if self.attention and not (batch[0].task is not None and not result.ok and quota_error(result.error)):
             self.attention.turn_ended(key, result)
         if result.usage:
             write_json(USAGE_DIR / f"{spec['provider']}.json", {"ts": time.time(), "info": result.usage})
@@ -381,7 +408,7 @@ class SessionManager:
             attach = False  # a retry types the message afresh
             result = await runner.run_turn({**spec, "call_chain": chain + (key,)}, prompt, on_event=emit,
                                            on_proc=lambda p: self.procs.__setitem__(key, p), **more)
-            if result.ok or key in self.cancelled or not TRANSIENT.search(result.error or ""):
+            if result.ok or key in self.cancelled or quota_error(result.error) or not TRANSIENT.search(result.error or ""):
                 return result
             if attempt == len(RETRY_WAIT):
                 break
@@ -608,6 +635,25 @@ class SessionManager:
         TRANSCRIPTS.mkdir(parents=True, exist_ok=True)
         with open(TRANSCRIPTS / f"{_safe(key)}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def has_delivery(self, key: str, task: dict) -> bool:
+        """Corroborate an older board using the role's Principal log outside the lab folder."""
+        end = task.get("finished")
+        start = task.get("dispatched") or task.get("created")
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or not task.get("result"):
+            return False
+        label = re.compile(rf"^任务 #{int(task['id'])}(?!\d)")
+        with self._hist_lock:
+            sent = False
+            for row in self._own_rows(key, None):
+                ts = row.get("ts", 0)
+                if not start - 1 <= ts <= end + 1:
+                    continue
+                if row.get("via") == "lab" and label.match(row.get("label") or ""):
+                    sent = True
+                if sent and row.get("role") == "assistant" and abs(end - ts) <= 2 and (row.get("text") or "")[:4000] == task["result"]:
+                    return True
+        return False
 
     def _own_rows(self, key: str, session_id: str | None) -> list[dict]:
         path = TRANSCRIPTS / f"{_safe(key)}.jsonl"

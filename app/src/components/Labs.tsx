@@ -4,10 +4,13 @@
  *  Everything is read from the store; a role's state has three looks only (working, waiting for you, nothing). */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../api";
-import { act, getState, moodOf, shallow, useStore, type State } from "../store";
+import { act, moodOf, shallow, useStore, type State, type TaskFocus } from "../store";
 import type { Catalog, Lab, LabRow, Resource, Role, Run, Task } from "../types";
 import { clock, externalBy, placed } from "../util";
 import { Glyph, I, Pop, TabMark, Tile, Timer } from "./atoms";
+import { boardStatus, flagged, issues, isOpen, daysSince, statusLabel as STATUS } from "../taskReview";
+import { ManageTask, SuspensionDialog } from "./TaskManagement";
+import { MemberRemoval, PendingHeader, pendingFor } from "./MemberRemoval";
 import { NewPersonModal } from "./NewPerson";
 import { DevicePanel } from "./Robots";
 import { BrainPicker, Button, Field, inputCls, Modal, type Brain } from "./ui";
@@ -225,11 +228,10 @@ function AddRoleModal({ lab, catalog, initialKind, onClose }: { lab: Lab; catalo
   const [kind, setKind] = useState<"worker" | "reviewer">(initialKind);
   const [duty, setDuty] = useState("");
   // a reviewer is best a different vendor from the PI; an engineer, whatever does the work well
-  const first = (p: string) => catalog[p]?.models[0]?.id;
-  const [brain, setBrain] = useState<Brain>(
-    initialKind === "reviewer" && first("codex") ? { provider: "codex", model: first("codex")!, effort: "high" }
-      : first("claude") ? { provider: "claude", model: "claude-sonnet-5-5", effort: "high" }
-      : { provider: Object.keys(catalog)[0] ?? "claude", model: first(Object.keys(catalog)[0] ?? "claude") ?? "", effort: "high" });
+  const [brain, setBrain] = useState<Brain>(() => placed(catalog,
+    initialKind === "reviewer" && catalog.codex ? { provider: "codex", model: catalog.codex.models[0]?.id ?? "", effort: "high" }
+      : { provider: "claude", model: "claude-sonnet-5-5", effort: "high" }));
+  useEffect(() => setBrain((b) => placed(catalog, b)), [catalog]);
   const [err, setErr] = useState("");
   const [carry, setCarry] = useState<Candidate | null>(null);
   const submit = async () => {
@@ -301,7 +303,7 @@ function ProtectModal({ lab, onClose }: { lab: Lab; onClose: () => void }) {
 
 // ------------------------------------------------------------------ org chart
 
-type NodeAct = "edit" | "rotate" | "remove";
+type NodeAct = "edit" | "rotate" | "remove" | "suspend";
 
 /** One person: who (name, kind), and what they are doing right now; at rest, its duty, or the model it runs on
  *  (five roles all called 复核 differ in that alone). `dense`: one line, for a lab of many (the duty is in the hint). */
@@ -316,7 +318,8 @@ const Node = memo(function Node({ role, kind, model, tip, ext, left, top, select
   const line = ext ? (activity ? `${ext} · ${activity}` : ext) : activity ?? "工作中…";
   const pick = () => act.pick(role.key);
   const now = mood === "work" ? <><Glyph /><span className="what">{line}</span><Timer since={started} /></>
-    : mood === "wait" ? <><i className="dot wait" /><span className="what">{waits || "等你"}</span></> : null;
+    : mood === "wait" ? <><i className="dot wait" /><span className="what">{waits || "等你"}</span></>
+    : role.suspended ? <span className="what paused-label">已停用 · {role.id}</span> : null;
   return (
     <div className={`node${dense ? " dense" : ""}${mood === "idle" ? "" : ` ${mood}`}${selected ? " on" : ""}`} style={{ left, top }}
          role="button" tabIndex={0} data-tip={tip} onClick={pick}
@@ -324,7 +327,11 @@ const Node = memo(function Node({ role, kind, model, tip, ext, left, top, select
       <div className="tools" onClick={(e) => e.stopPropagation()}>
         <button className="ib" data-tip="改名称和职责" onClick={() => onAct("edit", role)}><I.pen /></button>
         <button className="ib" data-tip="换一位新人（现在这位先写交接，记录保留）" onClick={() => onAct("rotate", role)}><I.swap /></button>
-        {role.kind !== "pi" && <button className="ib danger" data-tip="移出实验室" onClick={() => onAct("remove", role)}><I.x /></button>}
+        {role.kind !== "pi" && <button className="ib" data-tip={role.suspended ? "恢复接单" : "暂停接单"} aria-haspopup="dialog"
+          aria-label={`${role.suspended ? "恢复" : "停用"}成员 ${role.id}`} onClick={() => onAct("suspend", role)}>
+          {role.suspended ? <I.play /> : <I.pause />}</button>}
+        {role.kind !== "pi" && <button className="ib danger" data-tip="移出实验室" aria-haspopup="dialog"
+          aria-label={`移出${role.title}（${model}，${role.id}）`} onClick={() => onAct("remove", role)}><I.x /></button>}
       </div>
       {dense ? (
         <><Tile provider={role.provider} /><b>{role.title}</b>{now ?? <span className="what idle">{model}</span>}</>
@@ -387,7 +394,7 @@ const Org = memo(function Org({ lab, catalog, onAct, onAdd }: {
   const node = (r: Role, at: Spot) => {
     const kind = r.kind === "pi" ? (robot ? "负责人" : "") : KIND[r.kind];
     const model = `${modelLabel(catalog, r)} · ${r.effort}`;
-    const tip = `${catalog[r.provider]?.name ?? r.provider} ${model}${r.kind === "reviewer" ? " · 只读" : ""}${r.duty ? `\n${r.duty}` : ""}`;
+    const tip = `${r.id} · ${catalog[r.provider]?.name ?? r.provider} ${model}${r.kind === "reviewer" ? " · 只读" : ""}${r.duty ? `\n${r.duty}` : ""}`;
     return <Node key={r.id} role={r} kind={kind === r.title ? "" : kind} model={model} tip={tip} left={`${at.col * COL}%`} top={at.top}
                  selected={false} dense={dense} ext={r.state === "external" ? externalBy(r.by, titleOf).text : ""} onAct={onAct} />;
   };
@@ -503,20 +510,45 @@ function Feed({ rows, all, onAll }: { rows: LabRow[]; all: boolean; onAll: () =>
 
 // ------------------------------------------------------------------ task board
 
-const STATUS: Record<string, string> = { todo: "待办", doing: "进行中", review: "待验收", done: "完成", failed: "失败", cancelled: "叫停" };
+/** Let the user compare evidence without losing the member or issue filter. */
+function TaskNotes({ t }: { t: Task }) {
+  const link = t.transferred_to ?? t.transferred_from ?? t.possible_successor ?? t.similar_receipt;
+  const other = useStore((s) => link ? s.labTasks[s.view]?.find((row) => row.id === link) : undefined);
+  const history = t.archived ?? t.transferred ?? t.paused;
+  const reason = t.archive_reason || t.transfer_reason || t.pause_reason;
+  const label = t.transferred_to ? "已转派至" : t.transferred_from ? "转派自" : t.possible_successor ? "可能的接手任务" : "相同回执";
+  return (
+    <>
+      {t.stale_since && <div className="task-advice">本机没有查到当前活动。请先核实远程实验是否仍在运行，再决定暂停、转派或归档。</div>}
+      {t.dispatch_block && <div className="task-advice">{t.dispatch_block}，暂停向该成员派发新任务。</div>}
+      {t.receipt_checked && <div>已与 #{t.receipt_peer} 核对回执 · {clock(t.receipt_checked)} {t.receipt_note}</div>}
+      {t.similar_receipt && <div className="task-advice">同一成员几乎同时交回了相同内容，请对照实际成果核实回执归属。</div>}
+      {history && <div>{clock(history)} · {STATUS[t.status]}{reason && ` · ${reason}`}</div>}
+      {t.handed_over && <div>原派发人 · {t.original_by_label}，{clock(t.handed_over)} 起由 PI 跟进</div>}
+      {t.handoff && <div>交接说明 · {t.handoff}</div>}
+      {other && <details className="task-related">
+        <summary>{label} #{other.id} · {other.owner} · {other.unverified ? "未核实回执" : STATUS[other.status]} · {other.title}</summary>
+        <div className="pre">{other.detail || other.title}</div>
+        {t.possible_successor && other.similar_receipt && <div className="task-advice">接手任务与 #{other.similar_receipt} 的回执相同，请核对后再归档。</div>}
+        {other.result && <div className="card res pre">{other.result}</div>}
+        <button onClick={() => act.focusTasks({ id: other.id })}>打开任务 #{other.id} →</button>
+      </details>}
+    </>
+  );
+}
 
-type TaskRowProps = { lab: string; t: Task; owner: Role | undefined; open: boolean; onToggle: (id: number) => void };
+type TaskRowProps = { lab: string; t: Task; owner: Role | undefined; open: boolean; onToggle: (id: number) => void; onManage: (t: Task) => void };
 
 /** One task. The board is fetched anew whenever a role's state moves, so a row is compared by what its task says,
  *  not by the object: a row that reads the same is left alone. */
-const TaskRow = memo(function TaskRow({ lab, t, owner, open, onToggle }: TaskRowProps) {
+const TaskRow = memo(function TaskRow({ lab, t, owner, open, onToggle, onManage }: TaskRowProps) {
   const [rejecting, setRejecting] = useState(false);
   const [why, setWhy] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const who = owner?.title ?? t.owner;
+  const who = owner?.title ?? (t.owner_title ? `${t.owner_title}（已移出）` : t.owner);
   const review = t.status === "review";
-  const verdict = async (v: "accept" | "reject") => {
+  const verdict = async (v: "accept" | "reject" | "resend") => {
     if (busy || (v === "reject" && !why.trim())) return;  // sending something back needs a reason (core/labs.py reject)
     setBusy(true);
     setErr("");
@@ -530,22 +562,35 @@ const TaskRow = memo(function TaskRow({ lab, t, owner, open, onToggle }: TaskRow
       setBusy(false);
     }
   };
-  const kind = t.status === "done" ? "done" : t.status === "doing" ? "doing" : review ? "rev"
+  const done = boardStatus(t) === "done";
+  const kind = t.unverified ? "rev" : done ? "done" : t.status === "doing" ? "doing" : review ? "rev"
     : t.status === "failed" || t.status === "cancelled" ? `bad ${t.status}` : "";
   // an open task says what it waits for (core/labs.py tasks_view); the box already says where it stands
-  const note = (t.status === "doing" || review ? t.waiting : undefined) ?? STATUS[t.status] ?? t.status;
+  const note = t.unverified ? "未核实回执" : t.stale_since ? `疑似停滞 · 已派出 ${daysSince(t.stale_since)}`
+    : t.review_due ? `待验收 ${daysSince(t.finished ?? t.created)}`
+    : t.status === "paused" ? t.pause_reason === "额度不足" ? "已暂停 · 额度不足" : "已暂停"
+    : t.interrupted ? "已中断" : (t.status === "doing" || review ? t.waiting : undefined) ?? STATUS[t.status] ?? t.status;
   return (
-    <div>
-      <div className={`tk${t.status === "done" ? " isdone" : ""}`} onClick={() => onToggle(t.id)}>
-        <span className={`box ${kind}`} data-tip={STATUS[t.status] ?? t.status}>{t.status === "done" ? <I.check /> : kind.startsWith("bad") ? <I.x /> : null}</span>
-        <span className="id num">#{t.id}</span><span className="tt">{t.title}</span>
+    <div className={`task-card${open ? " expanded" : ""}`} id={`task-${t.id}`}>
+      <div className={`tk${done ? " isdone" : ""}`} onClick={() => onToggle(t.id)}>
+        <span className={`box ${kind}`} data-tip={t.unverified ? note : STATUS[t.status] ?? t.status}>{done ? <I.check /> : kind.startsWith("bad") ? <I.x /> : null}</span>
+        <span className="id num">#{t.id}</span><button className="tt" aria-expanded={open} title={t.title}>{t.title}</button>
         <span className="rr">
-          <span className="who">{owner && <Tile provider={owner.provider} />}<span className="nm">{who}</span></span>
-          <span className={t.waiting === "等你批准" ? "amber" : t.status === "failed" ? "bad" : undefined}>{note}</span>
+          <span className="who">{owner && <Tile provider={owner.provider} />}<span className="nm" title={who}>{who}</span>{owner && owner.kind !== "pi" && <span className="member-id mono">{owner.id}</span>}</span>
+          <span className={t.waiting === "等你批准" || flagged(t) ? "amber" : t.status === "failed" ? "bad" : undefined}>{note}</span>
+          {t.dispatch_block && !review && !t.activity && <span className="task-clue">{t.dispatch_block}</span>}
+          {t.possible_successor && <span className="task-clue">可能已由 #{t.possible_successor} 接手</span>}
+          {t.similar_receipt && <span className="task-clue">回执待核对</span>}
+          {t.reminded && review && <span className="task-clue">已提醒 PI</span>}
+          {t.revision && (!t.activity || review || open) && <button className="btn manage" disabled={busy} aria-haspopup="dialog"
+            onClick={(e) => { e.stopPropagation(); onManage(t); }}>{t.similar_receipt ? "核对回执" : "整理任务"}</button>}
+          {t.interrupted && owner && (
+            <button className="btn pri" disabled={busy} onClick={(e) => { e.stopPropagation(); verdict("resend"); }}>重新派发</button>
+          )}
           {review && (
-            <span style={{ display: "contents" }} onClick={(e) => e.stopPropagation()}>
+            <span className="verdicts" onClick={(e) => e.stopPropagation()}>
               <button className="btn" disabled={busy} onClick={() => setRejecting(true)}>退回</button>
-              <button className="btn pri" disabled={busy} onClick={() => verdict("accept")}><I.check />验收通过</button>
+              {!t.unverified && <button className="btn pri" disabled={busy} onClick={() => verdict("accept")}><I.check />验收通过</button>}
             </span>
           )}
         </span>
@@ -563,13 +608,19 @@ const TaskRow = memo(function TaskRow({ lab, t, owner, open, onToggle }: TaskRow
           {err && <div className="err">{err}</div>}
           {open && (
             <>
-              {t.detail && <div className="pre">{t.detail}</div>}
+              <TaskNotes t={t} />
+              {t.unverified && <div className="card receipt-warning">
+                <b>无法核实 {t.owner} 的交付记录</b>
+                <div>任务板和岗位回执未能对应。下方保留原记录，可能来自手工登记、记录缺失或后续修改。请查看成员对话和实际文件。</div>
+              </div>}
+              {t.detail && t.detail !== t.title && <div className="pre">{t.detail}</div>}
               {t.criteria && <div className="card"><small>验收标准</small><div className="pre">{t.criteria}</div></div>}
               {t.result && <div className="card res pre">{t.result}</div>}
-              {t.verdict && <div>{t.status === "done" ? `验收意见（${t.accepted_by}）` : "上次退回的原因"}：{t.verdict}</div>}
-              <div className="meta">
-                {t.by_label} 派的 · {clock(t.created)}{t.finished ? ` · ${clock(t.finished)} 交回` : ""}{t.rejected ? ` · 退回过 ${t.rejected} 次` : ""}{t.accepted_by ? ` · ${t.accepted_by}验收通过` : ""}
-              </div>
+              {t.verdict && <div>{t.unverified ? "原记录意见" : done ? `验收意见（${t.accepted_by}）` : "上次退回的原因"}：{t.verdict}</div>}
+              {t.unverified ? <div className="meta">登记时间 · {clock(t.created)} · 登记岗位 {t.owner}</div> : <div className="meta">
+                {t.original_by_label ?? t.by_label} 派的 · {clock(t.created)}{t.finished ? ` · ${clock(t.finished)} 交回` : ""}{t.rejected ? ` · 退回过 ${t.rejected} 次` : ""}{t.accepted_by ? ` · ${t.accepted_by}验收通过` : ""}
+              </div>}
+              {owner && <button className="open-assignee" onClick={() => act.pick(owner.key)}>查看 {owner.id} 的对话 →</button>}
             </>
           )}
         </div>
@@ -578,14 +629,60 @@ const TaskRow = memo(function TaskRow({ lab, t, owner, open, onToggle }: TaskRow
   );
 }, (a: TaskRowProps, b: TaskRowProps) => a.lab === b.lab && a.open === b.open && a.owner === b.owner && a.onToggle === b.onToggle && shallow(a.t, b.t));
 
-function TaskList({ lab, tasks }: { lab: Lab; tasks: Task[] }) {
-  const [open, setOpen] = useState<number | null>(null);
-  const toggle = useCallback((id: number) => setOpen((cur) => (cur === id ? null : id)), []);
-  if (!tasks.length) return <div className="lab-empty">还没有任务。PI 用 lab assign 派任务后会出现在这里。</div>;
+function TaskList({ lab, tasks, focus, onRemove }: {
+  lab: Lab; tasks: Task[]; focus: TaskFocus | null; onRemove: (id: string) => void;
+}) {
+  const member = lab.roles.find((r) => r.id === focus?.pendingFor);
+  const [managing, manage] = useState<Task | null>(null);
+  const [result, setResult] = useState<{ text: string; id?: number } | null>(null);
+  const [open, setOpen] = useState<number | null>(focus?.id ?? null);
+  const [filter, setFilter] = useState<ReturnType<typeof boardStatus> | "all">(focus?.review ? "review" : "all");
+  const toggle = useCallback((id: number) => setOpen((cur) => cur === id ? null : id), []);
+  // A search can land on this very board, even on the same task a second time.
+  const found = focus?.id != null && tasks.some((t) => t.id === focus.id);
+  useEffect(() => {
+    if (!focus) return;
+    setResult(null);
+    setFilter(focus.review ? "review" : "all");
+    setOpen(focus.id ?? null);
+    if (!found && !focus.pendingFor) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(found ? `#task-${focus.id} .tt` : ".pending-header");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, found]);
+  if (!tasks.length) return <div className="lab-empty">{member ? "正在读取任务…" : "还没有任务。PI 或秘书正式派单后，任务和回执会出现在这里。"}</div>;
+  const issue = focus?.issue;
+  const shown = member ? pendingFor(tasks, member) : tasks.filter((t) => issue ? flagged(t, issue) : filter === "all" || boardStatus(t) === filter);
+  const filters: (typeof filter)[] = ["all", "review", "doing", "paused", "unverified", "done", "failed", "todo", "cancelled", "transferred", "archived"];
   return (
     <>
-      {[...tasks].reverse().map((t) => (
-        <TaskRow key={t.id} lab={lab.id} t={t} owner={lab.roles.find((r) => r.id === t.owner)} open={open === t.id} onToggle={toggle} />
+      {managing && <ManageTask lab={lab} task={managing} tasks={tasks} onClose={() => manage(null)}
+                               onDone={(text, id) => setResult({ text, id })} />}
+      {issue ? <div className="pending-header">
+        <b>秘书简报 · {issues[issue]}</b><span>共 {shown.length} 项</span>
+        <button className="clear-scope" onClick={() => act.focusTasks({})}>查看全部任务<I.x /></button>
+      </div> : member ? <PendingHeader role={member} count={shown.length} onContinue={() => onRemove(member.id)} /> : (
+        <div className="task-filters" role="group" aria-label="筛选任务">
+          {filters.map((f) => {
+            const n = f === "all" ? tasks.length : tasks.filter((t) => boardStatus(t) === f).length;
+            if (!n && filter !== f) return null;
+            return <button key={f} aria-pressed={filter === f} onClick={() => setFilter(f)}>
+              {f === "all" ? "全部" : f === "unverified" ? "未核实" : f === "done" ? "已完成" : f === "failed" ? "中断或失败" : STATUS[f]} {n}
+            </button>;
+          })}
+          <span>点击标题查看结果与验收标准</span>
+        </div>
+      )}
+      {result && <div className="manage-result" role="status"><I.check />{result.text}
+        {result.id && <button onClick={() => act.focusTasks({ id: result.id })}>查看新任务</button>}
+        <button className="ib" aria-label="关闭提示" onClick={() => setResult(null)}><I.x /></button>
+      </div>}
+      {!member && !shown.length && <div className="lab-empty">这里没有更多任务了。<button onClick={() => issue ? act.focusTasks({}) : setFilter("all")}>查看全部</button></div>}
+      {shown.reverse().map((t) => (
+        <TaskRow key={t.id} lab={lab.id} t={t} owner={lab.roles.find((r) => r.id === t.owner)} open={open === t.id} onToggle={toggle} onManage={manage} />
       ))}
     </>
   );
@@ -687,28 +784,34 @@ function LabPage({ labId, onDeviceTerminal }: { labId: string; onDeviceTerminal?
   const working = useStore((s) => !!lab && lab.roles.some((r) => moodOf(s, r.key, r.state) === "work"));
   const [adding, setAdding] = useState<"worker" | "reviewer" | null>(null);
   const [protecting, setProtecting] = useState(false);
-  const [tab, setTab] = useState<Tab>("feed");
+  const focus = useStore((s) => s.taskFocus);
+  const [tab, setTab] = useState<Tab>(focus ? "tasks" : "feed");
+  const [chart, setChart] = useState(false);
+  useEffect(() => { if (focus) { setTab("tasks"); setChart(false); } }, [focus]);
   const [feedAll, setFeedAll] = useState(false);
   const [replacing, setReplacing] = useState<Role | null>(null);
   const [editing, setEditing] = useState<Role | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const member = lab?.roles.find((r) => r.id === removing);
+  const [suspending, setSuspending] = useState<string | null>(null);
+  const changing = lab?.roles.find((r) => r.id === suspending);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
 
   const onAct = useCallback((what: NodeAct, r: Role) => {
     if (what === "edit") return setEditing(r);
     if (what === "rotate") return setReplacing(r);
-    if (!confirm(`把「${r.title}」移出实验室？\n它的对话记录会保留在 data/ 里。`)) return;
-    api.removeRole(labId, r.id).then(() => {
-      if (getState().target === r.key) act.pick(`lab:${labId}:pi`, false);  // the conversation that would open was theirs
-    }).catch((e) => alert(errorText(e)));
-  }, [labId]);
+    if (what === "suspend") return setSuspending(r.id);
+    setRemoving(r.id);
+  }, []);
 
   if (!lab) return null;
   const pi = lab.roles.find((r) => r.kind === "pi");
   const robot = lab.kind === "robot";
   const running = runs.filter((r) => r.status === "running").length;
+  const pending = tasks.filter(isOpen).length;
   const tabs: [Tab, string][] = [
     ["feed", "动态"],
-    ["tasks", `任务${tasks.length ? ` · ${tasks.length}` : ""}`],
+    ["tasks", `任务${pending ? ` · ${pending} 未结` : ""}`],
     ["runs", `后台运行${running ? ` · ${running} 个进行中` : runs.length ? ` · ${runs.length}` : ""}`],
   ];
   const pickMenu = (fn: () => void) => () => { setMenu(null); fn(); };
@@ -728,11 +831,14 @@ function LabPage({ labId, onDeviceTerminal }: { labId: string; onDeviceTerminal?
       <div className="lab-sub">
         <span className="mono" data-tip={lab.path}>{robot ? "开发目录 " : ""}{short(lab.path)}</span><span>·</span>
         <span style={{ whiteSpace: "nowrap" }}>{lab.roles.length} 位成员</span>
+        {tab === "tasks" && <button className="org-toggle" aria-expanded={chart} onClick={() => setChart(!chart)}>
+          {chart ? "收起组织图" : "展开组织图"}<I.chev />
+        </button>}
       </div>
 
       {device && <div className="lab-device"><DevicePanel r={device} all={resources} catalog={catalog} onTerminal={onDeviceTerminal} /></div>}
 
-      <Org lab={lab} catalog={catalog} onAct={onAct} onAdd={setAdding} />
+      {(tab !== "tasks" || chart) && <Org lab={lab} catalog={catalog} onAct={onAct} onAdd={setAdding} />}
 
       <div className="tabs" id="ltabs">
         {tabs.map(([id, label]) => <button key={id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{label}</button>)}
@@ -743,7 +849,7 @@ function LabPage({ labId, onDeviceTerminal }: { labId: string; onDeviceTerminal?
         </div>
       </div>
       <div id="ltab" className="view-in" key={tab}>
-        {tab === "tasks" ? <TaskList lab={lab} tasks={tasks} />
+        {tab === "tasks" ? <TaskList lab={lab} tasks={tasks} focus={focus} onRemove={setRemoving} />
           : tab === "runs" ? <RunList lab={lab.id} runs={runs} />
           : <Feed rows={rows} all={feedAll} onAll={() => setFeedAll(true)} />}
       </div>
@@ -762,6 +868,9 @@ function LabPage({ labId, onDeviceTerminal }: { labId: string; onDeviceTerminal?
       {adding && <AddRoleModal lab={lab} catalog={catalog} initialKind={adding} onClose={() => setAdding(null)} />}
       {protecting && <ProtectModal lab={lab} onClose={() => setProtecting(false)} />}
       {editing && <EditRoleModal lab={lab} role={editing} onClose={() => setEditing(null)} />}
+      {member && <MemberRemoval lab={lab} role={member} tasks={tasks} onClose={() => setRemoving(null)}
+                                onSuspend={() => { setRemoving(null); setSuspending(member.id); }} />}
+      {changing && <SuspensionDialog lab={lab} role={changing} onClose={() => setSuspending(null)} />}
       {replacing && <NewPersonModal sessionKey={replacing.key} who={`${lab.name} · ${replacing.title}`}
                                     n={(replacing.past_sessions?.length ?? 0) + 1} onClose={() => setReplacing(null)} />}
     </>

@@ -94,6 +94,8 @@ export const api = {
   labSessions: (lab: string, provider: string) =>
     req<{ id: string; title: string; updated: number; in_use: boolean }[]>("GET", `/api/labs/${lab}/sessions/${provider}`),
   removeRole: (lab: string, role: string) => req("DELETE", `/api/labs/${lab}/roles/${role}`),
+  suspendRole: (lab: string, role: string, suspended: boolean) =>
+    req("POST", `/api/labs/${lab}/roles/${role}/suspension`, { suspended }),
   /** A new person in the role; the current one writes a handover first unless handoff is false. */
   replace: (key: string, handoff: boolean) =>
     req<{ ok: boolean; tenure: number; handoff: boolean }>("POST", `/api/sessions/${encodeURIComponent(key)}/rotate`, { handoff }),
@@ -101,8 +103,10 @@ export const api = {
   labTasks: (lab: string) => req<Task[]>("GET", `/api/labs/${lab}/tasks`),
   undo: (lab: string, before: string, after: string, paths?: string[]) =>
     req<{ undone: string[]; kept: string[] }>("POST", "/api/checkpoints/undo", { lab, before, after, paths }),
-  taskVerdict: (lab: string, task: number, verdict: "accept" | "reject", text = "") =>
+  taskVerdict: (lab: string, task: number, verdict: "accept" | "reject" | "resend", text = "") =>
     req<{ text: string }>("POST", `/api/labs/${lab}/tasks/${task}/${verdict}`, { text }),
+  manageTask: (lab: string, t: Task, action: "archive" | "pause" | "resume" | "transfer" | "remind" | "handover" | "check", target = "", text = "") =>
+    req<{ text: string; task?: number }>("POST", `/api/labs/${lab}/tasks/${t.id}/${action}`, { revision: t.revision, target, text }),
   protect: (lab: string, path: string, on: boolean) => req("POST", `/api/labs/${lab}/protect`, { path, on }),
   labRuns: (lab: string) => req<Run[]>("GET", `/api/labs/${lab}/runs`),
   runLog: (lab: string, run: number, lines = 200) => req<{ text: string }>("GET", `/api/labs/${lab}/runs/${run}/log?lines=${lines}`),

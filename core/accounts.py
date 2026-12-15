@@ -17,6 +17,7 @@ import httpx
 from core.bus import EventBus
 from core.config import DATA, read_json, write_json
 from core.telegram import http_proxy_from_env
+from core.task_review import quota_block
 
 log = logging.getLogger("accounts")
 
@@ -244,7 +245,8 @@ async def deepseek(http: httpx.AsyncClient, key_file: str) -> dict | None:
         r = await direct.get("https://api.deepseek.com/user/balance", headers={"Authorization": f"Bearer {m.group(0)}"})
     r.raise_for_status()
     info = (r.json().get("balance_infos") or [{}])[0]
-    acc["balance"] = {"amount": float(info.get("total_balance") or 0), "currency": info.get("currency") or "CNY"}
+    if info.get("total_balance") is not None:
+        acc["balance"] = {"amount": float(info["total_balance"]), "currency": info.get("currency") or "CNY"}
     return acc
 
 
@@ -270,7 +272,9 @@ class Accounts:
             self.items = {a["id"]: {**a, "updated_at": time.time()} for a in read_json(Path(self.demo), [])}
 
     def listing(self) -> list[dict]:
-        return sorted(self.items.values(), key=lambda a: ORDER.index(a["id"]) if a["id"] in ORDER else 99)
+        now = time.time()
+        items = sorted(self.items.values(), key=lambda a: ORDER.index(a["id"]) if a["id"] in ORDER else 99)
+        return [{**a, "dispatch_block": quota_block(a, now)} for a in items]
 
     async def refresh(self, force: bool = False) -> list[dict]:
         if self.demo:

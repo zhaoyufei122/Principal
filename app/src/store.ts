@@ -9,6 +9,7 @@
  *  history that replaces them has arrived, so nothing flickers.
  */
 import { useRef, useSyncExternalStore } from "react";
+import { isOpen, type Issue } from "./taskReview";
 import { api, connectEvents, initApi } from "./api";
 import type { Account, Approval, Attention, Catalog, Channels, Cli, CoreInfo, Lab, LabRow, Msg, Resource, Run, Sandbox,
               SessionInfo, Task, Turn, UpdateInfo } from "./types";
@@ -17,6 +18,9 @@ export const SECRETARY = "secretary";
 export const labOfKey = (key: string) => (key.startsWith("lab:") ? key.split(":")[1] : null);
 const TURN_END = new Set(["assistant", "error", "cancelled"]);
 const PAGE = 120;
+
+export type PendingFile = { id: string; name: string; preview?: string; path?: string; error?: string };
+export type TaskFocus = { id?: number; review?: boolean; pendingFor?: string; issue?: Issue };
 
 export type State = {
   info: CoreInfo | null;
@@ -35,6 +39,8 @@ export type State = {
   resources: Resource[];
   labRows: Record<string, LabRow[]>;
   labTasks: Record<string, Task[]>;
+  taskFocus: TaskFocus | null;
+  drafts: Record<string, { text?: string; files?: PendingFile[] }>;
   labRuns: Record<string, Run[]>;
   rows: Record<string, Msg[]>;      // the loaded part of each conversation (the role's current session)
   more: Record<string, boolean>;    // there is more of it further back
@@ -52,12 +58,19 @@ export type State = {
 
 let state: State = {
   info: null, connected: false, synced: false, accounts: [], refreshing: false, sessions: {}, channels: {}, approvals: [], attention: [], clis: [], sandbox: null,
-  labs: [], catalog: {}, resources: [], labRows: {}, labTasks: {}, labRuns: {}, rows: {}, more: {}, turns: {}, turnEnd: {},
+  labs: [], catalog: {}, resources: [], labRows: {}, labTasks: {}, taskFocus: null, drafts: {}, labRuns: {}, rows: {}, more: {}, turns: {}, turnEnd: {},
   update: null, view: "hq", pane: "page", target: SECRETARY, viewing: null, oldRows: [], oldMore: false,
 };
 const subs = new Set<() => void>();
 
 export const getState = () => state;
+
+/** Both secretary inputs address the same session. A replacement has its own draft, even in the same role.
+ *  Codex can give the same session a new id during its first turn. */
+export function draftKey(s: State, key: string) {
+  const x = s.sessions[key];
+  return key + "/" + (x?.session_aliases?.[x.session_id] ?? x?.session_id ?? "");
+}
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
   const p = typeof patch === "function" ? patch(state) : patch;
   state = { ...state, ...p };
@@ -190,7 +203,7 @@ function apply(e: any) {
         if (state.rows[e.key]) refreshSoon(e.key, 400);  // the turn's last message follows at once and brings it sooner
         if (Date.now() - lastAccounts > 60_000) act.refreshAccounts();  // quota moves with every turn
       }
-      return tasksSoon();
+      return tasksSoon(labOfKey(e.key));
     }
     case "message": {
       // the last words of whoever had the role before (a new person came in while it was answering): its own record
@@ -218,17 +231,21 @@ function apply(e: any) {
     case "approval":
       set({ approvals: e.status === "pending" ? (s.approvals.some((x) => x.id === e.id) ? s.approvals : [...s.approvals, { id: e.id, info: e.info, ts: e.ts }])
                                               : s.approvals.filter((x) => x.id !== e.id) });
-      return tasksSoon();
+      return tasksSoon(labOfKey(e.info?.session_key ?? "") ?? s.view);
     case "attention": return set({ attention: e.items ?? [] });
     case "clis": return set({ clis: e.clis ?? [] });
     case "labs":
       set({ labs: e.labs });
       return void api.state().then((d) => set({ sessions: d.sessions ?? state.sessions })).catch(() => {});  // a new role has a new session
     case "lab_event": return set({ labRows: { ...s.labRows, [e.lab]: [...(s.labRows[e.lab] ?? []), e.row] } });
-    case "lab_tasks": return set({ labTasks: { ...s.labTasks, [e.lab]: e.tasks } });
-    case "lab_runs": return set({ labRuns: { ...s.labRuns, [e.lab]: e.runs } });
+    case "lab_tasks": return setTasks(e.lab, e.tasks);
+    case "lab_runs":
+      tasksSoon(e.lab);
+      return set({ labRuns: { ...s.labRuns, [e.lab]: e.runs } });
     case "resources": return set({ resources: e.resources });
-    case "accounts": return set({ accounts: e.accounts });
+    case "accounts":
+      if (s.accounts.some((a) => a.dispatch_block) || e.accounts.some((a: Account) => a.dispatch_block)) refreshOpenBoards();
+      return set({ accounts: e.accounts });
     case "channel": return set({ channels: { ...s.channels, [e.name]: { label: e.label, connected: e.connected } } });
     case "update": return set({ update: e.info });
     case "catalog": return void api.providers().then((catalog) => set({ catalog })).catch(() => {});
@@ -236,12 +253,32 @@ function apply(e: any) {
 }
 
 /** The task board says what open tasks wait for; that moves with the roles' state and with approvals. */
-let tasksTimer: ReturnType<typeof setTimeout> | undefined;
-function tasksSoon() {
-  const lab = state.view;
-  if (lab === "hq") return;
-  clearTimeout(tasksTimer);
-  tasksTimer = setTimeout(() => api.labTasks(lab).then((tasks) => set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } }))).catch(() => {}), 400);
+function setTasks(lab: string, tasks: Task[]) {
+  set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } }));
+}
+
+/** An older fetch must not overwrite an event that arrived while it was in flight. */
+async function loadTasks(lab: string) {
+  const before = state.labTasks[lab];
+  const tasks = await api.labTasks(lab);
+  if (state.labTasks[lab] === before) setTasks(lab, tasks);
+}
+
+const taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function tasksSoon(lab: string | null) {
+  if (!lab || lab === "hq" || (lab !== state.view && !state.labTasks[lab]?.some(isOpen))) return;
+  clearTimeout(taskTimers.get(lab));
+  taskTimers.set(lab, setTimeout(() => {
+    taskTimers.delete(lab);
+    loadTasks(lab).catch(() => {});
+  }, 400));
+}
+
+// Time alone can bring a task into the secretary's brief. Only refresh boards with unfinished work.
+function refreshOpenBoards() {
+  for (const l of state.labs) {
+    if (state.labTasks[l.id]?.some(isOpen)) tasksSoon(l.id);
+  }
 }
 
 function onWire(e: any) {
@@ -273,7 +310,7 @@ async function resync() {
     // each on its own: a model list that cannot be read must not leave the labs looking gone
     api.providers().then((catalog) => set({ catalog })).catch(() => {});
     api.accounts().then((accounts) => set({ accounts })).catch(() => {});
-    set({ labs: await api.labs() });
+    set({ labs: await api.labs(), labTasks: {} });
     api.resources().then((r) => set({ resources: r.resources })).catch(() => {});
     for (const key of Object.keys(state.rows)) delete anchor[key];  // whatever was loaded may be stale
     set({ rows: {}, more: {} });
@@ -294,7 +331,7 @@ async function resync() {
 
 function loadLab(lab: string) {
   api.labTranscript(lab).then((rows) => set((s) => ({ labRows: { ...s.labRows, [lab]: rows } }))).catch(() => {});
-  api.labTasks(lab).then((tasks) => set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } }))).catch(() => {});
+  loadTasks(lab).catch(() => {});
   api.labRuns(lab).then((runs) => set((s) => ({ labRuns: { ...s.labRuns, [lab]: runs } }))).catch(() => {});
 }
 
@@ -311,7 +348,14 @@ export function startStore(): () => void {
     stop = connectEvents(onWire, () => set({ connected: true }), () => set({ connected: false }),
                          () => (boot ? `since=${lastSeq}&boot=${boot}` : ""));
   }).catch((e) => set({ info: { error: String(e) } }));
-  return () => { stop(); started = false; };
+  const timer = setInterval(refreshOpenBoards, 5 * 60_000);
+  return () => {
+    clearInterval(timer);
+    taskTimers.forEach(clearTimeout);
+    taskTimers.clear();
+    stop();
+    started = false;
+  };
 }
 
 // ---------------------------------------------------------------- what you do
@@ -322,15 +366,27 @@ export const act = {
     const lab = labOfKey(key);
     const view = lab ?? (open ? "hq" : state.view);
     if (lab && lab !== state.view) loadLab(lab);
-    set({ target: key, viewing: null, oldRows: [], oldMore: false, view, ...(open ? { pane: "chat" as const } : {}) });
+    set({ target: key, viewing: null, oldRows: [], oldMore: false, view, ...(open ? { pane: "chat" as const, taskFocus: null } : {}) });
     refreshTail(key);
   },
   /** A lab's page. */
-  openLab(id: string) {
-    set({ view: id, pane: "page" });
+  openLab(id: string, taskFocus: TaskFocus | null = null) {
+    set({ view: id, pane: "page", taskFocus });
     loadLab(id);
   },
-  home() { set({ view: "hq", pane: "page" }); },
+  focusTasks(taskFocus: TaskFocus) { set({ taskFocus }); },
+  home() { set({ view: "hq", pane: "page", taskFocus: null }); },
+  setDraft(id: string, text: string, expected?: string) {
+    const draft = state.drafts[id];
+    if (expected !== undefined && (draft?.text ?? "") !== expected) return;
+    set({ drafts: { ...state.drafts, [id]: { ...draft, text } } });
+  },
+  editFiles(id: string, update: (files: PendingFile[]) => PendingFile[]) {
+    const draft = state.drafts[id], old = draft?.files ?? [];
+    const files = update(old);
+    for (const f of old) if (f.preview && !files.some((x) => x.id === f.id)) URL.revokeObjectURL(f.preview);
+    set({ drafts: { ...state.drafts, [id]: { ...draft, files } } });
+  },
   /** Read an old session of the target (null: back to the current one). */
   viewSession(sessionId: string | null) {
     set({ viewing: sessionId, oldRows: [], oldMore: false });
@@ -353,7 +409,7 @@ export const act = {
   patch: (key: string, body: { model?: string; effort?: string }) => api.patch(key, body).catch(() => {}),
   decide: (id: string, ok: boolean) => api.decide(id, ok).catch(() => {}),
   answer: (id: string, text: string) => api.attention(id, "answer", text),
-  retry: (id: string) => api.attention(id, "retry").catch(() => {}),
+  retry: (id: string) => api.attention(id, "retry"),
   dismiss: (id: string) => api.attention(id, "dismiss").catch(() => {}),
   async refreshAccounts(force = false) {
     lastAccounts = Date.now();
@@ -365,7 +421,7 @@ export const act = {
     set((s) => ({ labs: [...ids.map((id) => s.labs.find((l) => l.id === id)!).filter(Boolean), ...s.labs.filter((l) => !ids.includes(l.id))] }));
   },
   setUpdate(update: UpdateInfo | null) { set({ update }); },
-  setTasks(lab: string, tasks: Task[]) { set((s) => ({ labTasks: { ...s.labTasks, [lab]: tasks } })); },
+  loadTasks,
   /** After something that changes sessions without an event of its own (a vendor switch). */
   syncSessions: () => api.state().then((d) => set({ sessions: d.sessions ?? state.sessions })).catch(() => {}),
 };

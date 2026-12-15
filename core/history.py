@@ -237,6 +237,19 @@ def _codex_rows(line: str, state: dict) -> list[dict]:
     if d.get("type") == "compacted":
         return [{"role": "system", "text": "（之前的对话在这里被压缩过，之后从摘要继续）", "ts": ts}]
     p = d.get("payload") or {}
+    if d.get("type") == "event_msg" and p.get("type") == "item_completed":
+        item = p.get("item") or {}
+        if item.get("type") == "McpToolCall" and item.get("server") == "principal_lab":
+            from core.agents.codex import lab_step
+            label, detail = lab_step(item)
+            row = {"role": "tool", "text": label, "ts": ts, "detail": detail}
+            # Code-mode calls are wrapped in an exec step. Replace it with the actual
+            # tool event so its success flag isn't overwritten by the outer script.
+            for cid, pending in reversed(state["tools"].items()):
+                if f"mcp__principal_lab__{item.get('tool')}" in pending["detail"]["input"]:
+                    state["tools"].pop(cid).update(row)
+                    return []
+            return [row]
     if d.get("type") != "response_item":
         return []
     kind = p.get("type")

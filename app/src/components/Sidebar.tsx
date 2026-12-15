@@ -6,6 +6,7 @@ import { api } from "../api";
 import { act, moodOf, needCount, SECRETARY, shallow, useStore } from "../store";
 import { useSecretaryState } from "../secretary";
 import type { Lab, Role, Task } from "../types";
+import { isOpen } from "../taskReview";
 import type { Theme } from "../theme";
 import { PROVIDER_ICON } from "../util";
 import { I, SecHead, StateTail, Tile } from "./atoms";
@@ -52,7 +53,7 @@ const Member = memo(function Member({ role }: { role: Role }) {
     <div className={`mem ${r.mood} ${r.on ? "on" : ""}`} onClick={() => act.pick(role.key)}>
       <Tile provider={role.provider} />
       <span className="nm">{role.title}</span>
-      <span className="act">{r.mood === "work" ? r.act ?? (role.state === "external" ? "终端里在用" : "") : r.mood === "idle" ? model : ""}</span>
+      <span className="act">{r.mood === "work" ? r.act ?? (role.state === "external" ? "终端里在用" : "") : r.mood === "idle" ? role.suspended ? "已停用" : model : ""}</span>
       <StateTail mood={r.mood} since={r.since} />
     </div>
   );
@@ -138,7 +139,7 @@ export function Sidebar({ theme, setTheme, onSettings, onUpdate, onNewLab, onHid
         <img src={logo} alt="" /><span className="brand">Principal</span>
         <button className="ib" onClick={onHide} data-tip="收起侧栏"><I.panel /></button>
       </div>
-      <div className="search" onClick={onFind} data-tip="Ctrl+K"><I.search /><span>搜索成员、任务</span></div>
+      <button className="search" onClick={onFind} data-tip="Ctrl+K"><I.search /><span>搜索成员、任务</span><kbd>Ctrl K</kbd></button>
       {!connected && <div className="offline"><i className="dot bad" />后台没有连上，正在重连…</div>}
       <div className="rail-scroll">
         <div className={`row ${atHome ? "on" : ""}`} onClick={act.home}><I.home /><span>总部</span></div>
@@ -190,6 +191,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
   const [at, setAt] = useState(0);
   const [tasks, setTasks] = useState<{ lab: Lab; t: Task }[]>([]);
   const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
   useEffect(() => { // every lab's task board, read once when the finder opens
     let alive = true;
@@ -206,34 +208,36 @@ export function Finder({ onClose }: { onClose: () => void }) {
     ];
     const rooms = labs.filter((l) => has(`${l.name} ${l.path}`))
       .map((l) => ({ id: `lab ${l.id}`, group: l.kind === "robot" ? "机器人" : "实验室", label: l.name, hint: l.path, provider: "", go: () => act.openLab(l.id) }));
-    const open = new Set(["todo", "doing", "review"]);
-    const work = tasks.filter(({ lab, t }) => (q.trim() ? has(`#${t.id} ${t.title} ${lab.name}`) : open.has(t.status))).slice(0, 30)
+    const work = tasks.filter(({ lab, t }) => (q.trim() ? has(`#${t.id} ${t.title} ${lab.name}`) : isOpen(t))).slice(0, 30)
       .map(({ lab, t }) => ({ id: `task ${lab.id} ${t.id}`, group: "任务", label: `#${t.id} ${t.title}`, hint: lab.name, provider: "",
-                              go: () => act.pick(`lab:${lab.id}:${t.owner}`) }));
+                              go: () => act.openLab(lab.id, { id: t.id }) }));
     return [...people, ...rooms, ...work];
   }, [q, labs, tasks]);
-  useEffect(() => setAt(0), [q]);
+  useEffect(() => {
+    list.current?.querySelector(".it.on")?.scrollIntoView({ block: "nearest" });
+  }, [at, items.length, q]);
   const run = (i: number) => { const it = items[i]; if (it) { it.go(); onClose(); } };
   return (
     <div className="scrim" style={{ placeItems: "start center" }} onMouseDown={onClose}>
       <div className="finder" onMouseDown={(e) => e.stopPropagation()}>
         <div className="fin">
           <I.search />
-          <input ref={input} value={q} placeholder="搜索成员、实验室、任务" onChange={(e) => setQ(e.target.value)}
+          <input ref={input} value={q} placeholder="搜索成员、实验室、任务" onChange={(e) => { setQ(e.target.value); setAt(0); }}
                  onKeyDown={(e) => {
+                   if (e.nativeEvent.isComposing) return;
                    if (e.key === "Escape") onClose();
                    else if (e.key === "Enter") run(at);
-                   else if (e.key === "ArrowDown") { e.preventDefault(); setAt((n) => Math.min(n + 1, items.length - 1)); }
+                   else if (e.key === "ArrowDown") { e.preventDefault(); setAt((n) => Math.max(0, Math.min(n + 1, items.length - 1))); }
                    else if (e.key === "ArrowUp") { e.preventDefault(); setAt((n) => Math.max(n - 1, 0)); }
                  }} />
           <kbd>Esc</kbd>
         </div>
-        <div className="list">
+        <div className="list" ref={list}>
           {items.length === 0 && <div className="none">没有找到</div>}
           {items.map((it, i) => (
             <div key={it.id}>
               {(i === 0 || items[i - 1].group !== it.group) && <div className="lbl">{it.group}</div>}
-              <button className={`it ${i === at ? "on" : ""}`} onMouseEnter={() => setAt(i)} onClick={() => run(i)}>
+              <button className={`it ${i === at ? "on" : ""}`} onMouseMove={() => setAt(i)} onClick={() => run(i)}>
                 {it.id === SECRETARY ? <SecHead /> : it.provider ? <Tile provider={it.provider} /> : it.group === "任务" ? <I.check /> : <I.folder />}
                 <span>{it.label}</span><small>{it.hint}</small>
               </button>

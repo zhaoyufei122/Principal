@@ -17,10 +17,10 @@ import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { api, consoleUrl, errorText, fileUrl, upload } from "../api";
-import { act, getState, labOfKey, moodOf, SECRETARY, shallow, threadOf, useStore, type State } from "../store";
+import { act, draftKey, getState, labOfKey, moodOf, SECRETARY, shallow, threadOf, useStore, type PendingFile as Pending, type State } from "../store";
 import { useSecretaryState } from "../secretary";
 import type { Catalog, Command, ConsoleInfo, Msg, Turn } from "../types";
-import { clock, externalBy, fitEffort, modelName, span, tenure } from "../util";
+import { clock, effortsOf, externalBy, fitEffort, modelName, span, tenure } from "../util";
 import { Glyph, I, Pop, SecHead, StateTail, TabMark, Tile, Timer } from "./atoms";
 import { NeedList } from "./HQ";
 import { XTerm } from "./Terminal";
@@ -29,7 +29,6 @@ import "./chat.css";
 
 type Tab = "chat" | "term" | "dev";
 export type ChatHandle = { focus: () => void; show: (tab: Tab, key?: string) => void };
-type Pending = { id: string; name: string; preview?: string; path?: string; error?: string };
 type Step = Msg & { id?: string };  // a live step carries the id core gave it (core/live.py)
 
 const NONE: Msg[] = [];
@@ -597,7 +596,7 @@ function Say({ item, name, provider, sec, onOpen }: { item: SayItem; name: strin
   return (
     <div className={cls("msg", fresh && "in")} onAnimationEnd={entered}>
       <div className="who">
-        {sec ? <SecHead /> : <Tile provider={provider} lg />}
+        {sec ? <SecHead /> : provider && <Tile provider={provider} lg />}
         <b>{name}</b>
         <span className="meta num">{hm(item.from)}{!item.live && item.to - item.from >= 60 ? ` – ${hm(item.to)}` : ""}</span>
       </div>
@@ -639,7 +638,8 @@ const selMore = (s: State) => (s.viewing ? s.oldMore : !!s.more[s.target]);
 const selWho = (s: State) => {
   const x = s.sessions[s.target], lab = labOfKey(s.target);
   const title = lab ? s.labs.find((l) => l.id === lab)?.roles.find((r) => r.key === s.target)?.title : undefined;
-  return { provider: x?.provider ?? "", name: s.target === SECRETARY ? "秘书" : title ?? x?.label ?? s.target };
+  const provider = s.viewing ? x?.past_sessions?.find((p) => p.id === s.viewing)?.provider : x?.provider;
+  return { provider: provider ?? "", name: s.target === SECRETARY ? "秘书" : title ?? x?.label ?? s.target };
 };
 
 type Scroll = { toBottom: () => void };
@@ -783,21 +783,16 @@ function Status({ k, focus, canInject, note, error, termTab }: {
 
 /** Model and effort change in place; another vendor needs a new session, which the window asks about. */
 function BrainMenu({ k, catalog, value, onSwitch }: { k: string; catalog: Catalog; value: Brain; onSwitch: (b: Brain) => void }) {
-  const effortsOf = (pid: string, mid: string) => {
-    const p = catalog[pid], m = p?.models.find((x) => x.id === mid);
-    return m?.efforts?.length ? m.efforts : p?.efforts ?? [];
-  };
   const models = (catalog[value.provider]?.models ?? []).map((m) => ({ id: m.id, name: m.name }));
   if (!models.some((m) => m.id === value.model)) models.push({ id: value.model, name: value.model });
-  const listed = effortsOf(value.provider, value.model);
-  const efforts = (listed.includes(value.effort) ? listed : [...listed, value.effort]).filter(Boolean);
+  const efforts = effortsOf(catalog, value.provider, value.model);
   const others = Object.entries(catalog).filter(([id]) => id !== value.provider);
   return (
     <>
       <div className="lbl">模型</div>
       {models.map((m) => (
         <button key={m.id} className={cls("mrow", m.id === value.model && "on")}
-                onClick={() => { if (m.id !== value.model) act.patch(k, { model: m.id, effort: fitEffort(value.effort, effortsOf(value.provider, m.id)) }); }}>
+                onClick={() => { if (m.id !== value.model) act.patch(k, { model: m.id, effort: fitEffort(value.effort, effortsOf(catalog, value.provider, m.id)) }); }}>
           <span>{m.name}</span>{m.id === value.model && <span className="sub2"><I.check /></span>}
         </button>
       ))}
@@ -815,7 +810,7 @@ function BrainMenu({ k, catalog, value, onSwitch }: { k: string; catalog: Catalo
         {others.map(([id, p]) => {
           const m = p.models[0];
           return (
-            <button key={id} className="mrow" onClick={() => onSwitch({ provider: id, model: m?.id ?? "", effort: fitEffort(value.effort, effortsOf(id, m?.id ?? "")) })}>
+            <button key={id} className="mrow" onClick={() => onSwitch({ provider: id, model: m?.id ?? "", effort: fitEffort(value.effort, effortsOf(catalog, id, m?.id ?? "")) })}>
               <Tile provider={id} /><span>{p.name}</span><span className="sub2">{m?.name ?? ""}</span>
             </button>
           );
@@ -839,8 +834,8 @@ const isCommand = (t: string) => /^\/[A-Za-z][\w:.-]*$/.test(t.split(/\s/)[0]); 
 function Dock({ k, viewing, text, files, termTab, input, ctl, onText, onFiles, onRemove, onSent, onSwitch, onTerm }: {
   k: string; viewing: boolean; text: string; files: Pending[]; termTab: boolean;
   input: RefObject<HTMLTextAreaElement>; ctl: MutableRefObject<Scroll>;
-  onText: (key: string, text: string) => void; onFiles: (list: FileList | File[]) => void; onRemove: (id: string) => void;
-  onSent: (key: string, ids: string[]) => void; onSwitch: (b: Brain) => void; onTerm: () => void;
+  onText: (text: string) => void; onFiles: (list: FileList | File[]) => void; onRemove: (id: string) => void;
+  onSent: (ids: string[]) => void; onSwitch: (b: Brain) => void; onTerm: () => void;
 }) {
   const s = useStore((st) => {
     const x = st.sessions[k];
@@ -863,7 +858,7 @@ function Dock({ k, viewing, text, files, termTab, input, ctl, onText, onFiles, o
   const fading = useRef<ReturnType<typeof setTimeout>>();
   const sentAt = useRef(0);
   useEffect(() => () => clearTimeout(fading.current), []);
-  const setText = (v: string) => onText(k, v);
+  const setText = onText;
   const working = s.working && !viewing;
   const termUp = s.con === "ready" || s.con === "busy";  // then a message sent while it works goes into the turn
   const uploading = files.some((f) => !f.path && !f.error), failed = files.some((f) => f.error);
@@ -926,7 +921,7 @@ function Dock({ k, viewing, text, files, termTab, input, ctl, onText, onFiles, o
     setSending(true);
     try {
       const r = await api.command(k, t);
-      onText(k, "");
+      onSent([]);
       if (r.switch === "term") onTerm();
       ctl.current.toBottom();
     } catch { /* the error shows as a row */ } finally {
@@ -945,7 +940,7 @@ function Dock({ k, viewing, text, files, termTab, input, ctl, onText, onFiles, o
     setTimeout(() => setPulse(false), 160);
     try {
       await act.send(k, t, ready.map((f) => f.path!));
-      onSent(k, ready.map((f) => f.id));
+      onSent(ready.map((f) => f.id));
       tell(working ? (termUp ? "ij" : "queued") : "");
       ctl.current.toBottom();
     } catch (e) {
@@ -1012,9 +1007,9 @@ function Dock({ k, viewing, text, files, termTab, input, ctl, onText, onFiles, o
                     }
                     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
                   }} />
-        <button ref={chip} className="model" disabled={viewing || !s.provider} data-tip="换模型、思考强度或厂商" onClick={() => setPicking(true)}>
+        {!viewing && <button ref={chip} className="model" disabled={!s.provider} data-tip="换模型、思考强度或厂商" onClick={() => setPicking(true)}>
           <Tile provider={s.provider} /><span className="mn">{model}</span>{s.effort && <span className="eff">· {s.effort}</span>}<I.chev />
-        </button>
+        </button>}
         {/* while it works: stop, and with something written, send it in (stop stays one click away) */}
         {working && has && <button className="ib stop" data-tip="叫停这一轮" aria-label="叫停这一轮" onClick={stop}><I.stop /></button>}
         {working && !has
@@ -1086,8 +1081,15 @@ const Head = memo(function Head({ k, canAdopt, onRotate, onAdopt, children }: {
   const sec = k === SECRETARY, con = s?.console;
   const past = [...(s?.past_sessions ?? [])].reverse();
   let line = "";
-  if (s && viewing) line = `第 ${(s.past_sessions ?? []).findIndex((x) => x.id === viewing) + 1} 任的记录 · 只读`;
-  else if (s) {
+  const archived = past.find((x) => x.id === viewing);
+  const provider = viewing ? archived?.provider : s?.provider;
+  if (s && viewing) {
+    const info = provider ? catalog[provider] : undefined;
+    const model = archived?.model;
+    line = [`第 ${(s.past_sessions ?? []).findIndex((x) => x.id === viewing) + 1} 任的记录`, "只读",
+            info?.name ?? provider, model && (info?.models.find((m) => m.id === model)?.name ?? modelName(model)),
+            archived?.effort].filter(Boolean).join(" · ");
+  } else if (s) {
     // "Claude Opus 5.5", "Codex GPT-6-Astra", and only "Gemini 4 Neon" where the model's name says whose it is
     const p = catalog[s.provider], names = (p?.name ?? s.provider).split(" · "), on = tenure(s);
     const model = p?.models.find((m) => m.id === s.model)?.name ?? modelName(s.model);
@@ -1102,7 +1104,7 @@ const Head = memo(function Head({ k, canAdopt, onRotate, onAdopt, children }: {
         <span className="r-sep">/</span>
         <div className="r-who" ref={who} role="button" tabIndex={0} data-tip="切换对话对象" onClick={() => setMenu("who")}
              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setMenu("who"); } }}>
-          {sec ? <SecFace /> : <Tile provider={s?.provider ?? ""} lg />}
+          {sec ? <SecFace /> : provider && <Tile provider={provider} lg />}
           <span className="two">
             <b><span>{sec ? "秘书" : title ?? s?.label ?? k}</span><I.chev /></b>
             <small data-tip="一个会话就是坐在这个岗位上的一个人">{line}</small>
@@ -1218,8 +1220,8 @@ export const ChatPanel = forwardRef<ChatHandle, {
   const who = useStore((s) => { const x = s.sessions[s.target]; return { name: x?.label ?? (s.target === SECRETARY ? "秘书" : s.target), provider: x?.provider ?? "" }; }, shallow);
   const pastIndex = useStore((s) => (s.viewing ? (s.sessions[s.target]?.past_sessions ?? []).findIndex((x) => x.id === s.viewing) + 1 : 0));
   const [tabs, setTabs] = useState<Record<string, Tab>>({});        // which tab each conversation shows
-  const [drafts, setDrafts] = useState<Record<string, string>>({}); // what you were writing to each
-  const [atts, setAtts] = useState<Record<string, Pending[]>>({});  // and the files waiting to go with it
+  const draftId = useStore((s) => draftKey(s, k));
+  const draft = useStore((s) => viewing ? undefined : s.drafts[draftId]);
   const [dragging, setDragging] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [termFor, setTermFor] = useState("");                      // a command asked for this role's terminal: open it at once
@@ -1267,22 +1269,18 @@ export const ChatPanel = forwardRef<ChatHandle, {
   useEffect(() => { if (p.shown && now.current.tab === "chat") input.current?.focus(); }, [p.shown, k]);
 
   const addFiles = useCallback((list: FileList | File[]) => {
-    const key = now.current.k;
+    const key = draftKey(getState(), now.current.k);
     for (const file of Array.from(list)) {
       const id = Math.random().toString(36).slice(2);
       const name = file.name || `截图_${new Date().toTimeString().slice(0, 8).replace(/:/g, "")}.png`;
       const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
-      const patch = (x: Partial<Pending>) => setAtts((all) => ({ ...all, [key]: (all[key] ?? []).map((f) => (f.id === id ? { ...f, ...x } : f)) }));
-      setAtts((all) => ({ ...all, [key]: [...(all[key] ?? []), { id, name, preview }] }));
+      const patch = (x: Partial<Pending>) => act.editFiles(key, (all) => all.map((f) => f.id === id ? { ...f, ...x } : f));
+      act.editFiles(key, (all) => [...all, { id, name, preview }]);
       upload(file, name).then((r) => patch({ path: r.path })).catch((e) => patch({ error: String(e.message || e) }));
     }
   }, []);
-  const files = atts[k] ?? NO_FILES;
-  const dropFiles = (key: string, gone: (f: Pending) => boolean) => {
-    (atts[key] ?? []).filter(gone).forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
-    setAtts((all) => ({ ...all, [key]: (all[key] ?? []).filter((f) => !gone(f)) }));
-  };
-  const setDraft = (key: string, text: string) => setDrafts((d) => ((d[key] ?? "") === text ? d : { ...d, [key]: text }));
+  const files = draft?.files ?? NO_FILES;
+  const text = draft?.text ?? "";
 
   if (!p.shown) return null;
   const tabsBar = !viewing && offered.length > 1 && (
@@ -1325,9 +1323,13 @@ export const ChatPanel = forwardRef<ChatHandle, {
         {tab === "chat" && (
           <div className="pane swap" key={`chat|${k}|${viewing ?? ""}`}>
             <Thread onOpen={setLightbox} ctl={ctl} />
-            <Dock k={k} viewing={!!viewing} text={drafts[k] ?? ""} files={files} termTab={offered.includes("term")} input={input} ctl={ctl}
-                  onText={setDraft} onFiles={addFiles} onRemove={(id) => { dropFiles(k, (f) => f.id === id); input.current?.focus(); }}
-                  onSent={(key, ids) => { setDraft(key, ""); dropFiles(key, (f) => ids.includes(f.id)); }}
+            <Dock k={k} viewing={!!viewing} text={text} files={files} termTab={offered.includes("term")} input={input} ctl={ctl}
+                  onText={(v) => act.setDraft(draftId, v)} onFiles={addFiles}
+                  onRemove={(id) => { act.editFiles(draftId, (all) => all.filter((f) => f.id !== id)); input.current?.focus(); }}
+                  onSent={(ids) => {
+                    act.setDraft(draftId, "", text);
+                    if (ids.length) act.editFiles(draftId, (all) => all.filter((f) => !ids.includes(f.id)));
+                  }}
                   onSwitch={switchTo} onTerm={() => { setTermFor(k); show(k, "term"); }} />
           </div>
         )}

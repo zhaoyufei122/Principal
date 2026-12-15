@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from core import sandbox
 from core.accounts import Accounts
+from core.agents import principal_mcp
 from core.approvals import Approvals
 from core.config import DATA
 from core.commands import Commands
@@ -160,6 +161,12 @@ class ConsoleIn(BaseModel):
 
 class VerdictIn(BaseModel):
     text: str = ""
+    target: str = ""
+    revision: str = ""
+
+
+class SuspensionIn(BaseModel):
+    suspended: bool
 
 
 class ProtectIn(BaseModel):
@@ -202,6 +209,12 @@ class LabCmd(BaseModel):
     options: list[str] = []  # lab report --option: what you may pick from
     path: str = ""      # lab res get / put
     dest: str = ""
+
+
+class CodexLabCall(BaseModel):
+    caller: str
+    tool: str
+    arguments: dict
 
 
 def create_app(ctx: Ctx) -> FastAPI:
@@ -342,7 +355,6 @@ def create_app(ctx: Ctx) -> FastAPI:
             elif body.action == "retry":
                 item = A.get(aid)
                 if item and item.get("task") is not None and item.get("lab"):
-                    A.dismiss(aid)
                     ctx.labs.resend(item["lab"], item["task"])
                 else:
                     A.retry(aid)
@@ -564,6 +576,11 @@ def create_app(ctx: Ctx) -> FastAPI:
         ctx.labs.remove_role(lab_id, role_id)
         return {"ok": True}
 
+    @app.post("/api/labs/{lab_id}/roles/{role_id}/suspension", dependencies=[Depends(auth)])
+    async def role_suspend(lab_id: str, role_id: str, body: SuspensionIn):
+        ctx.labs.set_suspended(lab_id, role_id, body.suspended)
+        return {"ok": True}
+
     @app.post("/api/labs/{lab_id}/roles/{role_id}/rotate", dependencies=[Depends(auth)])
     async def role_rotate(lab_id: str, role_id: str, body: RotateIn | None = None):
         return await replace_person(f"lab:{lab_id}:{role_id}", body.handoff if body else True)
@@ -621,11 +638,50 @@ def create_app(ctx: Ctx) -> FastAPI:
             return ctx.labs.accept("user", lab_id, tid, body.text)
         if verdict == "reject":
             return ctx.labs.reject("user", lab_id, tid, body.text)
-        raise HTTPException(404, "accept 或 reject")
+        if verdict == "resend":
+            ctx.labs.resend(lab_id, tid)
+            return {"text": f"任务 #{tid} 已重新派发。"}
+        if verdict in ("archive", "transfer", "pause", "resume", "remind", "handover", "check"):
+            return ctx.labs.manage(lab_id, tid, verdict, body.revision, body.target, body.text)
+        raise HTTPException(404, "没有这个任务操作")
 
     @app.post("/api/labs/{lab_id}/protect", dependencies=[Depends(auth)])
     async def lab_protect(lab_id: str, body: ProtectIn):
         return await (ctx.labs.protect.add if body.on else ctx.labs.protect.remove)(lab_id, body.path)
+
+    # ---- Codex's stdio server. Recheck the role against the live roster on every call. ----
+    @app.post("/api/codex/lab", dependencies=[Depends(auth)])
+    async def codex_lab(call: CodexLabCall):
+        L, c = ctx.labs, call.caller
+        spec = session_or_404(c)
+        if spec.get("provider") != "codex":
+            raise LabError("岗位已更换，请使用当前会话。")
+        lab, _ = L._who(c)
+        access = principal_mcp.access(c, spec.get("permission"))
+        try:
+            principal_mcp.validate(principal_mcp.tools_for(access), call.tool, call.arguments)
+        except ValueError as exc:
+            raise LabError(str(exc)) from None
+        cmd = call.tool.removeprefix("lab_")
+        body = LabCmd(caller=c, **call.arguments)
+        if cmd in ("assign", "ask", "tell", "accept", "reject"):
+            target_lab, _, ref = body.target.strip().rpartition("/")
+            if lab is None:
+                if not target_lab:
+                    raise LabError("秘书请指定实验室 ID 和岗位或任务编号。")
+                lab = L.get(target_lab)
+            elif target_lab and target_lab != lab["id"]:
+                raise LabError("请通过秘书联系其他实验室。")
+            if cmd in ("assign", "ask", "tell"):
+                L.role(lab, ref)  # no fallback to another lab or to a device
+            elif not re.fullmatch(r"#?[0-9]{1,12}", ref):
+                raise LabError("请填写任务编号。")
+            body.target = f"{lab['id']}/{ref}"
+        if cmd == "ask":
+            return await L.ask(c, body.target, body.text, list(ctx.sessions.running_chain.get(c, ())), short=True)
+        if cmd == "result":
+            return await L.wait(body.ticket, c, short=True)
+        return await lab_cmd(cmd, body)
 
     # ---- `lab` commands run by agents (bin/lab) ----
     @app.post("/api/lab/{cmd}", dependencies=[Depends(auth)])
@@ -636,12 +692,13 @@ def create_app(ctx: Ctx) -> FastAPI:
         if cmd == "ask":
             return await L.ask(c, body.target, body.text, body.chain)
         if cmd == "result":
-            return await L.wait(body.ticket)
+            return await L.wait(body.ticket, c)
         if cmd == "assign":
             return L.assign(c, body.target, body.text, body.chain, body.check)
         if cmd in ("accept", "reject"):  # target: <编号>, or <实验室>/<编号> for the secretary
             lab_part, _, num = body.target.rpartition("/")
-            lab_id = next((l["id"] for l in L.labs.values() if lab_part in (l["id"], l["name"])), lab_part) if lab_part else None
+            lab_id = lab_part if lab_part in L.labs else next(
+                (l["id"] for l in L.labs.values() if lab_part == l["name"]), lab_part or None)
             if not num.lstrip("#").isdigit():
                 raise HTTPException(400, f"用法：lab {cmd} <任务编号>")
             return (L.accept if cmd == "accept" else L.reject)(c, lab_id, int(num.lstrip("#")), body.text)

@@ -55,7 +55,7 @@ function useAttentionBridge() {
     const label = (key: string) => getState().sessions[key]?.label ?? "有人";
     const items = [
       ...approvals.map((a) => ({ id: `a${a.id}`, title: `${label(a.info.session_key)} 想执行一条命令`, body: a.info.command.slice(0, 160) })),
-      ...attention.map((a) => ({ id: `t${a.id}`, title: a.kind === "failed" ? `${a.who} 出错了` : `${a.who} 请示你`, body: a.text.slice(0, 160) })),
+      ...attention.map((a) => ({ id: `t${a.id}`, title: a.cut ? `${a.who} 的工作已中断` : a.kind === "failed" ? `${a.who} 出错了` : `${a.who} 请示你`, body: a.text.slice(0, 160) })),
     ];
     const first = known.current === null;  // what was already waiting when the APP opened is not news
     const fresh = first ? undefined : items.find((i) => !known.current!.has(i.id));
@@ -145,7 +145,11 @@ export default function App() {
   const replacingSession = useStore((s) => (replacing ? s.sessions[replacing] : undefined));
   const cols = { ["--left" as string]: `${panes.left}px` };
   // a line written at headquarters: once it is sent, her conversation opens, where the answer comes
-  const sayToSecretary = async (text: string) => { await act.send(SECRETARY, text, []); act.pick(SECRETARY); };
+  const openSecretary = async (text?: string) => {
+    if (text) await act.send(SECRETARY, text);
+    act.pick(SECRETARY);
+    chat.current?.show("chat", SECRETARY);
+  };
 
   // one Splash element throughout (same position in the tree), so it fades out instead of restarting
   return (
@@ -172,7 +176,7 @@ export default function App() {
                   <div className="scroll" id="cscroll" ref={scroll}>
                     <div className="page view-in" key={lab ? lab.id : "hq"}>
                       {lab ? <LabView labId={lab.id} onDeviceTerminal={() => { const k = `lab:${lab.id}:pi`; act.pick(k); chat.current?.show("dev", k); }} />
-                           : <HQ creating={creating} setCreating={setCreating} onSay={sayToSecretary} />}
+                           : <HQ creating={creating} setCreating={setCreating} openSecretary={openSecretary} />}
                     </div>
                   </div>
                 </>

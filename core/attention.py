@@ -96,6 +96,10 @@ class Attention:
         """You, or the secretary for you, wrote to this role: what it asked is answered."""
         self._drop(lambda i: not (i["kind"] == "question" and i["key"] == key))
 
+    def clear_task(self, lab_id: str, tid: int):
+        """A verdict or a retry from the board also settles the corresponding notice at headquarters."""
+        self._drop(lambda i: not (i.get("lab") == lab_id and i.get("task") == tid))
+
     def forget(self, key: str):
         """The role is gone."""
         self._drop(lambda i: i["key"] != key)

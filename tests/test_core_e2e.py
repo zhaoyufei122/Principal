@@ -414,8 +414,14 @@ class Terminals(unittest.TestCase):
         self.assertFalse((TLAB / "proof-term.txt").exists())
         state = self.core.settled(lambda s: s["sessions"][TR1]["state"] == "idle")
         self.assertEqual((state["sessions"][TR1]["state"], state["sessions"][TR1]["console"]["state"]), ("idle", "ready"))
-        procs = {int(p.name): (p / "comm").read_text().strip() for p in Path("/proc").iterdir() if p.name.isdigit()
-                 and self.session_id(TR1).encode() in (p / "cmdline").read_bytes()}
+        sid = self.session_id(TR1).encode()
+        procs = {}
+        for p in Path("/proc").iterdir():
+            try:
+                if p.name.isdigit() and sid in (p / "cmdline").read_bytes():
+                    procs[int(p.name)] = (p / "comm").read_text().strip()
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # an unrelated process exited after the directory listing
         self.assertEqual((len(procs), sorted(procs.values())[0]), (2, "bwrap"), procs)  # the sandbox, and the CLI in it
         cli = next(pid for pid, name in procs.items() if name != "bwrap")
         cards = [json.loads(f.read_text()) for f in (tests.TMP / "home" / ".claude/sessions").glob("*.json")]

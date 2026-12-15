@@ -15,10 +15,24 @@ import shutil
 from pathlib import Path
 
 from core.agents.base import Adapter, TurnResult, clean_env, session_title, spawn
-from core.config import BIN_DIR, ROOT
+from core.agents import principal_mcp
+from core.config import BIN_DIR, CORE_INFO, ROOT
 
 REPORT = f"/usr/bin/python3 {ROOT / 'core/hooks/console_hook.py'}"
 HOOKS = {"SessionStart": 10, "UserPromptSubmit": 10, "PreToolUse": 10, "Stop": 10, "Interrupt": 3}  # timeout, s
+
+
+def lab_step(item: dict) -> tuple[str, dict]:
+    """Present the actual MCP call and its receipt, not the script that wrapped it."""
+    labels = {"lab_status": "查看实验室", "lab_ask": "询问岗位", "lab_tell": "留言", "lab_assign": "派发任务",
+              "lab_report": "向秘书请示", "lab_accept": "验收任务", "lab_reject": "退回任务", "lab_result": "取回回复"}
+    args, result = item.get("arguments") or {}, item.get("result") or {}
+    target = args.get("target") if isinstance(args, dict) else None
+    label = labels.get(item.get("tool"), "实验室协作") + (f" · {target}" if target else "")
+    output = "\n".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text")
+    ok = item.get("status") == "completed" and not (item.get("error") or result.get("isError") or result.get("is_error"))
+    return label, {"input": json.dumps(args, ensure_ascii=False)[:4000],
+                   "output": (output or str(item.get("error") or ""))[:8000], "ok": ok}
 
 
 def record_event(ev: dict, texts: list[str], actions: dict) -> None:
@@ -31,6 +45,9 @@ def record_event(ev: dict, texts: list[str], actions: dict) -> None:
     elif item.get("type") == "command_execution":
         actions[item.get("id") or len(actions)] = {"text": f"运行：{(item.get('command') or '')[:300]}",
                                                    "ok": item.get("exit_code") == 0}
+    elif item.get("type") == "mcp_tool_call" and item.get("server") == principal_mcp.SERVER:
+        label, detail = lab_step(item)
+        actions[item.get("id") or len(actions)] = {"text": label, "ok": detail["ok"]}
     elif item.get("type") == "file_change":
         for ch in item.get("changes") or []:
             actions[f"{item.get('id')}:{ch.get('path')}"] = {"text": f"修改：{ch.get('path', '')}", "ok": True}
@@ -43,6 +60,8 @@ def rollout_event(line: dict) -> dict | None:
         return None
     it = p.get("item") or {}
     kind = it.get("type")
+    if kind == "McpToolCall" and it.get("server") == principal_mcp.SERVER:
+        return {"type": "item.completed", "item": {**it, "type": "mcp_tool_call"}}
     if kind == "AgentMessage":
         text = "".join(c.get("text", "") for c in it.get("content") or [] if isinstance(c, dict))
         return {"type": "item.completed", "item": {"id": it.get("id"), "type": "agent_message", "text": text}}
@@ -100,6 +119,14 @@ class CodexAdapter(Adapter):
                 "-c", f'model_reasoning_effort="{spec["effort"]}"',
                 "-c", f'sandbox_mode="{sandbox}"',
                 "-c", 'approval_policy="never"']  # as in exec mode: nobody may be at the terminal to answer
+        key = spec.get("key", "")
+        if key == "secretary" or key.startswith("lab:"):
+            # Codex starts this single-purpose stdio server. Shell commands stay in the
+            # original sandbox. No token in argv, model context or global Codex config.
+            args = ["-I", str(Path(principal_mcp.__file__).resolve()), str(CORE_INFO.resolve()),
+                    key, principal_mcp.access(key, spec.get("permission"))]
+            opts += ["-c", f'mcp_servers.{principal_mcp.SERVER}={{command="/usr/bin/python3",'
+                     f'args={json.dumps(args, ensure_ascii=False)},tool_timeout_sec=75}}']
         if interactive:
             cmd = [self.exe, *(["resume", spec["session_id"]] if spec.get("started") else []),
                    "--dangerously-bypass-hook-trust", *opts]

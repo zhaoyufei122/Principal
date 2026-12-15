@@ -42,14 +42,154 @@
 .out .txt.open { display: block; }
 .out .txt.more { cursor: pointer; }
 
+/* ---- removing a member: one place to see the outstanding work, including tasks they assigned ---- */
+.member-removal { width: min(528px, 92vw); max-height: calc(100vh - 56px); overflow: hidden; margin: auto; padding: 0;
+  border: 1px solid var(--ln); border-radius: 20px; background: rgb(var(--popc)); color: var(--t1); box-shadow: var(--shadow); }
+.member-removal[open] { animation: rise .22s var(--ease) both; }
+.member-removal::backdrop { background: rgba(11, 9, 28, .38); backdrop-filter: blur(5px); }
+.removal-content { display: flex; flex-direction: column; max-height: calc(100vh - 60px); padding: 22px 24px 17px; }
+.member-removal header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 13px; }
+.member-removal h3 { font-size: 18px; font-weight: 600; line-height: 1.4; margin-bottom: 5px; }
+.member-removal header .ib { align-self: start; margin: -5px -7px 0 0; }
+.member-removal header .ib svg { width: 18px; height: 18px; }
+.removal-icon { width: 43px; height: 43px; display: grid; place-items: center; border-radius: 14px;
+  background: rgb(var(--acc) / .1); color: rgb(var(--acc)); }
+.removal-icon.warning { background: rgb(var(--amber) / .14); color: rgb(var(--amber-t)); }
+.removal-icon svg.i { width: 24px; height: 24px; stroke-width: 1.7; }
+.pending-member { min-width: 0; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--t2); }
+.pending-member b, .pending-member > span:not(.tile), .removal-meta span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pending-member b { color: var(--t1); max-width: 44%; }
+.pending-member .mono { max-width: 24%; flex-shrink: 0; font-size: 11px; color: var(--t2); background: var(--sel); padding: 0 5px; border-radius: 5px; }
+#removal-note { margin: 20px 0 0; font-size: 13.5px; line-height: 1.7; color: var(--t2); max-height: 26vh; overflow: auto; overflow-wrap: anywhere; }
+#removal-note b { color: var(--t1); }
+#removal-note [role="alert"] { color: rgb(var(--red)); }
+.removal-tasks { margin-top: 10px; max-height: min(44vh, 350px); overflow: auto; overscroll-behavior: contain;
+  border-radius: 13px; border: 1px solid rgb(var(--line) / .12); }
+.removal-tasks button { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; text-align: left; padding: 12px 14px;
+  gap: 6px 16px; transition: background .15s; }
+.removal-tasks button + button { border-top: 1px solid var(--ln); }
+.removal-tasks button:hover, .removal-tasks button:focus-visible { background: rgb(var(--acc) / .06); }
+.removal-tasks button:focus-visible { outline-offset: -2px; }
+.removal-tasks button svg.i { grid-column: 2; grid-row: 1 / 3; align-self: center; transform: rotate(-90deg); color: var(--t3); }
+.removal-tasks button:hover svg.i, .removal-tasks button:focus-visible svg.i { color: rgb(var(--acc)); }
+.removal-meta { display: flex; align-items: center; gap: 9px; color: var(--t3); font-size: 12px; }
+.removal-meta b { font-weight: 550; color: var(--t2); }
+.removal-status { flex-shrink: 0; padding: 1px 7px; border-radius: 6px; font-weight: 500; font-size: 11.5px; background: var(--hover); color: var(--t2); }
+.removal-status.review { color: rgb(var(--amber-t)); background: rgb(var(--amber) / .14); }
+.removal-status.doing { color: rgb(var(--acc)); background: rgb(var(--acc) / .11); }
+.removal-title { line-height: 1.55; font-size: 13.5px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; }
+.member-removal footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.member-removal footer .btn { font-weight: 500; height: 34px; padding-inline: 16px; }
+.member-removal footer .cancel { border: 1px solid rgb(var(--line) / .15); background: transparent; }
+.member-removal footer .cancel:hover { background: var(--hover); }
+.member-removal footer .pri { background: rgb(var(--acc)); color: var(--base); }
+.member-removal footer .pri svg { transform: rotate(180deg); }
+.member-removal footer .remove { background: rgb(var(--red)); color: var(--base); }
+.member-removal footer .btn:hover { filter: brightness(1.07); }
+.member-removal button:disabled { opacity: .55; cursor: default; }
+.pending-header { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; padding: 9px 12px;
+  font-size: 12.5px; border-radius: 12px; background: rgb(var(--acc) / .08); outline: none; }
+.pending-header > span, .pending-header > button { flex-shrink: 0; }
+.pending-header > span { color: var(--t2); padding-left: 12px; border-left: 1px solid rgb(var(--line) / .2); }
+.pending-header .clear-scope { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: rgb(var(--acc)); }
+.pending-header .clear-scope:hover { text-decoration: underline; }
+
+/* ---- the secretary's local review ---- */
+.secretary-brief { margin-top: 23px; padding: 14px 17px 15px; border: 1px solid var(--hi); border-radius: 17px;
+  background: linear-gradient(116deg,rgb(var(--acc) / .06),transparent 65%), var(--card); }
+.secretary-brief header, .secretary-brief .brief-stats, .brief-stats button, .brief-later,
+.brief-detail button, .manage-result { display: flex; align-items: center; gap: 8px; }
+.secretary-brief header { font-size: 12px; color: var(--t2); flex-wrap: wrap; gap: 7px; }
+.secretary-brief header > svg { color: rgb(var(--acc)); width: 18px; height: 18px; }
+.secretary-brief header b { font-size: 14px; color: var(--t1); margin-right: 4px; }
+.secretary-brief header .ib { margin-left: auto; height: 23px; width: 23px; }
+.secretary-brief .brief-stats { margin-top: 11px; flex-wrap: wrap; gap: 6px; }
+.brief-stats button { flex: auto; padding: 7px 10px; gap: 7px; font-size: 12.5px; color: var(--t2); text-align: left;
+  background: var(--field); border: 1px solid var(--ln); border-radius: 11px; }
+.brief-stats b { font-size: 18px; color: var(--t1); }
+.brief-stats button:hover, .brief-stats button[aria-expanded="true"] { background: rgb(var(--acc) / .09);
+  border-color: rgb(var(--acc) / .32); }
+.brief-stats button[aria-expanded="true"] b, .brief-stats button[aria-expanded="true"] { color: rgb(var(--acc)); }
+.brief-stats svg { margin-left: auto; color: var(--t3); }
+.brief-stats button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.brief-detail { font-size: 12.5px; color: var(--t2); max-height: 260px; overflow: auto; }
+.brief-detail p { margin: 12px 2px 4px; }
+.brief-detail button { padding: 7px 6px; width: 100%; text-align: left; border-radius: 8px; gap: 12px; }
+.brief-detail button:hover { background: var(--hover); }
+.brief-detail button b { font-weight: 500; font-size: 13.5px; color: var(--t1); }
+.brief-detail button b, .brief-detail button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brief-detail button span:last-of-type { margin-left: auto; flex-shrink: 0; color: rgb(var(--acc)); }
+.brief-detail button svg { transform: rotate(180deg); color: rgb(var(--acc)); }
+.brief-defer:hover, .brief-later:hover { color: rgb(var(--acc)); }
+.brief-later { margin: 18px 0; font-size: 12.5px; color: var(--t2); }
+
+/* ---- pause, hand off and archive ---- */
+.member-removal footer .suspend { margin-right: auto; color: rgb(var(--acc)); padding-inline: 8px; }
+.node .what.paused-label { color: rgb(var(--amber-t)); }
+.manage-dialog fieldset { min-width: 0; overflow: auto; margin: 15px 0 0; padding: 0; border: 0;
+  display: grid; gap: 13px; color: var(--t2); font-size: 13.5px; }
+.manage-dialog p { margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
+.manage-dialog .manage-title { color: var(--t1); }
+.manage-options { display: flex; flex-wrap: wrap; gap: 4px; border-radius: 11px; padding: 4px; background: var(--hover); }
+.manage-options button { flex: 1; white-space: nowrap; border-radius: 8px; padding: 6px 4px; }
+.manage-options button:hover { background: var(--hover); }
+.manage-options button[aria-pressed="true"] { background: rgb(var(--acc) / .14); font-weight: 600; color: rgb(var(--acc)); }
+.manage-dialog label { display: grid; gap: 6px; min-width: 0; font-size: 12.5px; }
+.manage-dialog input, .manage-dialog select { min-width: 0; border: 1px solid rgb(var(--line) / .14); border-radius: 9px;
+  padding: 8px 10px; width: 100%; color: var(--t1); font: inherit; font-size: 13.5px; background: var(--field); text-overflow: ellipsis; }
+.manage-dialog select option { background: var(--base); }
+.manage-dialog select option:disabled { color: var(--t3); }
+.manage-dialog input:focus, .manage-dialog select:focus { outline: none; border-color: rgb(var(--acc)); }
+.manage-dialog .manage-tip { font-size: 12.5px; color: var(--t2); padding: 10px 12px; background: var(--hover); border-radius: 10px; }
+.manage-dialog .receipt-preview { max-height: 16vh; overflow: auto; white-space: pre-wrap; margin-top: 6px; }
+.manage-dialog .manage-warning, .task-advice { color: rgb(var(--amber-t)); font-size: 12.5px; }
+.manage-dialog [role="alert"] { color: rgb(var(--red)); margin-top: 12px; font-size: 13px; }
+.task-related { background: rgb(var(--acc) / .06); border-radius: 10px; padding: 9px 12px; overflow-wrap: anywhere; }
+.task-related summary, .task-related button, .manage-result button { cursor: pointer; color: rgb(var(--acc)); }
+.task-related[open] > * + * { margin-top: 9px; }
+.tk .member-id { color: var(--t3); font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.task-clue { font-size: 12px; color: rgb(var(--amber-t)); overflow: hidden; text-overflow: ellipsis; }
+.manage-result { margin-bottom: 11px; padding: 8px 12px; background: var(--card); font-size: 13px; border-radius: 12px;
+  color: var(--t2); overflow-wrap: anywhere; }
+.manage-result > svg { color: rgb(var(--acc)); }
+.manage-result .ib { margin-left: auto; }
+.manage-result button { flex-shrink: 0; }
+.task-card .tk .btn.manage { color: rgb(var(--acc)); background: rgb(var(--acc) / .08); }
+.task-card .tk .btn.manage:hover { background: rgb(var(--acc) / .16); }
+.task-card .tk .rr .btn.manage ~ .verdicts { margin-left: 0; }
+
 /* ---- task board ---- */
-.tk { cursor: pointer; border-radius: 10px; transition: background .15s; }
-.tk:hover { background: var(--hover); }
+.org-toggle { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; color: rgb(var(--acc)); }
+.org-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.task-filters { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin: 5px 0 10px; font-size: 12px; color: var(--t2); }
+.task-filters button { padding: 3px 11px; border-radius: 8px; white-space: nowrap; }
+.task-filters button:hover { background: var(--hover); }
+.task-filters button[aria-pressed="true"] { background: rgb(var(--acc) / .12); color: rgb(var(--acc)); font-weight: 600; }
+.task-filters span { margin-left: auto; color: var(--t3); }
+.lab-empty button { color: rgb(var(--acc)); }
+.task-card { background: var(--card); border-radius: 14px; margin-bottom: 8px; transition: background .15s; }
+.task-card:hover { background: var(--card-h); }
+.task-card.expanded { box-shadow: inset 0 0 0 1px rgb(var(--acc) / .32); }
+.task-card .tk { display: grid; grid-template-columns: 16px minmax(23px, auto) minmax(0, 1fr); gap: 6px 8px;
+  padding: 11px 12px; cursor: pointer; }
+.task-card .tk .id { width: auto; }
+.task-card .tk .tt { text-align: left; font-size: 14px; font-weight: 500; }
+.task-card.expanded .tk .tt { white-space: normal; overflow-wrap: anywhere; }
+.task-card .tk .tt:focus-visible { outline-offset: 1px; }
+.task-card .tk .rr > span:nth-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.task-card .tk .rr { grid-column: 3; flex-wrap: wrap; gap: 5px 10px; color: var(--t2); }
+.task-card .tk .rr > .btn:first-of-type { margin-left: auto; }
+.task-card .tk .rr > .verdicts { display: inline-flex; gap: 10px; margin-left: auto; }
+.task-card .tk .btn.pri { color: var(--base); background: rgb(var(--acc)); }
+.task-card .tk .btn.pri:hover { filter: brightness(1.07); }
+.task-card .tk-d { margin: 0; padding: 0 12px 14px 67px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.task-card .tk-d .meta { overflow-wrap: anywhere; }
 .tk .box.bad { box-shadow: inset 0 0 0 1.5px rgb(var(--red) / .7); color: rgb(var(--red)); }
 .tk .box.bad svg { width: 10px; height: 10px; }
 .tk .box.bad.cancelled { box-shadow: inset 0 0 0 1.5px var(--t3); color: var(--t3); }
 .tk .rr { flex-shrink: 0; white-space: nowrap; }
-.tk .who { max-width: 190px; min-width: 0; }  /* a long title does not push the task's own name out */
+.tk .who { max-width: min(190px, 39%); min-width: 0; }  /* a long title does not push the task's own name out */
 .tk .who .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tk .rr .amber { color: rgb(var(--amber-t)); }
 .tk .rr .bad { color: rgb(var(--red)); }
@@ -58,6 +198,10 @@
 .tk-d .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tk-d .card { border-radius: 10px; padding: 8px 12px; background: var(--card); }
 .tk-d .card small { display: block; font-size: 11.5px; color: var(--t3); }
+.tk-d .receipt-warning { border-inline-start: 3px solid #d79529; background: rgb(217 149 41 / .09); }
+.tk-d .receipt-warning b { color: var(--t1); }
+.tk-d .open-assignee { color: rgb(var(--acc)); justify-self: start; cursor: pointer; font-weight: 500; }
+.tk-d .open-assignee:hover { text-decoration: underline; }
 .tk-d .res { max-height: 240px; overflow: auto; }
 .tk-d .meta { font-size: 11.5px; color: var(--t3); }
 .tk-d .why { display: flex; gap: 8px; align-items: center; }

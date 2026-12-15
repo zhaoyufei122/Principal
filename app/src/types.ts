@@ -2,6 +2,7 @@
 export type UsageWindow = { label: string; used_pct: number; resets_at: number | null; detail?: string; own?: boolean };
 
 export type Account = {
+  dispatch_block?: string | null;
   id: string;
   provider: string;
   name: string;
@@ -22,6 +23,8 @@ export type ConsoleInfo = {
   error: string | null;
 };
 
+export type PastSession = { id: string; ended: number; provider?: string; model?: string; effort?: string };
+
 export type SessionInfo = {
   key: string;
   label?: string;
@@ -33,7 +36,8 @@ export type SessionInfo = {
   by?: string | null;  // external: "terminal" (you, in a terminal), "auto" (a scheduled task), "role:<key>" (another role calling its CLI directly)
   busy: boolean;
   console?: ConsoleInfo;
-  past_sessions?: { id: string; ended: number }[];
+  past_sessions?: PastSession[];
+  session_aliases?: Record<string, string>;
   created?: number;
   turn_started?: number | null;
 };
@@ -75,6 +79,7 @@ export type Catalog = Record<string, ProviderInfo>;
 export type RoleKind = "pi" | "worker" | "reviewer";
 export type Role = {
   id: string;
+  suspended?: boolean;
   title: string;
   kind: RoleKind;
   duty: string;
@@ -85,7 +90,7 @@ export type Role = {
   state: "idle" | "working" | "external";
   by?: string | null;
   session_id: string;
-  past_sessions: { id: string; ended: number }[];
+  past_sessions: PastSession[];
 };
 
 export type Lab = {
@@ -126,8 +131,34 @@ export type Task = {
   title: string;
   detail: string;
   owner: string;
+  owner_title?: string;
+  interrupted?: "copy" | "restart";
+  by: string;
   by_label: string;
-  status: "todo" | "doing" | "review" | "done" | "failed" | "cancelled";
+  status: "todo" | "doing" | "review" | "done" | "failed" | "cancelled" | "paused" | "transferred" | "archived";
+  revision?: string;
+  activity?: string;
+  dispatch_block?: string;
+  stale_since?: number;
+  review_due?: boolean;
+  possible_successor?: number;
+  similar_receipt?: number;
+  unverified?: boolean;
+  receipt_checked?: number;
+  receipt_peer?: number;
+  receipt_note?: string;
+  reminded?: number;
+  paused?: number;
+  pause_reason?: string;
+  archived?: number;
+  archive_reason?: string;
+  transferred?: number;
+  transfer_reason?: string;
+  transferred_to?: number;
+  transferred_from?: number;
+  handoff?: string;
+  original_by_label?: string;
+  handed_over?: number;
   created: number;
   finished?: number;
   result: string | null;
@@ -205,8 +236,8 @@ export type Attention = {
   lab: string | null;
   text: string;
   options?: string[];        // question: what the role offers to pick from
-  task?: number;             // failed: a task a restart cut off
-  cut?: boolean;             // failed: a restart cut it off, nothing went wrong in it
+  task?: number;             // failed: a task interrupted by a restart or copied mid-turn
+  cut?: boolean;             // failed: work was interrupted, the turn itself did not fail
   ts: number;
 };
 

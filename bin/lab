@@ -71,6 +71,11 @@ def post(path: str, payload: dict, timeout: float = 60) -> dict:
             return json.load(r)
     except urllib.error.HTTPError as e:
         sys.exit(f"失败：{json.loads(e.read() or b'{}').get('detail', e.code)}")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, PermissionError):
+            sys.exit("当前环境无法直连 Principal。Codex 岗位请使用 principal_lab MCP 工具，先查 lab_status。"
+                     "若工具不可用请报告失败，不要手写任务板或用内部子代理代替正式成员。")
+        sys.exit(f"无法连接 Principal 后台：{e.reason}")
 
 
 def lab(cmd: str, timeout: float = 60, **fields) -> None:

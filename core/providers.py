@@ -40,6 +40,17 @@ def strongest(efforts: list[str]) -> str:
     return next((e for e in reversed(efforts) if e in EFFORT_ORDER), efforts[-1] if efforts else "high")
 
 
+def fit_effort(provider: str, model: str, effort: str, have: dict | None = None) -> str:
+    """Match the picker's nearest level. The vendor list can include levels only another model supports."""
+    info = (catalog() if have is None else have).get(provider, {})
+    model_info = next((m for m in info.get("models", []) if m["id"] == model), {})
+    allowed = model_info.get("efforts") or info.get("efforts")
+    if not allowed or effort in allowed:
+        return effort
+    rank = EFFORT_ORDER.index(effort if effort in EFFORT_ORDER else "high")
+    return min(allowed, key=lambda e: abs(EFFORT_ORDER.index(e) - rank) if e in EFFORT_ORDER else 99)
+
+
 def refresh_claude_models(max_age: float = 6 * 3600) -> bool:
     """The models of Claude Code's /model menu, from the handshake its SDK mode answers (no message, no tokens).
     Asked again when Claude Code updates itself (a new version is a new file) and every few hours (a model can

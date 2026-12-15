@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { fitEffort, PROVIDER_ICON } from "../util";
+import { effortsOf, fitEffort, PROVIDER_ICON } from "../util";
 import type { Catalog } from "../types";
 import { XIcon } from "./icons";
 
@@ -127,12 +127,7 @@ export function BrainPicker({ catalog, value, onChange, lockProvider = false, co
   catalog: Catalog; value: Brain; onChange: (b: Brain) => void; lockProvider?: boolean; compact?: boolean; up?: boolean;
 }) {
   const prov = catalog[value.provider];
-  const effortsOf = (pid: string, mid: string) => {
-    const p = catalog[pid];
-    const m = p?.models.find((x) => x.id === mid);
-    return m?.efforts?.length ? m.efforts : p?.efforts ?? [];
-  };
-  const efforts = effortsOf(value.provider, value.model);
+  const efforts = effortsOf(catalog, value.provider, value.model);
   const models: Opt[] = (prov?.models ?? []).map((m) => ({ value: m.id, label: m.name }));
   if (!models.some((m) => m.value === value.model)) models.push({ value: value.model, label: value.model });
   return (
@@ -142,13 +137,13 @@ export function BrainPicker({ catalog, value, onChange, lockProvider = false, co
                 options={Object.entries(catalog).map(([id, p]) => ({ value: id, label: p.name, icon: PROVIDER_ICON[p.icon] }))}
                 onChange={(pid) => {
                   const m = catalog[pid]?.models[0];
-                  onChange({ provider: pid, model: m?.id ?? "", effort: fitEffort(value.effort, effortsOf(pid, m?.id ?? "")) });
+                  onChange({ provider: pid, model: m?.id ?? "", effort: fitEffort(value.effort, effortsOf(catalog, pid, m?.id ?? "")) });
                 }} />
       )}
       <Select compact={compact} up={up} title="模型" value={value.model} options={models}
-              onChange={(mid) => onChange({ ...value, model: mid, effort: fitEffort(value.effort, effortsOf(value.provider, mid)) })} />
+              onChange={(mid) => onChange({ ...value, model: mid, effort: fitEffort(value.effort, effortsOf(catalog, value.provider, mid)) })} />
       <Select compact={compact} up={up} title="effort" value={value.effort}
-              options={(efforts.includes(value.effort) ? efforts : [...efforts, value.effort]).map((x) => ({ value: x, label: x }))}
+              options={(efforts.length ? efforts : [value.effort]).map((x) => ({ value: x, label: x }))}
               onChange={(e) => onChange({ ...value, effort: e })} />
     </div>
   );
